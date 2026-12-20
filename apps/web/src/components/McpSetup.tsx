@@ -4,6 +4,12 @@ import { cn, copyText } from '@/lib/utils';
 
 const TOOLS = [
   'create_chart',
+  'import_grid',
+  'import_image',
+  'import_project',
+  'list_projects',
+  'get_project',
+  'edit_project',
   'list_crafts',
   'list_charts',
   'get_chart',
@@ -23,14 +29,23 @@ const TOOLS = [
 
 type TabId = 'mcp' | 'claude' | 'curl';
 
-export function mcpConfigJson(entry = __MCP_ENTRY__): string {
+export function defaultApiUrl(): string {
+  if (typeof window === 'undefined') return 'http://localhost:3001';
+  const { hostname, port, origin } = window.location;
+  if ((hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') && port !== '3001') {
+    return 'http://localhost:3001';
+  }
+  return origin;
+}
+
+export function mcpConfigJson(entry = __MCP_ENTRY__, apiUrl = defaultApiUrl()): string {
   return JSON.stringify(
     {
       mcpServers: {
         stitchgrid: {
           command: 'bun',
           args: ['run', entry],
-          env: { STITCHGRID_API_URL: 'http://localhost:3001' },
+          env: { STITCHGRID_API_URL: apiUrl },
         },
       },
     },
@@ -42,13 +57,17 @@ export function mcpConfigJson(entry = __MCP_ENTRY__): string {
 export function McpSetup() {
   const [tab, setTab] = useState<TabId>('mcp');
   const [copied, setCopied] = useState(false);
+  const apiUrl = defaultApiUrl();
 
   const snippets: Record<TabId, { label: string; code: string }> = {
-    mcp: { label: 'MCP config — Claude Desktop / Cursor', code: mcpConfigJson() },
-    claude: { label: 'Claude Code one-liner', code: `claude mcp add stitchgrid -- bun run "${__MCP_ENTRY__}"` },
+    mcp: { label: 'MCP config — Claude Desktop / Cursor', code: mcpConfigJson(__MCP_ENTRY__, apiUrl) },
+    claude: {
+      label: 'Claude Code one-liner',
+      code: `claude mcp add stitchgrid -e STITCHGRID_API_URL=${apiUrl} -- bun run "${__MCP_ENTRY__}"`,
+    },
     curl: {
       label: 'REST API — try it now',
-      code: `curl -X POST http://localhost:3001/api/charts \\
+      code: `curl -X POST ${apiUrl}/api/charts \\
   -H 'content-type: application/json' \\
   -d '{"title":"Sunset fox","craft":"cross-stitch","width":30,"height":30}'`,
     },

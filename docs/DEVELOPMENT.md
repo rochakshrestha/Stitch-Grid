@@ -20,12 +20,14 @@ AI-agent quickstart: **http://localhost:3001/llms.txt** (alias `/agent.md`) — 
 | `GET /api/health` | Health check |
 | `GET /api/crafts` | Craft definitions + default palettes |
 | `GET /api/charts` | List charts (newest first) |
-| `POST /api/charts` | Create `{ title?, craft, width?, height?, palette? }` |
+| `POST /api/charts` | Create `{ title?, craft, width?, height?, palette?, cells?, rows?, mapping?, note? }` — blank, cells matrix, or symbol-grid rows |
+| `POST /api/charts/import` | One-shot create from an image (multipart `file` or JSON base64 `image`) or from `rows`/`cells` → finished chart (v1 includes artwork) |
+| `POST /api/import/image` | Preview an image → pattern conversion without saving: returns `{ width, height, grid, palette, cells, symbolRows, background, stats, previewPng? }` |
 | `GET /api/charts/:id` | Full chart: palette + `cells` matrix + version |
 | `PATCH /api/charts/:id` | Rename (`{ title }`) |
 | `DELETE /api/charts/:id` | Delete chart + history |
 | `POST /api/charts/:id/ops` | Apply a batch of ops atomically `{ ops, note? }` → new version |
-| `PUT /api/charts/:id/state` | Replace `cells` (+ optional `palette`) — used by undo/redo |
+| `PUT /api/charts/:id/state` | Replace `cells` or symbol-grid `rows` (+ optional `palette`, `width`, `height`, `note`) — used by undo/redo and bulk import |
 | `GET /api/charts/:id/render` | PNG or SVG preview/chart (`format`, `cellSize`, `grid`, `symbols`, `numbers`, `legend`, `title`, `download`) |
 | `GET /api/charts/:id/instructions` | Written instructions (`format=markdown\|text\|json`) |
 | `GET /api/charts/:id/ascii` | Token-friendly ASCII map + legend |
@@ -64,6 +66,47 @@ All coordinates are **1-based**; rectangles clamp to the grid, `set` cells must 
 
 `stamp`: `.` and space are transparent; other chars resolve from `mapping` first, then palette symbol/id/hex. Patterns are clipped at grid edges.
 
+## Bulk import & image → pattern
+
+### Grid import (symbol rows or cells matrix)
+
+`POST /api/charts`, `POST /api/charts/import` and `PUT /api/charts/:id/state` all accept either:
+
+- `cells`: a `rows × cols` numeric matrix (`-1` = empty, otherwise a palette index), or
+- `rows` (alias `symbolRows`): an array of equal-length strings, one per grid row, e.g. `["DDTT..", "DDTT..", ".DD..."]`. Characters resolve from `mapping` first, then palette symbols (or palette ids); `.` and space are empty. Rows must all have the same width. Width/height are inferred from the grid when omitted (and must match if supplied).
+
+```bash
+curl -s -X POST http://localhost:3001/api/charts/import -H 'content-type: application/json' -d '{
+  "title": "Mug",
+  "craft": "pixel",
+  "palette": [{"name":"Tan","hex":"#d2a679","symbol":"T"},{"name":"Brown","hex":"#5b3a29","symbol":"D"}],
+  "rows": ["DD..DD", "DTTTTD", "DDDDDD"]
+}'
+```
+
+### Image import
+
+Both `POST /api/import/image` (dry-run preview) and `POST /api/charts/import` (one-shot create) accept either `multipart/form-data` with a `file` field (PNG/JPG/WebP/GIF/TIFF) or a JSON body with `image` (base64 string or `data:image/...;base64,...` URL).
+
+| Field | Meaning |
+| --- | --- |
+| `offsetX`, `offsetY` | Grid top-left in source pixels (fractional / negative allowed; relative to `crop`). Omit to auto-detect. |
+| `cellWidth`, `cellHeight` | Cell pitch in source pixels (fractional allowed, e.g. `9.64`). Omit to auto-detect. |
+| `cols` / `width`, `rows` / `height` | Chart columns / rows. For image grids, when `cols`/`rows` are supplied without `cellWidth`/`cellHeight`, cells are sized to fit the image/crop. |
+| `sample` | `"majority"` (default — every pixel in the cell votes, ties at half-covered cells stay empty) or `"center"` (nearest pixel at the cell centre). |
+| `maxColors` | Maximum detected colors when no palette is given (default 12, max 64). Detected palettes are pruned to used colors and ordered by stitch count. |
+| `palette` | Target palette `[{name?, hex, symbol?}]` or hex strings; image is quantized into it and ids/names/symbols are preserved (unused colors stay in the palette). |
+| `background` | `"auto"` (default — dominant border color becomes empty cells), `"none"` (keep background as stitches), or a hex color. Transparent pixels are always empty. |
+| `backgroundTolerance` | RGB distance tolerance for background matching (0–442, default 36). |
+| `alphaThreshold` | Alpha below this counts as transparent (default 16). |
+| `crop` | `{ x, y, width, height }` pixel rectangle to import only one region of a mockup; grid offsets are relative to the crop. |
+| `includePreview` | On `/api/import/image` only: adds `previewPng` (`data:image/png;base64,...`) to the JSON response. |
+| `title`, `craft`, `note` | Used by `/api/charts/import` when creating the chart. |
+
+Core logic lives in `packages/core/src/import.ts` (`detectGrid`, `analyzeImage`, `cropRgba`, `describeColor`, `gridFromInput`) and is shared by the web UI (browser canvas decode), REST API (`apps/api/src/image-import.ts`, `sharp` decode) and MCP. Grid detection estimates pitch via edge-profile autocorrelation, refines it with a comb score and aligns phase so fractional pitches stay locked across the whole image.
+
+The web dashboard has a **Draw from scratch / Import from image** tab on the New chart card, and the editor's **Arrange → Import from image…** dialog can replace an existing chart (versioned + undoable, with an option to quantize into the chart's existing palette).
+
 ## Quick curl tour
 
 ```bash
@@ -87,21 +130,23 @@ curl -s "http://localhost:3001/api/charts/<id>/instructions?format=markdown"
 ```
 stitchgrid/
 ├── packages/core          # Shared pure engine (no I/O)
-│   ├── chart.ts           #   types, presets, createChartDoc, applyOps, stats, ASCII map
+│   ├── chart.ts           #   types, presets, createChartDoc (incl. cells/rows), applyOps, stats, ASCII map, parseSymbolRows
+│   ├── import.ts          #   image helpers: grid detection, palette/background analysis, cell sampling, crop
 │   ├── instructions.ts    #   run-length row instructions + markdown/text formats
 │   ├── render.ts          #   SVG renderer + PNG rasterizer (@resvg/resvg-js)
 │   └── presets.ts         #   crafts + palettes
 ├── apps/api               # Elysia REST API + OpenAPI/Scalar docs
 │   ├── src/app.ts         #   routes, validation, error mapping, web static serving
 │   ├── src/charts.ts      #   service layer (CRUD, ops, versions, restore)
+│   ├── src/image-import.ts#   request parsing (JSON/multipart/base64) + sharp image decode
 │   └── src/db/            #   Drizzle schema + bun:sqlite client
 ├── apps/mcp               # MCP server (stdio) — thin client over the REST API
-│   ├── src/server.ts      #   16 tools + design-chart prompt
+│   ├── src/server.ts      #   18 tools (incl. import_grid, import_image) + design-chart prompt
 │   ├── src/api.ts         #   API client
 │   └── scripts/demo-agent.ts
 ├── apps/web               # TanStack Router + Query + Form, Vite, Tailwind v4
 │   ├── src/routes/        #   `/` dashboard, `/charts/$chartId` editor
-│   ├── src/components/    #   create panel, chart cards, MCP setup, editor parts
+│   ├── src/components/    #   create panel, ImageImportStudio, chart cards, MCP setup, editor parts
 │   └── src/lib/           #   API client, utils
 ├── scripts/               # dev runner, seed demo, (demo agent lives in apps/mcp)
 ├── data/                  # SQLite database (gitignored)
@@ -120,7 +165,7 @@ A chart is `{ id, title, craft, width, height, palette[{id,name,hex,symbol}], ce
 bun test
 ```
 
-- `packages/core/test/core.test.ts` — creation, validation, every op (including `moveRegion`, `flipRegion`, `rotateRegion` overlap/clip cases, `resize` offsets/crop, `swapColors`), palette consistency, stats, ASCII, instructions, SVG/PNG render.
-- `apps/api/test/api.test.ts` — HTTP lifecycle against an in-memory DB (create, ops, atomic failures, render PNG magic bytes, instructions, versions/restore, state replace incl. new dimensions, region ops, resize + swapColors, delete, validation).
-- `apps/mcp/test/mcp.test.ts` — spawns the real MCP server over stdio against a test API and exercises tools (including `transform_region` copy/mirror/rotate/fill/delete), image content, prompts and error paths.
+- `packages/core/test/core.test.ts` — creation, validation, every op (including `moveRegion`, `flipRegion`, `rotateRegion` overlap/clip cases, `resize` offsets/crop, `swapColors`), palette consistency, stats, ASCII, instructions, SVG/PNG render, symbol-grid parsing, grid detection (incl. fractional pitch), sampling modes, palette/background analysis.
+- `apps/api/test/api.test.ts` — HTTP lifecycle against an in-memory DB (create, ops, atomic failures, render PNG magic bytes, instructions, versions/restore, state replace incl. new dimensions, region ops, resize + swapColors, delete, validation), one-shot grid/image import, multipart image upload + preview PNG, symbol-row state replace, import error paths.
+- `apps/mcp/test/mcp.test.ts` — spawns the real MCP server over stdio against a test API and exercises tools (including `transform_region` copy/mirror/rotate/fill/delete, `import_grid`, `import_image` dry-run + create), image content, prompts and error paths.
 - `apps/web/src/lib/selection.test.ts` — unit tests for duplicate placement (adjacent below/right/above/left, overlap fallback, no-room), similar-color distance, connected shape, pattern matching and pixel-mask transforms.

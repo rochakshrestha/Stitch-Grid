@@ -1,6 +1,7 @@
 import { computeStats } from './chart.ts';
+import { describeGauge, finishedSizeForGrid, gaugeMetrics, normalizeGauge } from './gauge.ts';
 import { CRAFTS } from './presets.ts';
-import type { ChartDoc, CraftId } from './types.ts';
+import type { ChartDoc, CraftId, FinishedSize, GaugeSpec } from './types.ts';
 
 export interface InstructionRun {
   count: number;
@@ -25,6 +26,10 @@ export interface Instructions {
   colors: Array<{ id: string; name: string; hex: string; symbol: string; count: number }>;
   rows: InstructionRow[];
   notes: string[];
+  /** Swatch/gauge used for finished size, or null when none is set. */
+  gauge: GaugeSpec | null;
+  /** Finished physical size derived from the grid and gauge, or null without a gauge. */
+  finishedSize: FinishedSize | null;
 }
 
 const CRAFT_NOTES: Record<CraftId, string[]> = {
@@ -52,6 +57,8 @@ const CRAFT_NOTES: Record<CraftId, string[]> = {
 /** Row-by-row, run-length encoded instructions plus a palette legend. */
 export function generateInstructions(doc: ChartDoc): Instructions {
   const stats = computeStats(doc);
+  const gauge = normalizeGauge(doc.gauge ?? null);
+  const finishedSize = finishedSizeForGrid(doc.width, doc.height, gauge);
   const rows: InstructionRow[] = doc.cells.map((row, r) => {
     const runs: InstructionRun[] = [];
     let stitches = 0;
@@ -81,7 +88,24 @@ export function generateInstructions(doc: ChartDoc): Instructions {
       .map((c) => ({ id: c.id, name: c.name, hex: c.hex, symbol: c.symbol, count: c.count })),
     rows,
     notes: CRAFT_NOTES[doc.craft],
+    gauge,
+    finishedSize,
   };
+}
+
+function fmt(n: number): string {
+  return String(Math.round(n * 100) / 100);
+}
+
+function finishedSizeLines(ins: Instructions): string[] {
+  if (!ins.gauge || !ins.finishedSize) return [];
+  const m = gaugeMetrics(ins.gauge);
+  const yarn = ins.gauge.yarn ? ` · yarn: ${ins.gauge.yarn}` : '';
+  const g = ins.gauge;
+  return [
+    `**Finished size:** ${fmt(ins.finishedSize.widthCm)} × ${fmt(ins.finishedSize.heightCm)} cm (${ins.width} × ${ins.height} grid)  `,
+    `**Swatch gauge:** ${describeGauge(g)}${yarn} — ${fmt(m.stitchesPerCm)} stitches/cm · ${fmt(m.rowsPerCm)} rows/cm`,
+  ];
 }
 
 export function instructionsToMarkdown(ins: Instructions): string {
@@ -92,6 +116,11 @@ export function instructionsToMarkdown(ins: Instructions): string {
   out.push(`**Grid:** ${ins.width} × ${ins.height}  `);
   out.push(`**Stitches / pieces:** ${ins.totalStitches}  `);
   out.push(`**Colors used:** ${ins.colorsUsed}`);
+  const sizeLines = finishedSizeLines(ins);
+  if (sizeLines.length) {
+    out.push('');
+    out.push(...sizeLines);
+  }
   out.push('');
   if (ins.notes.length) {
     out.push('## Notes');
@@ -118,6 +147,12 @@ export function instructionsToText(ins: Instructions): string {
   const out: string[] = [];
   out.push(`${ins.title} — ${ins.craftName} — ${ins.width}x${ins.height}`);
   out.push(`Pieces: ${ins.totalStitches} · Colors used: ${ins.colorsUsed}`);
+  if (ins.gauge && ins.finishedSize) {
+    const m = gaugeMetrics(ins.gauge);
+    out.push(
+      `Finished size: ${fmt(ins.finishedSize.widthCm)} x ${fmt(ins.finishedSize.heightCm)} cm (${describeGauge(ins.gauge)}${ins.gauge.yarn ? `, yarn: ${ins.gauge.yarn}` : ''} — ${fmt(m.stitchesPerCm)} st/cm, ${fmt(m.rowsPerCm)} rows/cm)`,
+    );
+  }
   out.push('');
   out.push('Color legend:');
   for (const c of ins.colors) out.push(`  ${c.symbol}  ${c.name} ${c.hex} — ${c.count}`);

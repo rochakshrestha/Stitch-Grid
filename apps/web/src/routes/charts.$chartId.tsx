@@ -39,6 +39,7 @@ import {
   ScanSearch,
   Scissors,
   Shirt,
+  SlidersHorizontal,
   Square,
   Trash2,
   Type,
@@ -52,8 +53,10 @@ import {
   CRAFTS,
   applyOps,
   computeStats,
+  finishedSizeForGrid,
   type ChartOp,
   type ChartRecord,
+  type GaugeSpec,
   type PaletteColor,
 } from '@stitchgrid/core';
 import { api, instructionsUrl, renderUrl } from '@/lib/api';
@@ -62,6 +65,13 @@ import { PalettePanel } from '@/components/editor/PalettePanel';
 import { InstructionsDrawer } from '@/components/editor/InstructionsDrawer';
 import { HistoryDrawer } from '@/components/editor/HistoryDrawer';
 import { ResizeDialog } from '@/components/editor/ResizeDialog';
+import { ImportImageDialog } from '@/components/editor/ImportImageDialog';
+import type { ImportedImagePayload } from '@/components/ImageImportStudio';
+import { ExportDialog } from '@/components/editor/ExportDialog';
+import { GaugeSettingCard } from '@/components/GaugeForm';
+import { EditorViewMenu } from '@/components/editor/EditorViewMenu';
+import { loadEditorViewOptions, saveEditorViewOptions, type EditorViewOptions } from '@/lib/editor-view';
+import { formatFinishedSize } from '@/lib/gauge';
 import { KnitPreviewModal } from '@/components/editor/KnitPreviewModal';
 import { LivePreviewPane } from '@/components/editor/LivePreviewPane';
 import type { Garment } from '@/components/editor/KnitwearSvg';
@@ -118,6 +128,14 @@ function extractRegion(doc: ChartRecord, sel: RectSelection): ClipboardData {
   return { width: sel.col2 - sel.col1 + 1, height: sel.row2 - sel.row1 + 1, cells };
 }
 
+const MIN_CELL_SIZE = 0.5;
+const MAX_CELL_SIZE = 64;
+
+/** Keep low-zoom cell sizes smooth so large charts can be fitted completely on screen. */
+function clampCellSize(n: number): number {
+  return Math.max(MIN_CELL_SIZE, Math.min(MAX_CELL_SIZE, Math.round(n * 100) / 100));
+}
+
 const TOOLS: Array<{ id: Tool; icon: typeof Pencil; label: string; key: string }> = [
   { id: 'draw', icon: Pencil, label: 'Draw', key: 'B' },
   { id: 'erase', icon: Eraser, label: 'Erase', key: 'E' },
@@ -147,6 +165,8 @@ function EditorPage() {
   const docRef = useRef<ChartRecord | null>(null);
   const [selectedColorId, setSelectedColorId] = useState('');
   const [showSymbols, setShowSymbols] = useState(false);
+  const [viewOptions, setViewOptions] = useState<EditorViewOptions>(() => loadEditorViewOptions());
+  const [viewOpen, setViewOpen] = useState(false);
   const [titleInput, setTitleInput] = useState('');
   const [tool, setTool] = useState<Tool>('draw');
   const [cellSize, setCellSize] = useState(28);
@@ -155,8 +175,12 @@ function EditorPage() {
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [arrangeOpen, setArrangeOpen] = useState(false);
   const [resizeOpen, setResizeOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importPending, setImportPending] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
   const [knitOpen, setKnitOpen] = useState(false);
   const [knitGarment, setKnitGarment] = useState<Garment>('sweater');
   const [livePreviewOpen, setLivePreviewOpen] = useState<boolean>(() => {
@@ -204,6 +228,14 @@ function EditorPage() {
     },
     [queryClient, chartId],
   );
+
+  useEffect(() => {
+    saveEditorViewOptions(viewOptions);
+  }, [viewOptions]);
+
+  const updateViewOptions = useCallback((patch: Partial<EditorViewOptions>) => {
+    setViewOptions((prev) => ({ ...prev, ...patch }));
+  }, []);
 
   const notify = useCallback((text: string, kind: Toast['kind'] = 'info') => {
     setToast({ text, kind });
@@ -290,8 +322,15 @@ function EditorPage() {
   );
 
   const replaceStateAndSave = useCallback(
-    (snap: Snapshot, cur: ChartRecord, note: string) => {
-      applyDoc({ ...cur, width: snap.width, height: snap.height, palette: snap.palette, cells: snap.cells });
+    (snap: Snapshot, cur: ChartRecord, note: string, gauge?: GaugeSpec | null) => {
+      applyDoc({
+        ...cur,
+        width: snap.width,
+        height: snap.height,
+        palette: snap.palette,
+        cells: snap.cells,
+        ...(gauge !== undefined ? { gauge } : {}),
+      });
       // Undo/redo can restore different colors or grid dimensions, so drop pixel-set selections
       // (their color/label metadata may be stale) and rectangle selections that no longer fit.
       const sel = selectionRef.current;
@@ -309,6 +348,7 @@ function EditorPage() {
             cells: snap.cells,
             palette: snap.palette,
             note,
+            ...(gauge !== undefined ? { gauge } : {}),
           });
           pendingRef.current--;
           if (pendingRef.current === 0) {
@@ -380,18 +420,22 @@ function EditorPage() {
     }
   }, [applyDoc, notify, queryClient, titleInput]);
 
-  const zoom = useCallback((delta: number) => {
-    setCellSize((s) => Math.max(8, Math.min(64, s + delta)));
+  const zoom = useCallback((direction: 1 | -1) => {
+    setCellSize((s) => {
+      const step = s < 2 ? 0.25 : s < 8 ? 0.5 : s < 16 ? 1 : 4;
+      return clampCellSize(s + direction * step);
+    });
   }, []);
 
   const fitToScreen = useCallback(() => {
     const cur = docRef.current;
     const vp = viewportRef.current;
     if (!cur || !vp) return;
-    const availW = vp.clientWidth - 56;
-    const availH = vp.clientHeight - 56;
-    const cs = Math.floor(Math.min(availW / cur.width, availH / cur.height));
-    setCellSize(Math.max(8, Math.min(56, Number.isFinite(cs) && cs > 0 ? cs : 24)));
+    const availW = Math.max(1, vp.clientWidth - 56);
+    const availH = Math.max(1, vp.clientHeight - 56);
+    const ratio = Math.min(availW / cur.width, availH / cur.height);
+    const cs = Number.isFinite(ratio) && ratio > 0 ? Math.round(ratio * 100) / 100 : 24;
+    setCellSize(clampCellSize(Math.min(56, cs)));
   }, []);
 
   // Auto-fit once per chart load
@@ -790,6 +834,35 @@ function EditorPage() {
     );
   }, [applyOpsAndSave, selectedColorId]);
 
+  /** Replace the chart grid + palette from an image import (undoable, versioned). */
+  const importImageIntoChart = useCallback(
+    async (payload: ImportedImagePayload) => {
+      const cur = docRef.current;
+      if (!cur) return;
+      setImportPending(true);
+      setImportError(null);
+      try {
+        pushUndo(snapshotOf(cur));
+        setSelection(null);
+        setPasteMode(false);
+        replaceStateAndSave(
+          { width: payload.width, height: payload.height, palette: payload.palette, cells: payload.cells },
+          cur,
+          'Import image',
+          payload.gauge,
+        );
+        setImportOpen(false);
+        window.setTimeout(() => fitToScreen(), 160);
+        notify(`Imported ${payload.width}×${payload.height} grid from image (${payload.palette.length} colors).`, 'success');
+      } catch (err) {
+        setImportError(err instanceof Error ? err.message : 'Could not import the image.');
+      } finally {
+        setImportPending(false);
+      }
+    },
+    [fitToScreen, notify, pushUndo, replaceStateAndSave],
+  );
+
   /** Apply canvas-size ops (resize / crop) and re-fit the view afterwards. */
   const resizeAndSave = useCallback(
     (ops: ChartOp[], label: string) => {
@@ -932,6 +1005,19 @@ function EditorPage() {
     setSelection(sel);
   }, []);
 
+  const saveGauge = useCallback(
+    async (gauge: GaugeSpec | null) => {
+      const cur = docRef.current;
+      if (!cur) return;
+      const res = await api.patchChart(cur.id, { gauge });
+      const latest = docRef.current ?? cur;
+      applyDoc({ ...latest, gauge: res.gauge ?? null, updatedAt: res.updatedAt });
+      queryClient.invalidateQueries({ queryKey: ['charts'] });
+      notify(gauge ? 'Swatch saved — finished size updated.' : 'Swatch cleared.', 'success');
+    },
+    [applyDoc, notify, queryClient],
+  );
+
   const handleRestored = useCallback(
     (chart: ChartRecord, version: number) => {
       applyDoc(chart);
@@ -963,7 +1049,7 @@ function EditorPage() {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
-      if (resizeOpen || knitOpen) return;
+      if (resizeOpen || knitOpen || importOpen) return;
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
       if (mod && key === 'z') {
@@ -1082,12 +1168,12 @@ function EditorPage() {
         case '+':
         case '=':
           e.preventDefault();
-          zoom(4);
+          zoom(1);
           break;
         case '-':
         case '_':
           e.preventDefault();
-          zoom(-4);
+          zoom(-1);
           break;
         case '0':
           e.preventDefault();
@@ -1115,6 +1201,7 @@ function EditorPage() {
     selectTool,
     pasteMode,
     resizeOpen,
+    importOpen,
     knitOpen,
   ]);
 
@@ -1155,6 +1242,7 @@ function EditorPage() {
   }
 
   const meta = CRAFT_META[doc.craft] ?? CRAFT_META.pixel;
+  const finishedSize = doc.gauge ? finishedSizeForGrid(doc.width, doc.height, doc.gauge) : null;
   const currentColor = doc.palette.find((c) => c.id === selectedColorId) ?? doc.palette[0]!;
   const slug = doc.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'chart';
   const canUndo = undoRef.current.length > 0;
@@ -1240,6 +1328,14 @@ function EditorPage() {
         <span className="hidden rounded-full bg-ink/6 px-2.5 py-1 text-[11px] font-semibold text-ink-soft lg:inline-flex">
           {doc.width}×{doc.height}
         </span>
+        {finishedSize && (
+          <span
+            className="hidden rounded-full bg-teal-soft px-2.5 py-1 text-[11px] font-semibold text-teal-dark xl:inline-flex"
+            title="Finished size calculated from your swatch gauge"
+          >
+            {formatFinishedSize(finishedSize)}
+          </span>
+        )}
         <span className="ml-0.5 hidden items-center gap-1 text-[11px] font-medium text-ink-soft sm:inline-flex">
           {saving ? (
             <>
@@ -1305,6 +1401,21 @@ function EditorPage() {
             <PanelRight className="h-4 w-4" />
           </button>
 
+          <EditorViewMenu
+            open={viewOpen}
+            onOpenChange={(next) => {
+              setViewOpen(next);
+              if (next) {
+                setArrangeOpen(false);
+                setExportOpen(false);
+              }
+            }}
+            options={viewOptions}
+            onChange={updateViewOptions}
+            showSymbols={showSymbols}
+            onShowSymbolsChange={setShowSymbols}
+          />
+
           {/* Arrange menu — whole-chart transforms */}
           <div className="relative ml-0.5">
             <button
@@ -1312,6 +1423,7 @@ function EditorPage() {
               onClick={() => {
                 setArrangeOpen((v) => !v);
                 setExportOpen(false);
+                setViewOpen(false);
               }}
               className={cn(
                 'inline-flex h-9 items-center gap-1 rounded-xl px-2.5 text-[12px] font-semibold transition cursor-pointer',
@@ -1374,6 +1486,16 @@ function EditorPage() {
                       setResizeOpen(true);
                     }}
                   />
+                  <ArrangeItem
+                    icon={ImageIcon}
+                    label="Import from image…"
+                    onClick={() => {
+                      setArrangeOpen(false);
+                      setImportError(null);
+                      setImportPending(false);
+                      setImportOpen(true);
+                    }}
+                  />
                   <div className="px-3 pt-1.5 pb-1 text-[10.5px] leading-relaxed text-ink-soft">
                     Chart rotation is anchored top-left — on non-square grids the overflow is clipped.
                   </div>
@@ -1388,6 +1510,7 @@ function EditorPage() {
               onClick={() => {
                 setExportOpen((v) => !v);
                 setArrangeOpen(false);
+                setViewOpen(false);
               }}
               className="btn btn-dark px-3 py-2 text-[12.5px]"
               aria-haspopup="menu"
@@ -1401,6 +1524,21 @@ function EditorPage() {
               <>
                 <div className="fixed inset-0 z-30" onClick={() => setExportOpen(false)} />
                 <div className="animate-pop absolute right-0 z-40 mt-2 w-72 rounded-2xl border border-line bg-cream p-1.5 shadow-pop">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportOpen(false);
+                      setExportDialogOpen(true);
+                    }}
+                    className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-paper cursor-pointer"
+                  >
+                    <SlidersHorizontal className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
+                    <span>
+                      <span className="block text-[13px] font-semibold">Customize &amp; split export…</span>
+                      <span className="block text-[11px] text-ink-soft">Border darkness, grid, options &amp; print pages</span>
+                    </span>
+                  </button>
+                  <div className="my-1 h-px bg-line" />
                   <div className="px-2.5 pt-1.5 pb-1 text-[10px] font-semibold tracking-[0.1em] text-ink-soft uppercase">Chart files</div>
                   <a
                     href={renderUrl(doc.id, { download: true, cellSize: 32, title: true })}
@@ -1497,10 +1635,10 @@ function EditorPage() {
             </button>
           ))}
           <span className="my-1.5 h-px w-7 bg-line" />
-          <button type="button" onClick={() => zoom(4)} className="tool-btn qtip qtip-right" data-tip="Zoom in · +" aria-label="Zoom in">
+          <button type="button" onClick={() => zoom(1)} className="tool-btn qtip qtip-right" data-tip="Zoom in · +" aria-label="Zoom in">
             <ZoomIn className="h-[18px] w-[18px]" strokeWidth={2.1} />
           </button>
-          <button type="button" onClick={() => zoom(-4)} className="tool-btn qtip qtip-right" data-tip="Zoom out · −" aria-label="Zoom out">
+          <button type="button" onClick={() => zoom(-1)} className="tool-btn qtip qtip-right" data-tip="Zoom out · −" aria-label="Zoom out">
             <ZoomOut className="h-[18px] w-[18px]" strokeWidth={2.1} />
           </button>
           <button type="button" onClick={fitToScreen} className="tool-btn qtip qtip-right" data-tip="Fit to screen · 0" aria-label="Fit to screen">
@@ -1688,6 +1826,7 @@ function EditorPage() {
               tool={tool}
               colorId={currentColor.id}
               showSymbols={showSymbols}
+              view={viewOptions}
               selection={selection}
               paste={pasteMode ? clipboard : null}
               wandMode={wandMode}
@@ -1738,6 +1877,16 @@ function EditorPage() {
         {/* Right panel */}
         {showPanel && (
           <aside className="thin-scroll absolute top-0 right-0 bottom-0 z-20 w-[300px] shrink-0 overflow-y-auto border-l border-line bg-cream shadow-pop lg:static lg:z-auto lg:shadow-none">
+            <div className="border-b border-line p-3">
+              <GaugeSettingCard
+                value={doc.gauge ?? null}
+                cols={doc.width}
+                rows={doc.height}
+                title="Swatch & finished size"
+                description="Count a yarn swatch (e.g. 10 × 10 cm = 21 stitches × 30 rows) to convert this grid into finished centimetres."
+                onSave={saveGauge}
+              />
+            </div>
             <PalettePanel
               doc={doc}
               stats={stats}
@@ -1773,6 +1922,12 @@ function EditorPage() {
           <span>
             {doc.width}×{doc.height}
           </span>
+          {finishedSize && (
+            <>
+              <span className="text-ink-soft/40">·</span>
+              <span className="font-semibold text-teal-dark">{formatFinishedSize(finishedSize)}</span>
+            </>
+          )}
           <span className="text-ink-soft/40">·</span>
           <span>{stats.totalStitches} stitches</span>
           <span className="text-ink-soft/40">·</span>
@@ -1800,6 +1955,21 @@ function EditorPage() {
         onError={(m) => notify(m, 'error')}
       />
       <ResizeDialog open={resizeOpen} onClose={() => setResizeOpen(false)} doc={doc} onApply={resizeAndSave} />
+      <ImportImageDialog
+        open={importOpen}
+        onClose={() => {
+          setImportOpen(false);
+          setImportPending(false);
+          setImportError(null);
+        }}
+        craft={doc.craft}
+        palette={doc.palette}
+        gauge={doc.gauge ?? null}
+        pending={importPending}
+        error={importError}
+        onApply={importImageIntoChart}
+      />
+      <ExportDialog open={exportDialogOpen} onClose={() => setExportDialogOpen(false)} doc={doc} />
       <KnitPreviewModal
         open={knitOpen}
         onClose={() => setKnitOpen(false)}

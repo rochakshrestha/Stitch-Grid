@@ -1,0 +1,873 @@
+import { asc, desc, eq } from 'drizzle-orm';
+import {
+  ChartError,
+  applyOps,
+  computeStats,
+  createChartDoc,
+  describeGauge,
+  finishedSizeForGrid,
+  gaugeMetrics,
+  generateInstructions,
+  instructionsToMarkdown,
+  instructionsToText,
+  isCraftId,
+  normalizeGauge,
+  projectStats,
+  type ChartDoc,
+  type ChartOp,
+  type ChartRecord,
+  type CraftId,
+  type FinishedSize,
+  type GaugeSpec,
+  type Instructions,
+  type PaletteInputColor,
+  type ProjectDoc,
+  type ProjectPartDoc,
+} from '@stitchgrid/core';
+import { chartVersions, charts, projectParts, projects, type ChartRow, type ProjectRow } from './db/schema.ts';
+import type { AppDb } from './db/client.ts';
+import { NotFoundError } from './charts.ts';
+
+const ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+
+function generateProjectId(): string {
+  const bytes = new Uint8Array(10);
+  crypto.getRandomValues(bytes);
+  let out = '';
+  for (const b of bytes) out += ID_ALPHABET[b % ID_ALPHABET.length];
+  return `proj-${out.slice(0, 5)}-${out.slice(5)}`;
+}
+
+function round4(n: number): number {
+  return Math.round(n * 10000) / 10000;
+}
+
+export interface Placement {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PlacementInput {
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface InlineChartInput {
+  title?: string;
+  craft?: string;
+  width?: number;
+  height?: number;
+  palette?: PaletteInputColor[];
+  cells?: number[][];
+  rows?: string[];
+  symbolRows?: string[];
+  mapping?: Record<string, string | null>;
+  gauge?: GaugeSpec | null;
+}
+
+export interface ProjectPartInput {
+  label?: string;
+  placement?: PlacementInput;
+  chartId?: string;
+  chart?: InlineChartInput;
+  note?: string;
+  // Inline chart fields are also accepted directly on the part.
+  title?: string;
+  craft?: string;
+  width?: number;
+  height?: number;
+  palette?: PaletteInputColor[];
+  cells?: number[][];
+  rows?: string[];
+  symbolRows?: string[];
+  mapping?: Record<string, string | null>;
+  gauge?: unknown;
+}
+
+export interface CreateProjectRequest {
+  title?: string;
+  craft?: string;
+  sourceWidth?: number;
+  sourceHeight?: number;
+  note?: string;
+  gauge?: unknown;
+  parts: ProjectPartInput[];
+}
+
+export interface ProjectPartView {
+  chartId: string;
+  label: string;
+  order: number;
+  placement: Placement;
+  cellWidth: number;
+  cellHeight: number;
+  stitches: number;
+  colorsUsed: number;
+  /** Effective gauge for this part (part chart gauge, or the project gauge fallback). */
+  gauge: GaugeSpec | null;
+  /** Finished physical size for this part's grid at its gauge. */
+  finishedSize: FinishedSize | null;
+  chart: ChartRecord;
+}
+
+export interface ProjectView {
+  id: string;
+  title: string;
+  craft: CraftId;
+  sourceWidth: number | null;
+  sourceHeight: number | null;
+  /** Project-wide swatch/gauge fallback for parts without their own gauge. */
+  gauge: GaugeSpec | null;
+  version: number;
+  partCount: number;
+  totalStitches: number;
+  colorsUsed: number;
+  parts: ProjectPartView[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+function toChartRecord(row: ChartRow): ChartRecord {
+  return {
+    id: row.id,
+    title: row.title,
+    craft: row.craft as CraftId,
+    width: row.width,
+    height: row.height,
+    palette: row.palette,
+    cells: row.cells,
+    version: row.version,
+    gauge: row.gauge ?? null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toChartDoc(row: ChartRow): ChartDoc {
+  return {
+    id: row.id,
+    title: row.title,
+    craft: row.craft as CraftId,
+    width: row.width,
+    height: row.height,
+    palette: row.palette,
+    cells: row.cells,
+    version: row.version,
+    gauge: row.gauge ?? null,
+  };
+}
+
+function requireProjectRow(db: AppDb, id: string): ProjectRow {
+  const row = db.select().from(projects).where(eq(projects.id, id)).get();
+  if (!row) throw new NotFoundError(`Project "${id}" not found. Use GET /api/projects to see existing projects.`);
+  return row;
+}
+
+function getPartRows(db: AppDb, projectId: string): Array<{ part: typeof projectParts.$inferSelect; chart: ChartRow }> {
+  return db
+    .select({ part: projectParts, chart: charts })
+    .from(projectParts)
+    .innerJoin(charts, eq(projectParts.chartId, charts.id))
+    .where(eq(projectParts.projectId, projectId))
+    .orderBy(asc(projectParts.sortOrder), asc(projectParts.chartId))
+    .all();
+}
+
+function buildProjectView(db: AppDb, row: ProjectRow): ProjectView {
+  const partRows = getPartRows(db, row.id);
+  const projectGauge = row.gauge ?? null;
+  const parts: ProjectPartView[] = partRows.map(({ part, chart }) => {
+    const stats = computeStats(toChartDoc(chart));
+    const gauge = normalizeGauge(chart.gauge ?? projectGauge);
+    return {
+      chartId: part.chartId,
+      label: part.label,
+      order: part.sortOrder,
+      placement: { x: part.x, y: part.y, width: part.width, height: part.height },
+      cellWidth: round4(part.width / Math.max(1, chart.width)),
+      cellHeight: round4(part.height / Math.max(1, chart.height)),
+      stitches: stats.totalStitches,
+      colorsUsed: stats.colorsUsed,
+      gauge,
+      finishedSize: finishedSizeForGrid(chart.width, chart.height, gauge),
+      chart: toChartRecord(chart),
+    };
+  });
+  const doc = buildProjectDoc(row, parts);
+  const stats = projectStats(doc);
+  return {
+    id: row.id,
+    title: row.title,
+    craft: row.craft as CraftId,
+    sourceWidth: row.sourceWidth,
+    sourceHeight: row.sourceHeight,
+    gauge: projectGauge,
+    version: row.version,
+    partCount: parts.length,
+    totalStitches: stats.totalStitches,
+    colorsUsed: stats.colorsUsed,
+    parts,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function buildProjectDoc(row: ProjectRow, parts: ProjectPartView[]): ProjectDoc {
+  return {
+    id: row.id,
+    title: row.title,
+    craft: row.craft as CraftId,
+    sourceWidth: row.sourceWidth,
+    sourceHeight: row.sourceHeight,
+    gauge: row.gauge ?? null,
+    parts: parts.map(
+      (p): ProjectPartDoc => ({
+        chart: p.chart,
+        label: p.label,
+        x: p.placement.x,
+        y: p.placement.y,
+        width: p.placement.width,
+        height: p.placement.height,
+        order: p.order,
+      }),
+    ),
+  };
+}
+
+function normalizeSide(value: unknown, label: string): number | null {
+  if (value === undefined || value === null) return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) throw new ChartError(`source ${label} must be a positive number.`);
+  return Math.max(1, Math.round(n));
+}
+
+function normalizeCraft(value: unknown): CraftId {
+  if (value === undefined || value === null || value === '') return 'pixel';
+  if (typeof value !== 'string' || !isCraftId(value)) {
+    throw new ChartError(`Unknown craft "${String(value)}". Choose one of: pixel, cross-stitch, fuse-beads, diamond-painting.`);
+  }
+  return value;
+}
+
+function resolvePlacement(
+  raw: PlacementInput | undefined,
+  chart: ChartDoc,
+  previousBottom: number,
+): Placement {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const defaultW = Math.max(1, chart.width * 10);
+  const defaultH = Math.max(1, chart.height * 10);
+  const num = (value: unknown, label: string, fallback: number, min: number): number => {
+    if (value === undefined || value === null) return fallback;
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < min) throw new ChartError(`placement.${label} must be a number ≥ ${min}.`);
+    return Math.round(n);
+  };
+  const x = num(src.x, 'x', 0, -100000);
+  const y = num(src.y, 'y', previousBottom > 0 ? previousBottom + 10 : 0, -100000);
+  const width = num(src.width, 'width', defaultW, 1);
+  const height = num(src.height, 'height', defaultH, 1);
+  if (width > 100000 || height > 100000) throw new ChartError('placement width/height are too large (max 100000).');
+  return { x, y, width, height };
+}
+
+function inlineChartInput(part: ProjectPartInput, defaultCraft: CraftId, defaultTitle: string): {
+  input: InlineChartInput;
+  craft: CraftId;
+  title: string;
+} {
+  const src = part.chart && typeof part.chart === 'object' ? part.chart : part;
+  const craft = src.craft === undefined || src.craft === null || src.craft === '' ? defaultCraft : normalizeCraft(src.craft);
+  const title = String(src.title ?? defaultTitle).trim().slice(0, 120) || defaultTitle;
+  return {
+    craft,
+    title,
+    input: {
+      title,
+      craft,
+      width: src.width,
+      height: src.height,
+      palette: src.palette,
+      cells: src.cells,
+      rows: src.rows,
+      symbolRows: src.symbolRows,
+      mapping: src.mapping,
+      gauge: normalizeGauge(src.gauge),
+    },
+  };
+}
+
+function ensureChartUnattached(db: AppDb, chartId: string): void {
+  const existing = db.select().from(projectParts).where(eq(projectParts.chartId, chartId)).get();
+  if (existing) {
+    throw new ChartError(`Chart "${chartId}" is already part of project "${existing.projectId}". Detach it first.`);
+  }
+}
+
+interface PreparedPart {
+  chartId?: string;
+  doc?: ChartDoc;
+  label: string;
+  placement: Placement;
+  note?: string;
+}
+
+function prepareParts(
+  db: AppDb,
+  rawParts: ProjectPartInput[],
+  projectTitle: string,
+  defaultCraft: CraftId,
+  startIndex = 0,
+  startBottom = 0,
+): PreparedPart[] {
+  if (!Array.isArray(rawParts) || rawParts.length === 0) {
+    throw new ChartError('Project needs at least one part (array "parts" with chartId or inline chart data).');
+  }
+  const prepared: PreparedPart[] = [];
+  let bottom = startBottom;
+  for (let i = 0; i < rawParts.length; i++) {
+    const raw = rawParts[i]!;
+    const part = raw && typeof raw === 'object' ? raw : ({} as ProjectPartInput);
+    const labelRaw = String(part.label ?? '').trim().slice(0, 60);
+    const label = labelRaw || `Part ${startIndex + i + 1}`;
+    if (part.chartId !== undefined && part.chart !== undefined) {
+      throw new ChartError(`Part ${i + 1}: provide either "chartId" or inline chart data, not both.`);
+    }
+    if (typeof part.chartId === 'string' && part.chartId.trim()) {
+      const chartId = part.chartId.trim();
+      const row = db.select().from(charts).where(eq(charts.id, chartId)).get();
+      if (!row) throw new NotFoundError(`Chart "${chartId}" not found.`);
+      ensureChartUnattached(db, chartId);
+      const placement = resolvePlacement(part.placement, toChartDoc(row), bottom);
+      prepared.push({ chartId, label, placement });
+      bottom = Math.max(bottom, placement.y + placement.height);
+      continue;
+    }
+    const { input, craft, title } = inlineChartInput(part, defaultCraft, `${projectTitle} — ${label}`);
+    const doc = createChartDoc({ ...input, craft, title });
+    const placement = resolvePlacement(part.placement, doc, bottom);
+    prepared.push({ doc, label, placement, note: part.note });
+    bottom = Math.max(bottom, placement.y + placement.height);
+  }
+  return prepared;
+}
+
+export function createProject(db: AppDb, input: CreateProjectRequest): ProjectView {
+  if (!input || typeof input !== 'object') throw new ChartError('Request body must be an object.');
+  const title = String(input.title ?? 'Untitled project').trim().slice(0, 120) || 'Untitled project';
+  const requestedCraft = input.craft === undefined || input.craft === null || input.craft === '' ? null : normalizeCraft(input.craft);
+  const defaultCraft = requestedCraft ?? 'pixel';
+  const sourceWidth = normalizeSide(input.sourceWidth, 'width');
+  const sourceHeight = normalizeSide(input.sourceHeight, 'height');
+  const gauge = normalizeGauge(input.gauge);
+  const prepared = prepareParts(db, input.parts, title, defaultCraft);
+  const projectCraft = requestedCraft ?? prepared.find((p) => p.doc)?.doc?.craft ?? defaultCraft;
+
+  // Generate a collision-free project id.
+  let id = generateProjectId();
+  for (let i = 0; i < 5; i++) {
+    const hit = db.select({ id: projects.id }).from(projects).where(eq(projects.id, id)).get();
+    if (!hit) break;
+    id = generateProjectId();
+  }
+  const now = new Date().toISOString();
+  const row: ProjectRow = {
+    id,
+    title,
+    craft: projectCraft,
+    sourceWidth,
+    sourceHeight,
+    gauge,
+    version: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+  db.transaction((tx) => {
+    tx.insert(projects).values(row).run();
+    prepared.forEach((part, index) => {
+      let chartId = part.chartId;
+      if (!chartId && part.doc) {
+        const doc = part.doc;
+        chartId = doc.id;
+        tx.insert(charts)
+          .values({
+            id: doc.id,
+            title: doc.title,
+            craft: doc.craft,
+            width: doc.width,
+            height: doc.height,
+            palette: doc.palette,
+            cells: doc.cells,
+            gauge: doc.gauge ?? null,
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+          })
+          .run();
+        tx.insert(chartVersions)
+          .values({
+            chartId: doc.id,
+            version: 1,
+            note: (part.note ?? input.note ?? 'Imported part').slice(0, 200),
+            snapshot: { ...doc, version: 1 },
+            createdAt: now,
+          })
+          .run();
+      }
+      tx.insert(projectParts)
+        .values({
+          chartId: chartId!,
+          projectId: id,
+          label: part.label,
+          sortOrder: index,
+          x: part.placement.x,
+          y: part.placement.y,
+          width: part.placement.width,
+          height: part.placement.height,
+          createdAt: now,
+        })
+        .run();
+    });
+  });
+  return getProject(db, id);
+}
+
+export function getProject(db: AppDb, id: string): ProjectView {
+  return buildProjectView(db, requireProjectRow(db, id));
+}
+
+export function getProjectDoc(db: AppDb, id: string): { project: ProjectView; doc: ProjectDoc } {
+  const row = requireProjectRow(db, id);
+  const view = buildProjectView(db, row);
+  return { project: view, doc: buildProjectDoc(row, view.parts) };
+}
+
+export function listProjects(db: AppDb): Array<{
+  id: string;
+  title: string;
+  craft: CraftId;
+  sourceWidth: number | null;
+  sourceHeight: number | null;
+  version: number;
+  partCount: number;
+  totalStitches: number;
+  colorsUsed: number;
+  parts: ReturnType<typeof projectStats>['parts'];
+  createdAt: string;
+  updatedAt: string;
+}> {
+  return db
+    .select()
+    .from(projects)
+    .orderBy(desc(projects.updatedAt))
+    .all()
+    .map((row) => {
+      const view = buildProjectView(db, row);
+      const doc = buildProjectDoc(row, view.parts);
+      const stats = projectStats(doc);
+      return {
+        id: view.id,
+        title: view.title,
+        craft: view.craft,
+        sourceWidth: view.sourceWidth,
+        sourceHeight: view.sourceHeight,
+        gauge: view.gauge,
+        version: view.version,
+        partCount: view.partCount,
+        totalStitches: view.totalStitches,
+        colorsUsed: view.colorsUsed,
+        parts: stats.parts,
+        createdAt: view.createdAt,
+        updatedAt: view.updatedAt,
+      };
+    });
+}
+
+export function patchProject(db: AppDb, id: string, patch: { title?: string; gauge?: unknown }): ProjectView {
+  const row = requireProjectRow(db, id);
+  const nextTitle = patch.title === undefined ? row.title : String(patch.title).trim().slice(0, 120);
+  if (!nextTitle) throw new ChartError('Title cannot be empty.');
+  const nextGauge = 'gauge' in patch ? normalizeGauge(patch.gauge) : (row.gauge ?? null);
+  const now = new Date().toISOString();
+  db.update(projects)
+    .set({ title: nextTitle, gauge: nextGauge, version: row.version + 1, updatedAt: now })
+    .where(eq(projects.id, id))
+    .run();
+  return getProject(db, id);
+}
+
+export function deleteProject(
+  db: AppDb,
+  id: string,
+  opts: { keepCharts?: boolean } = {},
+): { ok: true; id: string; deletedCharts: string[] } {
+  const row = requireProjectRow(db, id);
+  const partRows = getPartRows(db, id);
+  const chartIds = partRows.map((p) => p.chart.id);
+  db.transaction((tx) => {
+    tx.delete(projects).where(eq(projects.id, id)).run();
+    if (!opts.keepCharts) {
+      for (const chartId of chartIds) tx.delete(charts).where(eq(charts.id, chartId)).run();
+    }
+  });
+  return { ok: true, id: row.id, deletedCharts: opts.keepCharts ? [] : chartIds };
+}
+
+export function addProjectPart(db: AppDb, projectId: string, input: ProjectPartInput): ProjectView {
+  const project = requireProjectRow(db, projectId);
+  const existing = getPartRows(db, projectId);
+  const bottom = existing.reduce((max, p) => Math.max(max, p.part.y + p.part.height), 0);
+  const prepared = prepareParts(
+    db,
+    [input],
+    project.title,
+    project.craft as CraftId,
+    existing.length,
+    bottom,
+  )[0]!;
+  const now = new Date().toISOString();
+  db.transaction((tx) => {
+    let chartId = prepared.chartId;
+    if (!chartId && prepared.doc) {
+      const doc = prepared.doc;
+      chartId = doc.id;
+      tx.insert(charts)
+        .values({
+          id: doc.id,
+          title: doc.title,
+          craft: doc.craft,
+          width: doc.width,
+          height: doc.height,
+          palette: doc.palette,
+          cells: doc.cells,
+          gauge: doc.gauge ?? null,
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .run();
+      tx.insert(chartVersions)
+        .values({ chartId: doc.id, version: 1, note: 'Imported part', snapshot: { ...doc, version: 1 }, createdAt: now })
+        .run();
+    }
+    tx.insert(projectParts)
+      .values({
+        chartId: chartId!,
+        projectId,
+        label: prepared.label,
+        sortOrder: existing.length,
+        x: prepared.placement.x,
+        y: prepared.placement.y,
+        width: prepared.placement.width,
+        height: prepared.placement.height,
+        createdAt: now,
+      })
+      .run();
+    tx.update(projects)
+      .set({ version: project.version + 1, updatedAt: now })
+      .where(eq(projects.id, projectId))
+      .run();
+  });
+  return getProject(db, projectId);
+}
+
+export function patchProjectPart(
+  db: AppDb,
+  projectId: string,
+  chartId: string,
+  patch: { label?: string; placement?: PlacementInput },
+): ProjectView {
+  const project = requireProjectRow(db, projectId);
+  const existing = getPartRows(db, projectId).find((p) => p.part.chartId === chartId);
+  if (!existing) throw new NotFoundError(`Part "${chartId}" was not found in project "${projectId}".`);
+  const part = existing.part;
+  let label = part.label;
+  if (patch.label !== undefined) {
+    label = String(patch.label).trim().slice(0, 60);
+    if (!label) throw new ChartError('Part label cannot be empty.');
+  }
+  let placement: Placement = { x: part.x, y: part.y, width: part.width, height: part.height };
+  if (patch.placement !== undefined) {
+    if (!patch.placement || typeof patch.placement !== 'object') {
+      throw new ChartError('placement must be an object with optional x, y, width, height.');
+    }
+    const p = patch.placement;
+    const next = { ...placement };
+    for (const key of ['x', 'y', 'width', 'height'] as const) {
+      const value = p[key];
+      if (value === undefined) continue;
+      const n = Number(value);
+      if (!Number.isFinite(n)) throw new ChartError(`placement.${key} must be a number.`);
+      if ((key === 'width' || key === 'height') && n < 1) throw new ChartError(`placement.${key} must be ≥ 1.`);
+      if ((key === 'width' || key === 'height') && n > 100000) throw new ChartError(`placement.${key} is too large (max 100000).`);
+      next[key] = Math.round(n);
+    }
+    placement = next;
+  }
+  const now = new Date().toISOString();
+  db.transaction((tx) => {
+    tx.update(projectParts)
+      .set({ label, x: placement.x, y: placement.y, width: placement.width, height: placement.height })
+      .where(eq(projectParts.chartId, chartId))
+      .run();
+    tx.update(projects)
+      .set({ version: project.version + 1, updatedAt: now })
+      .where(eq(projects.id, projectId))
+      .run();
+  });
+  return getProject(db, projectId);
+}
+
+export function removeProjectPart(
+  db: AppDb,
+  projectId: string,
+  chartId: string,
+  opts: { deleteChart?: boolean } = {},
+): ProjectView {
+  const project = requireProjectRow(db, projectId);
+  const existing = getPartRows(db, projectId).find((p) => p.part.chartId === chartId);
+  if (!existing) throw new NotFoundError(`Part "${chartId}" was not found in project "${projectId}".`);
+  const now = new Date().toISOString();
+  db.transaction((tx) => {
+    tx.delete(projectParts).where(eq(projectParts.chartId, chartId)).run();
+    if (opts.deleteChart) tx.delete(charts).where(eq(charts.id, chartId)).run();
+    tx.update(projects)
+      .set({ version: project.version + 1, updatedAt: now })
+      .where(eq(projects.id, projectId))
+      .run();
+  });
+  return getProject(db, projectId);
+}
+
+export interface ProjectOpResult {
+  project: ProjectView;
+  applied: Array<{ chartId: string; label: string; applied: number; version: number }>;
+  totalApplied: number;
+}
+
+/**
+ * Apply a batch of ops across one or more parts atomically. Each op is a normal chart op
+ * plus a `part` selector (chart id or part label). All ops are validated before anything is
+ * written; if any op fails, no part changes and no versions are created.
+ */
+export function applyProjectOps(
+  db: AppDb,
+  projectId: string,
+  rawOps: unknown[],
+  note?: string,
+): ProjectOpResult {
+  const project = requireProjectRow(db, projectId);
+  if (!Array.isArray(rawOps) || rawOps.length === 0) {
+    throw new ChartError('"ops" must be a non-empty array of chart ops, each with a "part" selector (chart id or part label).');
+  }
+  const partRows = getPartRows(db, projectId);
+  if (partRows.length === 0) throw new ChartError('Project has no parts to edit.');
+  const resolvePart = (selector: unknown): (typeof partRows)[number] | undefined => {
+    if (typeof selector !== 'string' || !selector.trim()) return undefined;
+    const s = selector.trim();
+    return (
+      partRows.find((p) => p.part.chartId === s) ??
+      partRows.find((p) => p.part.label.toLowerCase() === s.toLowerCase())
+    );
+  };
+
+  type Group = { row: (typeof partRows)[number]; ops: ChartOp[] };
+  const groups = new Map<string, Group>();
+  for (let i = 0; i < rawOps.length; i++) {
+    const raw = rawOps[i];
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new ChartError(`ops[${i}] must be an object with a "part" selector and a chart op type.`);
+    }
+    const obj = raw as Record<string, unknown>;
+    let target: (typeof partRows)[number] | undefined;
+    if (obj.part !== undefined) {
+      target = resolvePart(obj.part);
+      if (!target) {
+        throw new ChartError(
+          `ops[${i}]: unknown part "${String(obj.part)}". Available parts: ${partRows
+            .map((p) => `${p.part.label} (${p.part.chartId})`)
+            .join(', ')}.`,
+        );
+      }
+    } else if (partRows.length === 1) {
+      target = partRows[0]!;
+    } else {
+      throw new ChartError(`ops[${i}]: specify "part" (chart id or label) — project has ${partRows.length} parts.`);
+    }
+    const { part: _selector, ...chartOp } = obj;
+    let group = groups.get(target.part.chartId);
+    if (!group) {
+      group = { row: target, ops: [] };
+      groups.set(target.part.chartId, group);
+    }
+    group.ops.push(chartOp as ChartOp);
+  }
+
+  // Validate + compute every part's next state in memory before writing.
+  const now = new Date().toISOString();
+  const updates: Array<{
+    chartId: string;
+    label: string;
+    row: ChartRow;
+    next: ChartDoc;
+    version: number;
+    applied: number;
+  }> = [];
+  for (const group of groups.values()) {
+    const row = group.row.chart;
+    const next = applyOps(toChartDoc(row), group.ops);
+    updates.push({
+      chartId: row.id,
+      label: group.row.part.label,
+      row,
+      next,
+      version: row.version + 1,
+      applied: group.ops.length,
+    });
+  }
+
+  db.transaction((tx) => {
+    for (const u of updates) {
+      const snapshot: ChartDoc = { ...u.next, id: u.row.id, title: u.row.title, version: u.version };
+      tx.update(charts)
+        .set({
+          width: u.next.width,
+          height: u.next.height,
+          palette: u.next.palette,
+          cells: u.next.cells,
+          version: u.version,
+          updatedAt: now,
+        })
+        .where(eq(charts.id, u.chartId))
+        .run();
+      tx.insert(chartVersions)
+        .values({
+          chartId: u.chartId,
+          version: u.version,
+          note: note?.slice(0, 200) || 'Project edit',
+          snapshot,
+          createdAt: now,
+        })
+        .run();
+    }
+    tx.update(projects)
+      .set({ version: project.version + 1, updatedAt: now })
+      .where(eq(projects.id, projectId))
+      .run();
+  });
+
+  return {
+    project: getProject(db, projectId),
+    applied: updates.map((u) => ({ chartId: u.chartId, label: u.label, applied: u.applied, version: u.version })),
+    totalApplied: rawOps.length,
+  };
+}
+
+export interface ProjectInstructions {
+  project: {
+    id: string;
+    title: string;
+    craft: CraftId;
+    totalStitches: number;
+    colorsUsed: number;
+    partCount: number;
+    gauge: GaugeSpec | null;
+  };
+  parts: Array<{
+    chartId: string;
+    label: string;
+    placement: Placement;
+    instructions: Instructions;
+  }>;
+}
+
+export function getProjectInstructions(db: AppDb, id: string): ProjectInstructions {
+  const view = getProject(db, id);
+  return {
+    project: {
+      id: view.id,
+      title: view.title,
+      craft: view.craft,
+      totalStitches: view.totalStitches,
+      colorsUsed: view.colorsUsed,
+      partCount: view.partCount,
+      gauge: view.gauge,
+    },
+    parts: view.parts.map((p) => ({
+      chartId: p.chartId,
+      label: p.label,
+      placement: p.placement,
+      instructions: generateInstructions({ ...p.chart, gauge: p.gauge ?? p.chart.gauge ?? null }),
+    })),
+  };
+}
+
+function demoteMarkdown(md: string): string {
+  return md
+    .split('\n')
+    .map((line) => {
+      if (/^##\s/.test(line)) return `#${line}`;
+      if (/^#\s/.test(line)) return `#${line}`;
+      return line;
+    })
+    .join('\n');
+}
+
+function fmtCm(n: number): string {
+  return String(Math.round(n * 100) / 100);
+}
+
+export function projectInstructionsToMarkdown(data: ProjectInstructions): string {
+  const out: string[] = [];
+  out.push(`# ${data.project.title}`);
+  out.push('');
+  out.push(`**Parts:** ${data.project.partCount}  `);
+  out.push(`**Stitches / pieces:** ${data.project.totalStitches}  `);
+  out.push(`**Colors used:** ${data.project.colorsUsed}`);
+  if (data.project.gauge) {
+    const m = gaugeMetrics(data.project.gauge);
+    out.push(
+      `**Swatch gauge:** ${describeGauge(data.project.gauge)}${data.project.gauge.yarn ? ` · yarn: ${data.project.gauge.yarn}` : ''} — ${fmtCm(m.stitchesPerCm)} stitches/cm · ${fmtCm(m.rowsPerCm)} rows/cm`,
+    );
+  }
+  out.push('');
+  out.push('## Parts');
+  for (const part of data.parts) {
+    const size = part.instructions.finishedSize
+      ? `, ${fmtCm(part.instructions.finishedSize.widthCm)} × ${fmtCm(part.instructions.finishedSize.heightCm)} cm`
+      : '';
+    out.push(
+      `- **${part.label}** (\`${part.chartId}\`) — ${part.instructions.width} × ${part.instructions.height}, ${part.instructions.totalStitches} stitches${size}`,
+    );
+  }
+  for (const part of data.parts) {
+    out.push('');
+    out.push('---');
+    out.push('');
+    out.push(`## Part: ${part.label}`);
+    out.push('');
+    out.push(demoteMarkdown(instructionsToMarkdown(part.instructions)));
+  }
+  return out.join('\n');
+}
+
+export function projectInstructionsToText(data: ProjectInstructions): string {
+  const out: string[] = [];
+  out.push(`${data.project.title} — ${data.project.partCount} parts — ${data.project.totalStitches} stitches total`);
+  if (data.project.gauge) {
+    out.push(`Swatch gauge: ${describeGauge(data.project.gauge)}${data.project.gauge.yarn ? ` (${data.project.gauge.yarn})` : ''}`);
+  }
+  for (const part of data.parts) {
+    out.push('');
+    out.push('========================================');
+    out.push(`Part: ${part.label} (${part.chartId})`);
+    out.push('========================================');
+    out.push('');
+    out.push(instructionsToText(part.instructions));
+  }
+  return out.join('\n');
+}
