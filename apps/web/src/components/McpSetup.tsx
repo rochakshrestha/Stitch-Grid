@@ -1,0 +1,120 @@
+import { useState } from 'react';
+import { Check, Copy, Terminal } from 'lucide-react';
+import { cn, copyText } from '@/lib/utils';
+
+const TOOLS = [
+  'create_chart',
+  'list_crafts',
+  'list_charts',
+  'get_chart',
+  'draw_cells',
+  'fill_region',
+  'draw_rect',
+  'draw_line',
+  'stamp_pattern',
+  'edit_chart',
+  'transform_region',
+  'render_chart',
+  'get_instructions',
+  'list_versions',
+  'restore_version',
+  'delete_chart',
+];
+
+type TabId = 'mcp' | 'claude' | 'curl';
+
+export function mcpConfigJson(entry = __MCP_ENTRY__): string {
+  return JSON.stringify(
+    {
+      mcpServers: {
+        stitchgrid: {
+          command: 'bun',
+          args: ['run', entry],
+          env: { STITCHGRID_API_URL: 'http://localhost:3001' },
+        },
+      },
+    },
+    null,
+    2,
+  );
+}
+
+export function McpSetup() {
+  const [tab, setTab] = useState<TabId>('mcp');
+  const [copied, setCopied] = useState(false);
+
+  const snippets: Record<TabId, { label: string; code: string }> = {
+    mcp: { label: 'MCP config — Claude Desktop / Cursor', code: mcpConfigJson() },
+    claude: { label: 'Claude Code one-liner', code: `claude mcp add stitchgrid -- bun run "${__MCP_ENTRY__}"` },
+    curl: {
+      label: 'REST API — try it now',
+      code: `curl -X POST http://localhost:3001/api/charts \\
+  -H 'content-type: application/json' \\
+  -d '{"title":"Sunset fox","craft":"cross-stitch","width":30,"height":30}'`,
+    },
+  };
+  const active = snippets[tab];
+
+  async function onCopy() {
+    const ok = await copyText(active.code);
+    if (ok) {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    }
+  }
+
+  return (
+    <div className="card overflow-hidden">
+      <div className="flex flex-col gap-0 border-b border-line md:flex-row md:items-center md:justify-between">
+        <div className="flex items-center gap-1 p-2">
+          {(Object.keys(snippets) as TabId[]).map((id) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                setTab(id);
+                setCopied(false);
+              }}
+              className={cn(
+                'rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer',
+                tab === id ? 'bg-ink text-cream shadow-[0_3px_0_#0a1517]' : 'text-ink-soft hover:bg-ink/5 hover:text-ink',
+              )}
+            >
+              {id === 'mcp' ? 'MCP config' : id === 'claude' ? 'Claude Code' : 'REST API'}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2 px-4 pb-2 text-[11px] font-medium text-ink-soft md:pb-0 md:pr-4">
+          <Terminal className="h-3.5 w-3.5" />
+          {active.label}
+        </div>
+      </div>
+      <div className="relative">
+        <pre className="thin-scroll overflow-x-auto bg-forest px-5 py-5 font-mono text-[12.5px] leading-relaxed text-[#e9f2ee]">
+          <code>{active.code}</code>
+        </pre>
+        <button
+          type="button"
+          onClick={onCopy}
+          aria-label="Copy snippet"
+          className="absolute top-3 right-3 inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] font-semibold text-white backdrop-blur transition hover:bg-white/20 cursor-pointer"
+        >
+          {copied ? <Check className="h-3.5 w-3.5 text-butter" /> : <Copy className="h-3.5 w-3.5" />}
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function ToolChips() {
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {TOOLS.map((t) => (
+        <span key={t} className="rounded-lg border border-line bg-cream px-2 py-1 font-mono text-[11px] font-medium text-ink/80">
+          {t}
+        </span>
+      ))}
+    </div>
+  );
+}

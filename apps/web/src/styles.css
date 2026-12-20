@@ -1,0 +1,226 @@
+@import '@fontsource-variable/fraunces';
+@import '@fontsource-variable/dm-sans';
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'DM Sans Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-display: 'Fraunces Variable', 'Fraunces', Georgia, 'Times New Roman', serif;
+
+  --color-paper: #f3ecdd;
+  --color-cream: #fffcf5;
+  --color-ink: #1d2b2f;
+  --color-ink-soft: #5d7075;
+  --color-line: #e4dac6;
+  --color-line-strong: #d2c4a9;
+  --color-coral: #e0603c;
+  --color-coral-dark: #c24c2b;
+  --color-coral-soft: #fbe6dc;
+  --color-teal: #22736c;
+  --color-teal-dark: #185853;
+  --color-teal-soft: #dcefe9;
+  --color-butter: #f5c95b;
+  --color-butter-soft: #fdf1cf;
+  --color-lilac: #8d7bc6;
+  --color-forest: #143733;
+
+  --shadow-card: 0 1px 0 rgba(29, 43, 47, 0.04), 0 10px 30px -12px rgba(29, 43, 47, 0.18);
+  --shadow-pop: 0 24px 60px -18px rgba(20, 55, 51, 0.45);
+  --shadow-soft: 0 2px 0 rgba(29, 43, 47, 0.05), 0 6px 18px -10px rgba(29, 43, 47, 0.2);
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+  }
+  ::selection {
+    background: var(--color-butter);
+    color: var(--color-ink);
+  }
+  button {
+    cursor: pointer;
+  }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold whitespace-nowrap transition-all duration-150 select-none cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+  .btn-primary {
+    @apply bg-coral text-white shadow-[0_4px_0_#a53f23] hover:bg-coral-dark active:translate-y-[2px] active:shadow-[0_2px_0_#a53f23];
+  }
+  .btn-dark {
+    @apply bg-ink text-cream shadow-[0_4px_0_#0a1517] hover:bg-forest active:translate-y-[2px] active:shadow-[0_2px_0_#0a1517];
+  }
+  .btn-outline {
+    @apply border border-line-strong bg-cream text-ink hover:border-ink/40 hover:bg-white;
+  }
+  .btn-ghost {
+    @apply text-ink-soft hover:bg-ink/5 hover:text-ink;
+  }
+  .input {
+    @apply w-full rounded-xl border border-line-strong bg-cream px-3.5 py-2.5 text-sm text-ink outline-none transition placeholder:text-ink-soft/55 focus:border-teal focus:ring-3 focus:ring-teal/15;
+  }
+  .label {
+    @apply mb-1.5 block text-[11px] font-semibold tracking-[0.09em] text-ink-soft uppercase;
+  }
+  .pill {
+    @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold tracking-wide whitespace-nowrap;
+  }
+  .card {
+    @apply rounded-2xl border border-line bg-cream shadow-card;
+  }
+  .icon-btn {
+    @apply inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-ink-soft transition cursor-pointer hover:bg-ink/5 hover:text-ink disabled:opacity-30 disabled:cursor-not-allowed;
+  }
+  .tool-btn {
+    @apply inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-transparent text-ink-soft transition cursor-pointer hover:bg-white hover:text-ink;
+  }
+  .tool-btn-active {
+    @apply border-ink bg-ink text-cream shadow-[0_3px_0_#0a1517] hover:bg-ink hover:text-cream;
+  }
+}
+
+@layer utilities {
+  .paper-dots {
+    background-color: var(--color-paper);
+    background-image: radial-gradient(rgba(29, 43, 47, 0.08) 1px, transparent 1.2px);
+    background-size: 22px 22px;
+  }
+  .editor-bg {
+    background-color: #e8dfce;
+    background-image: radial-gradient(rgba(29, 43, 47, 0.1) 1px, transparent 1.2px);
+    background-size: 18px 18px;
+  }
+  .text-balance {
+    text-wrap: balance;
+  }
+  .thin-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(29, 43, 47, 0.25) transparent;
+  }
+  .thin-scroll::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  .thin-scroll::-webkit-scrollbar-thumb {
+    background: rgba(29, 43, 47, 0.22);
+    border-radius: 999px;
+  }
+  .animate-rise {
+    animation: rise 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  .animate-slide-in-right {
+    animation: slideInRight 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+  .animate-pop {
+    animation: pop 0.16s ease-out both;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes slideInRight {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+@keyframes pop {
+  from {
+    transform: scale(0.96) translateY(4px);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+}
+
+/* Quick custom tooltips (appear almost instantly on hover/focus) */
+.qtip {
+  position: relative;
+}
+.qtip::after {
+  content: attr(data-tip);
+  position: absolute;
+  z-index: 95;
+  left: 50%;
+  top: calc(100% + 7px);
+  transform: translate(-50%, -3px);
+  background: var(--color-ink);
+  color: var(--color-cream);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  text-transform: none;
+  white-space: nowrap;
+  padding: 5px 8px;
+  border-radius: 8px;
+  box-shadow: 0 10px 22px -8px rgba(10, 20, 20, 0.55);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 0.08s ease,
+    transform 0.08s ease,
+    visibility 0s linear 0.08s;
+}
+.qtip:hover::after,
+.qtip:focus-visible::after {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+  transition-delay: 0.05s, 0.05s, 0s;
+}
+/* to the right of the control (left-hand tool rail) */
+.qtip-right::after {
+  left: calc(100% + 8px);
+  top: 50%;
+  transform: translate(-3px, -50%);
+}
+.qtip-right:hover::after,
+.qtip-right:focus-visible::after {
+  transform: translate(0, -50%);
+}
+/* to the left of the control */
+.qtip-left::after {
+  left: auto;
+  right: calc(100% + 8px);
+  top: 50%;
+  transform: translate(3px, -50%);
+}
+.qtip-left:hover::after,
+.qtip-left:focus-visible::after {
+  transform: translate(0, -50%);
+}
+/* inside a vertical selection toolbar the tooltip opens to the left */
+[aria-orientation='vertical'] .qtip::after {
+  left: auto;
+  right: calc(100% + 8px);
+  top: 50%;
+  transform: translate(3px, -50%);
+}
+[aria-orientation='vertical'] .qtip:hover::after,
+[aria-orientation='vertical'] .qtip:focus-visible::after {
+  transform: translate(0, -50%);
+}

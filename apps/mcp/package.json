@@ -1,0 +1,21 @@
+{
+  "name": "@stitchgrid/mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "StitchGrid MCP server — let AI agents design and export craft charts",
+  "bin": {
+    "stitchgrid-mcp": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "bun src/index.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@stitchgrid/core": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.5.0"
+  }
+}

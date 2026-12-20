@@ -1,0 +1,656 @@
+import { CRAFTS, CRAFT_IDS, SYMBOL_POOL, getDefaultPalette, isCraftId } from './presets.ts';
+import { ChartError, LIMITS } from './types.ts';
+import type { ChartDoc, CraftId, PaletteColor } from './types.ts';
+
+/* ------------------------------------------------------------------ */
+/* Palette & validation helpers                                        */
+/* ------------------------------------------------------------------ */
+
+const HEX_RE = /^#([0-9a-f]{6})$/;
+
+export function normalizeHex(input: string): string {
+  if (typeof input !== 'string') throw new ChartError('Color hex must be a string like "#1e88e5".');
+  let hex = input.trim().toLowerCase();
+  if (!hex.startsWith('#')) hex = `#${hex}`;
+  if (/^#[0-9a-f]{3}$/.test(hex)) {
+    hex = `#${hex[1]}${hex[1]}${hex[2]}${hex[2]}${hex[3]}${hex[3]}`;
+  }
+  if (!HEX_RE.test(hex)) throw new ChartError(`Invalid color hex "${input}". Use a 6-digit hex like "#1e88e5".`);
+  return hex;
+}
+
+export function slugify(input: string): string {
+  const slug = input
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || 'color';
+}
+
+function uniqueId(base: string, used: Set<string>): string {
+  if (!used.has(base)) return base;
+  let n = 2;
+  while (used.has(`${base}-${n}`)) n++;
+  return `${base}-${n}`;
+}
+
+function nextSymbol(used: Set<string>): string {
+  for (const ch of SYMBOL_POOL) {
+    if (!used.has(ch)) return ch;
+  }
+  throw new ChartError(`Palette is full (${LIMITS.maxPalette} colors max). Remove a color first.`);
+}
+
+export interface PaletteInputColor {
+  id?: string;
+  name: string;
+  hex: string;
+  symbol?: string;
+}
+
+/** Validate + normalize a user supplied palette (ids & symbols are made unique). */
+export function finalizePalette(input: PaletteInputColor[]): PaletteColor[] {
+  if (!Array.isArray(input) || input.length === 0) throw new ChartError('Palette must be a non-empty array of colors.');
+  if (input.length > LIMITS.maxPalette) throw new ChartError(`Palette can hold at most ${LIMITS.maxPalette} colors.`);
+  const usedIds = new Set<string>();
+  const usedSymbols = new Set<string>();
+  const out: PaletteColor[] = [];
+  for (const [i, raw] of input.entries()) {
+    if (!raw || typeof raw !== 'object') throw new ChartError(`Palette entry ${i + 1} must be an object with name and hex.`);
+    const name = String(raw.name ?? '').trim();
+    if (!name) throw new ChartError(`Palette entry ${i + 1} needs a name.`);
+    const hex = normalizeHex(raw.hex);
+    const id = uniqueId(slugify(raw.id ?? name), usedIds);
+    usedIds.add(id);
+    let symbol: string;
+    if (raw.symbol != null && String(raw.symbol).trim() !== '') {
+      symbol = [...String(raw.symbol).trim()][0]!;
+      if (usedSymbols.has(symbol)) throw new ChartError(`Symbol "${symbol}" is used twice in the palette. Symbols must be unique.`);
+    } else {
+      symbol = nextSymbol(usedSymbols);
+    }
+    usedSymbols.add(symbol);
+    out.push({ id, name: name.slice(0, 40), hex, symbol });
+  }
+  return out;
+}
+
+function paletteRefList(palette: PaletteColor[]): string {
+  return palette.map((c) => `${c.id} (${c.name} ${c.hex} "${c.symbol}")`).join(', ');
+}
+
+/** Resolve a color reference — palette id, hex code, or symbol — to a palette index. */
+export function resolveColorIndex(palette: PaletteColor[], ref: string): number {
+  if (typeof ref !== 'string' || ref.trim() === '') {
+    throw new ChartError(`Color reference must be a palette color id. Available: ${paletteRefList(palette)}`);
+  }
+  const raw = ref.trim();
+  const lower = raw.toLowerCase();
+  let idx = palette.findIndex((c) => c.id === raw);
+  if (idx >= 0) return idx;
+  idx = palette.findIndex((c) => c.id === lower);
+  if (idx >= 0) return idx;
+  idx = palette.findIndex((c) => c.symbol === raw);
+  if (idx >= 0) return idx;
+  if (/^#?[0-9a-f]{3}([0-9a-f]{3})?$/i.test(raw)) {
+    try {
+      const hex = normalizeHex(raw);
+      idx = palette.findIndex((c) => c.hex === hex);
+      if (idx >= 0) return idx;
+    } catch {
+      /* fall through to error below */
+    }
+  }
+  throw new ChartError(`Unknown color "${ref}". Available colors: ${paletteRefList(palette)}`);
+}
+
+/* ------------------------------------------------------------------ */
+/* IDs & construction                                                  */
+/* ------------------------------------------------------------------ */
+
+const ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+
+export function generateChartId(): string {
+  const bytes = new Uint8Array(10);
+  crypto.getRandomValues(bytes);
+  let out = '';
+  for (const b of bytes) out += ID_ALPHABET[b % ID_ALPHABET.length];
+  return `${out.slice(0, 5)}-${out.slice(5)}`;
+}
+
+export function createEmptyCells(width: number, height: number): number[][] {
+  return Array.from({ length: height }, () => Array.from({ length: width }, () => -1));
+}
+
+function assertSide(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    throw new ChartError(`${label} must be a whole number between ${LIMITS.minSide} and ${LIMITS.maxSide}.`);
+  }
+  if (value < LIMITS.minSide || value > LIMITS.maxSide) {
+    throw new ChartError(`${label} must be between ${LIMITS.minSide} and ${LIMITS.maxSide} (got ${value}).`);
+  }
+  return value;
+}
+
+export interface CreateChartInput {
+  id?: string;
+  title?: string;
+  craft: string;
+  width?: number;
+  height?: number;
+  palette?: PaletteInputColor[];
+}
+
+export function createChartDoc(input: CreateChartInput): ChartDoc {
+  if (!input || typeof input.craft !== 'string' || !isCraftId(input.craft)) {
+    throw new ChartError(`Unknown craft "${input?.craft}". Choose one of: ${CRAFT_IDS.join(', ')}.`);
+  }
+  const craft: CraftId = input.craft;
+  const def = CRAFTS[craft];
+  const width = assertSide(input.width ?? def.defaultSize.width, 'width');
+  const height = assertSide(input.height ?? def.defaultSize.height, 'height');
+  const title = (input.title ?? 'Untitled chart').trim().slice(0, 120) || 'Untitled chart';
+  const palette = input.palette ? finalizePalette(input.palette) : getDefaultPalette(craft);
+  return {
+    id: input.id ?? generateChartId(),
+    title,
+    craft,
+    width,
+    height,
+    palette,
+    cells: createEmptyCells(width, height),
+    version: 1,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Ops                                                                 */
+/* ------------------------------------------------------------------ */
+
+export type ChartOp =
+  | { type: 'set'; cells: Array<[number, number, string | null]> }
+  | { type: 'clear'; row1: number; col1: number; row2: number; col2: number }
+  | { type: 'rect'; row1: number; col1: number; row2: number; col2: number; color: string; outline?: boolean }
+  | { type: 'fill'; row: number; col: number; color: string }
+  | { type: 'line'; row1: number; col1: number; row2: number; col2: number; color: string }
+  | { type: 'stamp'; row: number; col: number; pattern: string[]; mapping?: Record<string, string | null> }
+  | { type: 'replaceColor'; from: string; to: string | null }
+  | { type: 'swapColors'; a: string; b: string }
+  | { type: 'shift'; dRow: number; dCol: number }
+  | { type: 'flip'; axis: 'horizontal' | 'vertical' }
+  | { type: 'moveRegion'; row1: number; col1: number; row2: number; col2: number; dRow: number; dCol: number; copy?: boolean }
+  | { type: 'flipRegion'; row1: number; col1: number; row2: number; col2: number; axis: 'horizontal' | 'vertical' }
+  | { type: 'rotateRegion'; row1: number; col1: number; row2: number; col2: number; direction: 'cw' | 'ccw' }
+  | { type: 'resize'; width: number; height: number; offsetRow?: number; offsetCol?: number }
+  | { type: 'swapColors'; a: string; b: string }
+  | { type: 'paletteAdd'; color: PaletteInputColor }
+  | { type: 'paletteUpdate'; id: string; name?: string; hex?: string; symbol?: string }
+  | { type: 'paletteRemove'; id: string };
+
+function intOrThrow(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isInteger(value)) {
+    throw new ChartError(`${label} must be a whole number (got ${JSON.stringify(value)}).`);
+  }
+  return value;
+}
+
+function clampBounds(doc: ChartDoc, row1: number, col1: number, row2: number, col2: number) {
+  const r1 = Math.max(1, Math.min(row1, row2));
+  const r2 = Math.min(doc.height, Math.max(row1, row2));
+  const c1 = Math.max(1, Math.min(col1, col2));
+  const c2 = Math.min(doc.width, Math.max(col1, col2));
+  if (r1 > r2 || c1 > c2) {
+    throw new ChartError(`Rectangle rows ${row1}..${row2}, cols ${col1}..${col2} is outside the ${doc.width}x${doc.height} grid.`);
+  }
+  return { r1, r2, c1, c2 };
+}
+
+function assertCell(doc: ChartDoc, row: number, col: number) {
+  if (row < 1 || row > doc.height || col < 1 || col > doc.width) {
+    throw new ChartError(
+      `Cell (row ${row}, col ${col}) is outside the ${doc.width}x${doc.height} grid. Rows are 1..${doc.height}, columns are 1..${doc.width}.`,
+    );
+  }
+}
+
+interface Work {
+  doc: ChartDoc;
+  palette: PaletteColor[];
+  cells: number[][];
+}
+
+function applyOne(work: Work, op: ChartOp, opIndex: number): void {
+  if (!op || typeof op !== 'object' || typeof (op as { type?: unknown }).type !== 'string') {
+    throw new ChartError(`Op #${opIndex + 1} must be an object with a "type" field.`);
+  }
+  const { width, height } = work.doc;
+
+  switch (op.type) {
+    case 'set': {
+      if (!Array.isArray(op.cells)) throw new ChartError('set: "cells" must be an array of [row, col, color] tuples.');
+      for (const entry of op.cells) {
+        if (!Array.isArray(entry) || entry.length < 3) {
+          throw new ChartError('set: each cell must be [row, col, colorId] (use null to erase).');
+        }
+        const [row, col, color] = entry as [unknown, unknown, unknown];
+        const r = intOrThrow(row, 'set row');
+        const c = intOrThrow(col, 'set col');
+        assertCell(work.doc, r, c);
+        let idx = -1;
+        if (color !== null && color !== undefined && color !== '') {
+          if (typeof color !== 'string') throw new ChartError('set: color must be a palette color id string or null.');
+          idx = resolveColorIndex(work.palette, color);
+        }
+        work.cells[r - 1]![c - 1] = idx;
+      }
+      return;
+    }
+    case 'clear': {
+      const row1 = intOrThrow(op.row1, 'row1');
+      const col1 = intOrThrow(op.col1, 'col1');
+      const row2 = intOrThrow(op.row2, 'row2');
+      const col2 = intOrThrow(op.col2, 'col2');
+      const { r1, r2, c1, c2 } = clampBounds(work.doc, row1, col1, row2, col2);
+      for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) work.cells[r - 1]![c - 1] = -1;
+      return;
+    }
+    case 'rect': {
+      const row1 = intOrThrow(op.row1, 'row1');
+      const col1 = intOrThrow(op.col1, 'col1');
+      const row2 = intOrThrow(op.row2, 'row2');
+      const col2 = intOrThrow(op.col2, 'col2');
+      const idx = resolveColorIndex(work.palette, op.color);
+      const { r1, r2, c1, c2 } = clampBounds(work.doc, row1, col1, row2, col2);
+      for (let r = r1; r <= r2; r++) {
+        for (let c = c1; c <= c2; c++) {
+          if (op.outline && r !== r1 && r !== r2 && c !== c1 && c !== c2) continue;
+          work.cells[r - 1]![c - 1] = idx;
+        }
+      }
+      return;
+    }
+    case 'fill': {
+      const row = intOrThrow(op.row, 'row');
+      const col = intOrThrow(op.col, 'col');
+      assertCell(work.doc, row, col);
+      const idx = resolveColorIndex(work.palette, op.color);
+      const target = work.cells[row - 1]![col - 1];
+      if (target === idx) return;
+      const stack: Array<[number, number]> = [[row - 1, col - 1]];
+      while (stack.length) {
+        const [r, c] = stack.pop()!;
+        if (r < 0 || r >= height || c < 0 || c >= width) continue;
+        if (work.cells[r]![c] !== target) continue;
+        work.cells[r]![c] = idx;
+        stack.push([r + 1, c], [r - 1, c], [r, c + 1], [r, c - 1]);
+      }
+      return;
+    }
+    case 'line': {
+      const row1 = intOrThrow(op.row1, 'row1');
+      const col1 = intOrThrow(op.col1, 'col1');
+      const row2 = intOrThrow(op.row2, 'row2');
+      const col2 = intOrThrow(op.col2, 'col2');
+      assertCell(work.doc, row1, col1);
+      assertCell(work.doc, row2, col2);
+      const idx = resolveColorIndex(work.palette, op.color);
+      for (const [r, c] of linePoints(row1, col1, row2, col2)) work.cells[r - 1]![c - 1] = idx;
+      return;
+    }
+    case 'stamp': {
+      const row = intOrThrow(op.row, 'row');
+      const col = intOrThrow(op.col, 'col');
+      if (!Array.isArray(op.pattern) || op.pattern.length === 0 || op.pattern.some((l) => typeof l !== 'string')) {
+        throw new ChartError('stamp: "pattern" must be a non-empty array of strings (one string per row).');
+      }
+      const mapping = op.mapping ?? {};
+      const cache = new Map<string, number>();
+      for (const [i, line] of op.pattern.entries()) {
+        for (let j = 0; j < line.length; j++) {
+          const ch = line[j]!;
+          if (ch === ' ' || ch === '.') continue;
+          let idx: number;
+          if (cache.has(ch)) {
+            idx = cache.get(ch)!;
+          } else if (Object.prototype.hasOwnProperty.call(mapping, ch)) {
+            const mapped = mapping[ch];
+            idx = mapped === null || mapped === undefined || mapped === '' ? -1 : resolveColorIndex(work.palette, mapped);
+            cache.set(ch, idx);
+          } else {
+            try {
+              idx = resolveColorIndex(work.palette, ch);
+              cache.set(ch, idx);
+            } catch {
+              throw new ChartError(
+                `stamp: pattern character "${ch}" (pattern row ${i + 1}) does not match a palette symbol or id. ` +
+                  `Pass mapping like {"${ch}": "blue"} using these colors: ${paletteRefList(work.palette)}`,
+              );
+            }
+          }
+          if (idx === -1) continue;
+          const r = row + i;
+          const c = col + j;
+          if (r >= 1 && r <= height && c >= 1 && c <= width) work.cells[r - 1]![c - 1] = idx;
+        }
+      }
+      return;
+    }
+    case 'replaceColor': {
+      const from = resolveColorIndex(work.palette, op.from);
+      const to = op.to === null || op.to === '' ? -1 : resolveColorIndex(work.palette, op.to);
+      if (from === to) return;
+      for (let r = 0; r < height; r++)
+        for (let c = 0; c < width; c++) if (work.cells[r]![c] === from) work.cells[r]![c] = to;
+      return;
+    }
+    case 'shift': {
+      const dRow = intOrThrow(op.dRow, 'dRow');
+      const dCol = intOrThrow(op.dCol, 'dCol');
+      const next = createEmptyCells(width, height);
+      for (let r = 0; r < height; r++) {
+        for (let c = 0; c < width; c++) {
+          const nr = r + dRow;
+          const nc = c + dCol;
+          if (nr >= 0 && nr < height && nc >= 0 && nc < width) next[nr]![nc] = work.cells[r]![c]!;
+        }
+      }
+      work.cells = next;
+      return;
+    }
+    case 'flip': {
+      if (op.axis !== 'horizontal' && op.axis !== 'vertical') {
+        throw new ChartError('flip: "axis" must be "horizontal" (left↔right) or "vertical" (top↔bottom).');
+      }
+      if (op.axis === 'horizontal') {
+        work.cells = work.cells.map((row) => [...row].reverse());
+      } else {
+        work.cells = [...work.cells].reverse().map((row) => [...row]);
+      }
+      return;
+    }
+    case 'moveRegion': {
+      const row1 = intOrThrow(op.row1, 'row1');
+      const col1 = intOrThrow(op.col1, 'col1');
+      const row2 = intOrThrow(op.row2, 'row2');
+      const col2 = intOrThrow(op.col2, 'col2');
+      const dRow = intOrThrow(op.dRow, 'dRow');
+      const dCol = intOrThrow(op.dCol, 'dCol');
+      const { r1, r2, c1, c2 } = clampBounds(work.doc, row1, col1, row2, col2);
+      // Snapshot the block first so overlapping moves work.
+      const block: number[][] = [];
+      for (let r = r1; r <= r2; r++) block.push(work.cells[r - 1]!.slice(c1 - 1, c2));
+      if (!op.copy) {
+        for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) work.cells[r - 1]![c - 1] = -1;
+      }
+      for (let i = 0; i < block.length; i++) {
+        for (let j = 0; j < block[i]!.length; j++) {
+          const nr = r1 + i + dRow;
+          const nc = c1 + j + dCol;
+          if (nr >= 1 && nr <= height && nc >= 1 && nc <= width) work.cells[nr - 1]![nc - 1] = block[i]![j]!;
+        }
+      }
+      return;
+    }
+    case 'flipRegion': {
+      const row1 = intOrThrow(op.row1, 'row1');
+      const col1 = intOrThrow(op.col1, 'col1');
+      const row2 = intOrThrow(op.row2, 'row2');
+      const col2 = intOrThrow(op.col2, 'col2');
+      if (op.axis !== 'horizontal' && op.axis !== 'vertical') {
+        throw new ChartError('flipRegion: "axis" must be "horizontal" (left↔right) or "vertical" (top↔bottom).');
+      }
+      const { r1, r2, c1, c2 } = clampBounds(work.doc, row1, col1, row2, col2);
+      if (op.axis === 'horizontal') {
+        for (let r = r1; r <= r2; r++) {
+          const seg = work.cells[r - 1]!.slice(c1 - 1, c2).reverse();
+          for (let c = c1; c <= c2; c++) work.cells[r - 1]![c - 1] = seg[c - c1]!;
+        }
+      } else {
+        // deep-copy the rows so swapping doesn't alias the same arrays
+        const rows = work.cells
+          .slice(r1 - 1, r2)
+          .reverse()
+          .map((row) => row.slice());
+        for (let i = 0; i < rows.length; i++) {
+          for (let c = c1; c <= c2; c++) work.cells[r1 - 1 + i]![c - 1] = rows[i]![c - 1]!;
+        }
+      }
+      return;
+    }
+    case 'rotateRegion': {
+      const row1 = intOrThrow(op.row1, 'row1');
+      const col1 = intOrThrow(op.col1, 'col1');
+      const row2 = intOrThrow(op.row2, 'row2');
+      const col2 = intOrThrow(op.col2, 'col2');
+      if (op.direction !== 'cw' && op.direction !== 'ccw') {
+        throw new ChartError('rotateRegion: "direction" must be "cw" (rotate right) or "ccw" (rotate left).');
+      }
+      const { r1, r2, c1, c2 } = clampBounds(work.doc, row1, col1, row2, col2);
+      const oldH = r2 - r1 + 1;
+      const oldW = c2 - c1 + 1;
+      const block: number[][] = [];
+      for (let r = r1; r <= r2; r++) block.push(work.cells[r - 1]!.slice(c1 - 1, c2));
+      // Clear the original region, then place the rotated block anchored at its top-left.
+      for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) work.cells[r - 1]![c - 1] = -1;
+      for (let i = 0; i < oldH; i++) {
+        for (let j = 0; j < oldW; j++) {
+          const ni = op.direction === 'cw' ? j : oldW - 1 - j;
+          const nj = op.direction === 'cw' ? oldH - 1 - i : i;
+          const nr = r1 + ni;
+          const nc = c1 + nj;
+          if (nr >= 1 && nr <= height && nc >= 1 && nc <= width) work.cells[nr - 1]![nc - 1] = block[i]![j]!;
+        }
+      }
+      return;
+    }
+    case 'resize': {
+      const newW = assertSide(op.width, 'width');
+      const newH = assertSide(op.height, 'height');
+      // Optional offsets let the content shift inside the new canvas:
+      // old cell (r, c) 0-based → new cell (r + offsetRow, c + offsetCol); cells outside are cropped.
+      // Adding rows above = height + n with offsetRow: n · removing top rows = height − n with offsetRow: −n.
+      const offR = op.offsetRow === undefined ? 0 : intOrThrow(op.offsetRow, 'offsetRow');
+      const offC = op.offsetCol === undefined ? 0 : intOrThrow(op.offsetCol, 'offsetCol');
+      const next = createEmptyCells(newW, newH);
+      for (let r = 0; r < height; r++) {
+        for (let c = 0; c < width; c++) {
+          const nr = r + offR;
+          const nc = c + offC;
+          if (nr >= 0 && nr < newH && nc >= 0 && nc < newW) next[nr]![nc] = work.cells[r]![c]!;
+        }
+      }
+      work.cells = next;
+      work.doc.width = newW;
+      work.doc.height = newH;
+      return;
+    }
+    case 'swapColors': {
+      const a = resolveColorIndex(work.palette, op.a ?? '');
+      const b = resolveColorIndex(work.palette, op.b ?? '');
+      if (a === b) return;
+      for (let r = 0; r < height; r++) {
+        for (let c = 0; c < width; c++) {
+          const v = work.cells[r]![c]!;
+          if (v === a) work.cells[r]![c] = b;
+          else if (v === b) work.cells[r]![c] = a;
+        }
+      }
+      return;
+    }
+    case 'paletteAdd': {
+      if (!op.color || typeof op.color !== 'object') throw new ChartError('paletteAdd: "color" must be {name, hex, symbol?}.');
+      if (work.palette.length >= LIMITS.maxPalette) {
+        throw new ChartError(`Palette is full (${LIMITS.maxPalette} colors max).`);
+      }
+      const usedIds = new Set(work.palette.map((c) => c.id));
+      const usedSymbols = new Set(work.palette.map((c) => c.symbol));
+      const name = String(op.color.name ?? '').trim();
+      if (!name) throw new ChartError('paletteAdd: color needs a name.');
+      const hex = normalizeHex(op.color.hex);
+      const id = uniqueId(slugify(op.color.id ?? name), usedIds);
+      let symbol: string;
+      if (op.color.symbol != null && String(op.color.symbol).trim() !== '') {
+        symbol = [...String(op.color.symbol).trim()][0]!;
+        if (usedSymbols.has(symbol)) {
+          throw new ChartError(`paletteAdd: symbol "${symbol}" is already used. Free symbols: ${[...SYMBOL_POOL].filter((s) => !usedSymbols.has(s)).slice(0, 12).join(' ')}`);
+        }
+      } else {
+        symbol = nextSymbol(usedSymbols);
+      }
+      work.palette.push({ id, name: name.slice(0, 40), hex, symbol });
+      return;
+    }
+    case 'paletteUpdate': {
+      const idx = resolveColorIndex(work.palette, op.id ?? '');
+      const current = work.palette[idx]!;
+      const next = { ...current };
+      if (op.name !== undefined) {
+        const name = String(op.name).trim();
+        if (!name) throw new ChartError('paletteUpdate: name cannot be empty.');
+        next.name = name.slice(0, 40);
+      }
+      if (op.hex !== undefined) next.hex = normalizeHex(op.hex);
+      if (op.symbol !== undefined) {
+        const symbol = [...String(op.symbol).trim()][0];
+        if (!symbol) throw new ChartError('paletteUpdate: symbol cannot be empty.');
+        if (work.palette.some((c, i) => i !== idx && c.symbol === symbol)) {
+          throw new ChartError(`paletteUpdate: symbol "${symbol}" is already used by another color.`);
+        }
+        next.symbol = symbol;
+      }
+      work.palette[idx] = next;
+      return;
+    }
+    case 'paletteRemove': {
+      if (work.palette.length <= 1) throw new ChartError('paletteRemove: a chart needs at least one color.');
+      const idx = resolveColorIndex(work.palette, op.id ?? '');
+      work.palette.splice(idx, 1);
+      for (let r = 0; r < height; r++) {
+        for (let c = 0; c < width; c++) {
+          const v = work.cells[r]![c]!;
+          if (v === idx) work.cells[r]![c] = -1;
+          else if (v > idx) work.cells[r]![c] = v - 1;
+        }
+      }
+      return;
+    }
+    default: {
+      const t = (op as { type: string }).type;
+      throw new ChartError(
+        `Unknown op type "${t}". Supported ops: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, resize, paletteAdd, paletteUpdate, paletteRemove.`,
+      );
+    }
+  }
+}
+
+/** Bresenham line points (1-based, inclusive). */
+export function linePoints(row1: number, col1: number, row2: number, col2: number): Array<[number, number]> {
+  const pts: Array<[number, number]> = [];
+  let r = row1;
+  let c = col1;
+  const dr = Math.abs(row2 - row1);
+  const dc = Math.abs(col2 - col1);
+  const sr = row1 < row2 ? 1 : -1;
+  const sc = col1 < col2 ? 1 : -1;
+  let err = dc - dr;
+  for (;;) {
+    pts.push([r, c]);
+    if (r === row2 && c === col2) break;
+    const e2 = 2 * err;
+    if (e2 > -dr) {
+      err -= dr;
+      c += sc;
+    }
+    if (e2 < dc) {
+      err += dc;
+      r += sr;
+    }
+  }
+  return pts;
+}
+
+/** Apply a batch of ops atomically. Returns a new document (input is not mutated). */
+export function applyOps(doc: ChartDoc, ops: ChartOp[]): ChartDoc {
+  if (!Array.isArray(ops)) throw new ChartError('"ops" must be an array of operations.');
+  const work: Work = {
+    doc: { ...doc, palette: doc.palette, cells: doc.cells },
+    palette: doc.palette.map((c) => ({ ...c })),
+    cells: doc.cells.map((row) => row.slice()),
+  };
+  ops.forEach((op, i) => applyOne(work, op, i));
+  return { ...work.doc, palette: work.palette, cells: work.cells };
+}
+
+/* ------------------------------------------------------------------ */
+/* Stats & ASCII                                                       */
+/* ------------------------------------------------------------------ */
+
+export interface ColorStat extends PaletteColor {
+  count: number;
+}
+
+export interface ChartStats {
+  totalCells: number;
+  filledCells: number;
+  emptyCells: number;
+  totalStitches: number;
+  colorsUsed: number;
+  palette: ColorStat[];
+}
+
+export function computeStats(doc: ChartDoc): ChartStats {
+  const counts = new Array<number>(doc.palette.length).fill(0);
+  let filled = 0;
+  for (const row of doc.cells) {
+    for (const v of row) {
+      if (v >= 0 && v < counts.length) {
+        counts[v]!++;
+        filled++;
+      }
+    }
+  }
+  const total = doc.width * doc.height;
+  return {
+    totalCells: total,
+    filledCells: filled,
+    emptyCells: total - filled,
+    totalStitches: filled,
+    colorsUsed: counts.filter((n) => n > 0).length,
+    palette: doc.palette.map((color, i) => ({ ...color, count: counts[i]! })),
+  };
+}
+
+/** Compact, token-friendly text rendering of the chart for LLMs and logs. */
+export function chartToAscii(doc: ChartDoc, opts: { numbers?: boolean; legend?: boolean } = {}): string {
+  const showNumbers = opts.numbers !== false;
+  const showLegend = opts.legend !== false;
+  const lines: string[] = [];
+  const header = `${doc.title} — ${doc.width}x${doc.height} ${CRAFTS[doc.craft].name.toLowerCase()} (v${doc.version})`;
+  lines.push(header);
+  if (showLegend) {
+    lines.push(
+      'Legend: ' +
+        doc.palette.map((c, i) => {
+          return `${c.symbol}=${c.id} ${c.hex}`;
+        }).join(', ') +
+        ' | .=empty',
+    );
+  }
+  if (showNumbers) {
+    const rw = String(doc.height).length;
+    const pad = ' '.repeat(rw + 3);
+    if (doc.width <= 100) {
+      const tens = Array.from({ length: doc.width }, (_, i) => (Math.floor((i + 1) / 10) % 10 === 0 ? ' ' : String(Math.floor((i + 1) / 10)))).join('');
+      const units = Array.from({ length: doc.width }, (_, i) => String((i + 1) % 10)).join('');
+      lines.push(pad + tens);
+      lines.push(pad + units);
+    }
+  }
+  const rw = String(doc.height).length;
+  doc.cells.forEach((row, r) => {
+    const cells = row.map((v) => (v >= 0 && v < doc.palette.length ? doc.palette[v]!.symbol : '.')).join('');
+    lines.push(`${String(r + 1).padStart(rw, ' ')} | ${cells}`);
+  });
+  return lines.join('\n');
+}
