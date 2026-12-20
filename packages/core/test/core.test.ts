@@ -2,16 +2,25 @@ import { describe, expect, test } from 'bun:test';
 import {
   CRAFTS,
   ChartError,
+  analyzeImage,
   applyOps,
   chartToAscii,
   computeStats,
   createChartDoc,
+  cropRgba,
+  describeColor,
+  detectGrid,
   finalizePalette,
   generateInstructions,
+  gridFromInput,
   instructionsToMarkdown,
   instructionsToText,
   normalizeHex,
+  pageLabelOf,
+  parseSymbolRows,
+  planPages,
   resolveColorIndex,
+  type RgbaImage,
 } from '../src/index.ts';
 import { renderChartPNG, renderChartSVG } from '../src/render.ts';
 
@@ -380,5 +389,199 @@ describe('rendering', () => {
     expect(png[2]).toBe(0x4e);
     expect(png[3]).toBe(0x47);
     expect(png.length).toBeGreaterThan(500);
+  });
+
+  test('page planning and split rendering keep global coordinates', () => {
+    const layout = planPages(8, 6, 5, 4);
+    expect(layout.colPages).toBe(2);
+    expect(layout.rowPages).toBe(2);
+    expect(layout.totalPages).toBe(4);
+    expect(layout.pages[0]).toMatchObject({ page: 1, rowStart: 1, rowEnd: 4, colStart: 1, colEnd: 5 });
+    expect(layout.pages[3]).toMatchObject({ page: 4, rowStart: 5, rowEnd: 6, colStart: 6, colEnd: 8 });
+    expect(pageLabelOf(layout.pages[3]!)).toBe('Page 4 of 4 · Rows 5–6 · Cols 6–8');
+
+    let doc = makeDoc();
+    doc = applyOps(doc, [{ type: 'set', cells: [[6, 8, 'blue']] }]);
+    const page = layout.pages[3]!;
+    const svg = renderChartSVG(doc, {
+      cellSize: 20,
+      showTitle: true,
+      slice: { rowStart: page.rowStart, rowEnd: page.rowEnd, colStart: page.colStart, colEnd: page.colEnd },
+      pageLabel: pageLabelOf(page),
+    });
+    expect(svg).toContain('Page 4 of 4 · Rows 5–6 · Cols 6–8');
+    expect(svg).toContain('>6</text>');
+    expect(svg).toContain('>8</text>');
+    expect(svg).toContain('#1e88e5');
+    expect(svg).toContain('Blue · 1');
+  });
+
+  test('border and grid render options are customizable', () => {
+    const doc = makeDoc();
+    const light = renderChartSVG(doc, { borderOpacity: 0.1, borderWidth: 1, gridOpacity: 0 });
+    expect(light).not.toContain('<line');
+    expect(light).toContain('stroke-opacity="0.1" stroke-width="1"');
+
+    const bold = renderChartSVG(doc, { borderOpacity: 1, borderWidth: 4, gridOpacity: 2 });
+    expect(bold).toContain('<line');
+    expect(bold).toContain('stroke-opacity="1" stroke-width="4"');
+  });
+});
+
+describe('image import helpers', () => {
+  function makeImage(width: number, height: number, painter: (cx: number, cy: number, x: number, y: number) => number[]): RgbaImage {
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        const [r, g, b, a = 255] = painter(x, y, x, y);
+        data[i] = r!;
+        data[i + 1] = g!;
+        data[i + 2] = b!;
+        data[i + 3] = a!;
+      }
+    }
+    return { width, height, data };
+  }
+
+  test('createChartDoc supports cells matrix and symbol-grid rows', () => {
+    const fromRows = createChartDoc({
+      craft: 'pixel',
+      palette: [
+        { name: 'Tan', hex: '#d2a679', symbol: 'T' },
+        { name: 'Brown', hex: '#5b3a29', symbol: 'D' },
+      ],
+      rows: ['DD..', 'DTTD', '.TT.'],
+    });
+    expect(fromRows.width).toBe(4);
+    expect(fromRows.height).toBe(3);
+    expect(fromRows.cells[0]).toEqual([1, 1, -1, -1]);
+    expect(fromRows.cells[1]).toEqual([1, 0, 0, 1]);
+    expect(fromRows.palette.map((c) => c.symbol)).toEqual(['T', 'D']);
+
+    const fromCells = createChartDoc({ craft: 'pixel', width: 2, height: 2, cells: [[0, -1], [-1, 4]] });
+    expect(fromCells.cells[1]).toEqual([-1, 4]);
+
+    // mapping can reference palette ids or hex, and can make chars empty.
+    const mapped = createChartDoc({ craft: 'pixel', rows: ['xA', 'A.'], mapping: { x: 'red', A: null } });
+    expect(mapped.cells[0]).toEqual([0, -1]);
+    expect(mapped.cells[1]).toEqual([-1, -1]);
+  });
+
+  test('symbol grids reject ragged rows, bad symbols and mismatched dimensions', () => {
+    const palette = finalizePalette([{ name: 'Red', hex: '#ff0000', symbol: 'R' }]);
+    expect(() => parseSymbolRows(['RR', 'R'], palette)).toThrow(/row 2 has 1 columns/);
+    expect(() => parseSymbolRows(['RZ'], palette)).toThrow(/row 1, col 2/);
+    expect(() => parseSymbolRows([], palette)).toThrow(/non-empty/);
+    expect(() => createChartDoc({ craft: 'pixel', rows: ['RRR'], width: 2 })).toThrow(/Symbol grid is 3x1/);
+    expect(() => createChartDoc({ craft: 'pixel', rows: ['RR'], cells: [[0]] })).toThrow(/not both/);
+    expect(() => createChartDoc({ craft: 'pixel', cells: [[0, 99]] })).toThrow(/not valid/);
+    expect(() => createChartDoc({ craft: 'pixel', cells: [[0, 1], [0]] })).toThrow(/cells row 2 must have exactly 2 columns/);
+  });
+
+  test('detectGrid finds fractional pitch, offsets and clean pixel grids', () => {
+    const pitch = 482 / 50;
+    const img = makeImage(482, 300, (x, y) => {
+      const cx = Math.floor(x / pitch);
+      const cy = Math.floor(y / pitch);
+      if (cx >= 10 && cx < 40 && cy >= 5 && cy < 25) {
+        if ((cx + cy) % 3 === 0) return [200, 50, 50];
+        return cx % 2 === 0 ? [40, 90, 160] : [230, 200, 100];
+      }
+      return [245, 240, 230];
+    });
+    const grid = detectGrid(img);
+    expect(grid.cols).toBe(50);
+    expect(grid.rows).toBe(31);
+    expect(grid.cellWidth).toBeCloseTo(pitch, 1);
+    expect(grid.cellHeight).toBeCloseTo(pitch, 1);
+    expect(grid.offsetX).toBeLessThan(1.5);
+    expect(grid.offsetY).toBeLessThan(1.5);
+
+    const clean = makeImage(64, 42, (x, y) => {
+      const cx = Math.floor(x / 10);
+      const cy = Math.floor(y / 10);
+      if (cx >= 1 && cx <= 5 && cy >= 1 && cy <= 3) return (cx + cy) % 2 === 0 ? [255, 0, 0] : [0, 200, 0];
+      return [255, 255, 255];
+    });
+    const cleanGrid = detectGrid(clean);
+    expect(cleanGrid).toMatchObject({ cols: 6, rows: 4, offsetX: 0, offsetY: 0 });
+    expect(cleanGrid.cellWidth).toBeCloseTo(10, 1);
+    expect(cleanGrid.cellHeight).toBeCloseTo(10, 1);
+  });
+
+  test('analyzeImage detects palette, removes background and samples cells', () => {
+    const img = makeImage(80, 40, (x, y) => {
+      const cx = Math.floor(x / 10);
+      const cy = Math.floor(y / 10);
+      if (cx >= 1 && cx <= 5 && cy >= 1 && cy <= 3) return (cx + cy) % 2 === 0 ? [210, 60, 50] : [40, 80, 170];
+      return [250, 250, 250];
+    });
+    const result = analyzeImage(img, { maxColors: 4, sample: 'majority' });
+    expect(result.width).toBe(8);
+    expect(result.height).toBe(4);
+    expect(result.background).toBe('#fafafa');
+    expect(result.palette.map((c) => c.hex)).toContain('#d23c32');
+    expect(result.palette.map((c) => c.hex)).toContain('#2850aa');
+    expect(result.stats.filledCells).toBe(15);
+    expect(result.symbolRows[0]).toBe('........');
+    expect(result.cells[1]![1]).toBeGreaterThanOrEqual(0);
+    expect(result.cells[0]![0]).toBe(-1);
+    expect(result.stats.colorCounts.reduce((a, b) => a + b, 0)).toBe(15);
+
+    // Keep background => whole grid filled, background becomes a palette color.
+    const kept = analyzeImage(img, { maxColors: 4, background: 'none' });
+    expect(kept.stats.filledCells).toBe(32);
+    expect(kept.background).toBeNull();
+
+    // Transparent pixels are always empty; explicit crop shifts the analysis region.
+    const crop = analyzeImage(
+      makeImage(40, 20, (x) => (x < 20 ? [255, 0, 0, 255] : [0, 0, 0, 0])),
+      { crop: { x: 20, y: 0, width: 20, height: 20 }, sample: 'center' },
+    );
+    expect(crop.stats.filledCells).toBe(0);
+  });
+
+  test('analyzeImage supports center vs majority sampling, target palettes and custom background', () => {
+    // Each 10px cell is 60% red, 40% blue (left half-ish) so center hits red while majority also red;
+    // build a cell that is 40% red near the center and 60% blue around edges to differentiate.
+    const img = makeImage(40, 40, (x, y) => {
+      const lx = x % 10;
+      const ly = y % 10;
+      // Center 3x3 is red, the surrounding 91 pixels are blue.
+      if (lx >= 4 && lx <= 6 && ly >= 4 && ly <= 6) return [255, 0, 0];
+      return [0, 0, 255];
+    });
+    const center = analyzeImage(img, { grid: { offsetX: 0, offsetY: 0, cellWidth: 10, cellHeight: 10, cols: 4, rows: 4 }, sample: 'center', maxColors: 2, background: 'none' });
+    const majority = analyzeImage(img, { grid: { offsetX: 0, offsetY: 0, cellWidth: 10, cellHeight: 10, cols: 4, rows: 4 }, sample: 'majority', maxColors: 2, background: 'none' });
+    const red = (a: typeof center) => a.palette.findIndex((c) => c.hex === '#ff0000');
+    const blue = (a: typeof center) => a.palette.findIndex((c) => c.hex === '#0000ff');
+    expect(center.cells[0]![0]).toBe(red(center));
+    expect(majority.cells[0]![0]).toBe(blue(majority));
+
+    // Quantize into a fixed target palette, preserving ids/symbols/names and unused colors.
+    const targetPalette = [
+      { id: 'crimson', name: 'Crimson', hex: '#ff0000', symbol: 'C' },
+      { id: 'navy', name: 'Navy', hex: '#0000ff', symbol: 'N' },
+      { id: 'unused', name: 'Unused', hex: '#00ff00', symbol: 'U' },
+    ];
+    const gridSpec = { offsetX: 0, offsetY: 0, cellWidth: 10, cellHeight: 10, cols: 4, rows: 4 };
+    const quantized = analyzeImage(img, { grid: gridSpec, sample: 'center', palette: targetPalette, background: '#0000ff', backgroundTolerance: 30 });
+    expect(quantized.palette.map((c) => c.id)).toEqual(['crimson', 'navy', 'unused']);
+    expect(quantized.background).toBe('#0000ff');
+    // Centers are red, so they survive even when the surrounding blue is removed as background.
+    expect(quantized.cells[0]![0]).toBe(0);
+    // With majority sampling the blue background dominates every cell and they all become empty.
+    const majorityBg = analyzeImage(img, { grid: gridSpec, sample: 'majority', palette: targetPalette, background: '#0000ff', backgroundTolerance: 30 });
+    expect(majorityBg.cells[0]![0]).toBe(-1);
+    expect(majorityBg.stats.filledCells).toBe(0);
+
+    // convert color naming and crop/grid alias helpers
+    expect(describeColor('#ffffff')).toBe('White');
+    expect(describeColor('#d23c32')).toBe('Red');
+    expect(gridFromInput({ width: 50, height: 20, offsetX: 1 })).toEqual({ cols: 50, rows: 20, offsetX: 1 });
+    const cropped = cropRgba(img, { x: 10, y: 10, width: 20, height: 10 });
+    expect(cropped.width).toBe(20);
+    expect(cropped.height).toBe(10);
   });
 });

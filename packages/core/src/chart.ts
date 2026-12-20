@@ -1,6 +1,7 @@
 import { CRAFTS, CRAFT_IDS, SYMBOL_POOL, getDefaultPalette, isCraftId } from './presets.ts';
+import { normalizeGauge } from './gauge.ts';
 import { ChartError, LIMITS } from './types.ts';
-import type { ChartDoc, CraftId, PaletteColor } from './types.ts';
+import type { ChartDoc, CraftId, GaugeSpec, PaletteColor } from './types.ts';
 
 /* ------------------------------------------------------------------ */
 /* Palette & validation helpers                                        */
@@ -133,6 +134,84 @@ function assertSide(value: unknown, label: string): number {
   return value;
 }
 
+/** Validate a numeric cells matrix (rows x cols, palette indices or -1 for empty). */
+export function validateCells(cells: number[][], width: number, height: number, paletteSize: number): number[][] {
+  if (!Array.isArray(cells) || cells.length !== height) {
+    throw new ChartError(`cells must have exactly ${height} rows (one per grid row).`);
+  }
+  const out: number[][] = [];
+  for (const [r, line] of cells.entries()) {
+    if (!Array.isArray(line) || line.length !== width) {
+      throw new ChartError(`cells row ${r + 1} must have exactly ${width} columns.`);
+    }
+    out.push(
+      line.map((v, c) => {
+        if (typeof v !== 'number' || !Number.isInteger(v) || v < -1 || v >= paletteSize) {
+          throw new ChartError(
+            `cells[${r}][${c}] = ${JSON.stringify(v)} is not valid. Use -1 for empty or a palette index 0..${paletteSize - 1}.`,
+          );
+        }
+        return v;
+      }),
+    );
+  }
+  return out;
+}
+
+/**
+ * Parse symbol-grid rows (e.g. ["DDTT...", "DDTT..."]) into a numeric cells matrix.
+ * Characters resolve from `mapping` first, then palette symbols. `.` and space are empty
+ * unless explicitly mapped. Rows must all have the same width.
+ */
+export function parseSymbolRows(
+  rows: string[],
+  palette: PaletteColor[],
+  mapping: Record<string, string | null> = {},
+): { width: number; height: number; cells: number[][] } {
+  if (!Array.isArray(rows) || rows.length === 0 || rows.some((r) => typeof r !== 'string')) {
+    throw new ChartError('rows must be a non-empty array of strings (one string per grid row), e.g. ["RR..", "RR.."].');
+  }
+  const height = rows.length;
+  const width = rows[0]!.length;
+  if (width === 0) throw new ChartError('Symbol rows cannot be empty.');
+  for (let r = 0; r < height; r++) {
+    if (rows[r]!.length !== width) {
+      throw new ChartError(`Symbol row ${r + 1} has ${rows[r]!.length} columns but row 1 has ${width}. All rows must have the same width.`);
+    }
+  }
+  const cache = new Map<string, number>();
+  const cells: number[][] = [];
+  for (let r = 0; r < height; r++) {
+    const row: number[] = [];
+    const line = rows[r]!;
+    for (let c = 0; c < width; c++) {
+      const ch = line[c]!;
+      let idx: number;
+      if (cache.has(ch)) {
+        idx = cache.get(ch)!;
+      } else if (Object.prototype.hasOwnProperty.call(mapping, ch)) {
+        const mapped = mapping[ch];
+        idx = mapped === null || mapped === undefined || mapped === '' ? -1 : resolveColorIndex(palette, mapped);
+        cache.set(ch, idx);
+      } else if (ch === '.' || ch === ' ') {
+        idx = -1;
+        cache.set(ch, idx);
+      } else {
+        try {
+          idx = resolveColorIndex(palette, ch);
+          cache.set(ch, idx);
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : String(err);
+          throw new ChartError(`Symbol grid row ${r + 1}, col ${c + 1}: ${detail}`);
+        }
+      }
+      row.push(idx);
+    }
+    cells.push(row);
+  }
+  return { width, height, cells };
+}
+
 export interface CreateChartInput {
   id?: string;
   title?: string;
@@ -140,6 +219,16 @@ export interface CreateChartInput {
   width?: number;
   height?: number;
   palette?: PaletteInputColor[];
+  /** Optional full grid of palette indices (rows x cols, -1 = empty). */
+  cells?: number[][];
+  /** Optional symbol-grid rows (alternative to `cells`), e.g. ["RR..", "RR.."]. */
+  rows?: string[];
+  /** Alias for `rows`. */
+  symbolRows?: string[];
+  /** Optional character → color override used with `rows`. */
+  mapping?: Record<string, string | null>;
+  /** Optional swatch/gauge used to derive finished physical dimensions in centimetres. */
+  gauge?: GaugeSpec | null;
 }
 
 export function createChartDoc(input: CreateChartInput): ChartDoc {
@@ -148,10 +237,42 @@ export function createChartDoc(input: CreateChartInput): ChartDoc {
   }
   const craft: CraftId = input.craft;
   const def = CRAFTS[craft];
-  const width = assertSide(input.width ?? def.defaultSize.width, 'width');
-  const height = assertSide(input.height ?? def.defaultSize.height, 'height');
   const title = (input.title ?? 'Untitled chart').trim().slice(0, 120) || 'Untitled chart';
   const palette = input.palette ? finalizePalette(input.palette) : getDefaultPalette(craft);
+  const rowsInput = input.rows ?? input.symbolRows;
+  if (input.cells !== undefined && rowsInput !== undefined) {
+    throw new ChartError('Provide either "cells" (numeric matrix) or "rows" (symbol grid), not both.');
+  }
+
+  let width: number;
+  let height: number;
+  let cells: number[][];
+
+  if (rowsInput !== undefined) {
+    const parsed = parseSymbolRows(rowsInput, palette, input.mapping ?? {});
+    width = assertSide(input.width ?? parsed.width, 'width');
+    height = assertSide(input.height ?? parsed.height, 'height');
+    if (parsed.width !== width || parsed.height !== height) {
+      throw new ChartError(
+        `Symbol grid is ${parsed.width}x${parsed.height} but width/height is ${width}x${height}. Omit width/height or match the grid.`,
+      );
+    }
+    cells = parsed.cells;
+  } else if (input.cells !== undefined) {
+    if (!Array.isArray(input.cells) || input.cells.length === 0) {
+      throw new ChartError('"cells" must be a non-empty rows x cols matrix of palette indices (-1 = empty).');
+    }
+    const inferredHeight = input.cells.length;
+    const inferredWidth = Array.isArray(input.cells[0]) ? input.cells[0]!.length : 0;
+    width = assertSide(input.width ?? inferredWidth, 'width');
+    height = assertSide(input.height ?? inferredHeight, 'height');
+    cells = validateCells(input.cells, width, height, palette.length);
+  } else {
+    width = assertSide(input.width ?? def.defaultSize.width, 'width');
+    height = assertSide(input.height ?? def.defaultSize.height, 'height');
+    cells = createEmptyCells(width, height);
+  }
+
   return {
     id: input.id ?? generateChartId(),
     title,
@@ -159,8 +280,9 @@ export function createChartDoc(input: CreateChartInput): ChartDoc {
     width,
     height,
     palette,
-    cells: createEmptyCells(width, height),
+    cells,
     version: 1,
+    gauge: normalizeGauge(input.gauge ?? null),
   };
 }
 

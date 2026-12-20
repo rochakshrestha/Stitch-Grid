@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Loader2, Trash2 } from 'lucide-react';
 import { api, renderUrl, type ChartSummary } from '@/lib/api';
+import { formatFinishedSize } from '@/lib/gauge';
 import { CRAFT_META, cn, relativeTime } from '@/lib/utils';
 
 export function ChartCard({ chart }: { chart: ChartSummary }) {
@@ -35,6 +36,12 @@ export function ChartCard({ chart }: { chart: ChartSummary }) {
             <span className="font-medium text-ink/70">
               {chart.width}×{chart.height}
             </span>
+            {chart.finishedSize && (
+              <>
+                <span className="text-ink-soft/50">·</span>
+                <span className="font-semibold text-teal-dark">{formatFinishedSize(chart.finishedSize)}</span>
+              </>
+            )}
             <span className="text-ink-soft/50">·</span>
             <span>{chart.stitches.toLocaleString()} stitches</span>
             <span className="text-ink-soft/50">·</span>

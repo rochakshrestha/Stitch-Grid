@@ -1,8 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { deflateSync } from 'node:zlib';
 import { join, resolve } from 'node:path';
+import { applyOps, createChartDoc } from '@stitchgrid/core';
+import { renderChartPNG } from '@stitchgrid/core/render';
 import { createApi, type Api } from '../../api/src/app.ts';
 
 let api: Api;
@@ -16,6 +19,68 @@ function textOf(result: any): string {
     .filter((c: any) => c.type === 'text')
     .map((c: any) => c.text)
     .join('\n');
+}
+
+
+function crc32(buf: Uint8Array): number {
+  let crc = 0xffffffff;
+  for (let n = 0; n < buf.length; n++) {
+    let c = (crc ^ buf[n]!) & 0xff;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    crc = (crc >>> 8) ^ c;
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Uint8Array): Buffer {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const td = Buffer.concat([Buffer.from(type), Buffer.from(data)]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(td));
+  return Buffer.concat([len, td, crc]);
+}
+
+function makeTwoBandPng(): Buffer {
+  const w = 190;
+  const h = 130;
+  const rgba = Buffer.alloc(w * h * 4);
+  const set = (x: number, y: number, r: number, g: number, b: number) => {
+    const i = (y * w + x) * 4;
+    rgba[i] = r;
+    rgba[i + 1] = g;
+    rgba[i + 2] = b;
+    rgba[i + 3] = 255;
+  };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) set(x, y, 255, 255, 255);
+  for (let r = 0; r < 6; r++) {
+    for (let c = 0; c < 16; c++) {
+      const [cr, cg, cb] = (r + c) % 2 ? [70, 40, 20] : [180, 130, 90];
+      for (let dy = 0; dy < 10; dy++) for (let dx = 0; dx < 10; dx++) set(10 + c * 10 + dx, 10 + r * 10 + dy, cr, cg, cb);
+    }
+  }
+  for (let r = 0; r < 9; r++) {
+    for (let c = 0; c < 32; c++) {
+      const [cr, cg, cb] = (r + c) % 2 ? [30, 80, 160] : [220, 200, 150];
+      for (let dy = 0; dy < 5; dy++) for (let dx = 0; dx < 5; dx++) set(10 + c * 5 + dx, 75 + r * 5 + dy, cr, cg, cb);
+    }
+  }
+  const raw = Buffer.alloc((w * 4 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    raw[y * (w * 4 + 1)] = 0;
+    rgba.copy(raw, y * (w * 4 + 1) + 1, y * w * 4, (y + 1) * w * 4);
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
 }
 
 beforeAll(async () => {
@@ -60,6 +125,12 @@ describe('mcp server', () => {
       'list_versions',
       'restore_version',
       'delete_chart',
+      'import_grid',
+      'import_image',
+      'import_project',
+      'list_projects',
+      'get_project',
+      'edit_project',
     ]) {
       expect(names).toContain(expected);
     }
@@ -204,6 +275,197 @@ describe('mcp server', () => {
       arguments: { id: chartId, row1: 1, col1: 1, row2: 2, col2: 2, action: 'copy' },
     })) as any;
     expect(badCopy.isError).toBe(true);
+  });
+
+  test('import_grid creates a finished chart in one call', async () => {
+    const imported = await client.callTool({
+      name: 'import_grid',
+      arguments: {
+        title: 'Grid Import',
+        craft: 'pixel',
+        palette: [
+          { name: 'Tan', hex: '#d2a679', symbol: 'T' },
+          { name: 'Brown', hex: '#5b3a29', symbol: 'D' },
+        ],
+        rows: ['DD..', 'DTTD', '.TT.'],
+      },
+    });
+    const txt = textOf(imported as any);
+    expect(txt).toContain('Imported grid');
+    expect(txt).toContain('Grid Import');
+    expect(txt).toContain('version 1');
+    expect(txt).toContain('1 | DD..');
+    expect(txt).toContain('2 | DTTD');
+
+    const mapped = await client.callTool({
+      name: 'import_grid',
+      arguments: { craft: 'pixel', rows: ['xX'], mapping: { x: 'red', X: null } },
+    });
+    expect(textOf(mapped as any)).toContain('1 | R.');
+
+    const bad = (await client.callTool({ name: 'import_grid', arguments: { craft: 'pixel' } })) as any;
+    expect(bad.isError).toBe(true);
+    expect(textOf(bad)).toContain('rows');
+  });
+
+  test('import_image previews and creates a chart from a PNG file', async () => {
+    let doc = createChartDoc({
+      craft: 'pixel',
+      width: 8,
+      height: 4,
+      palette: [
+        { name: 'Red', hex: '#e53935', symbol: 'R' },
+        { name: 'Blue', hex: '#1e88e5', symbol: 'B' },
+      ],
+    });
+    doc = applyOps(doc, [
+      { type: 'rect', row1: 2, col1: 2, row2: 3, col2: 6, color: 'red' },
+      { type: 'set', cells: [[2, 2, 'blue'], [3, 6, 'blue']] },
+    ]);
+    const png = renderChartPNG(doc, {
+      cellSize: 12,
+      showGrid: false,
+      showNumbers: false,
+      showLegend: false,
+      showTitle: false,
+      showSymbols: false,
+    });
+    const pngPath = join(outDir, 'mockup.png');
+    writeFileSync(pngPath, png);
+
+    const dry = (await client.callTool({
+      name: 'import_image',
+      arguments: { file_path: pngPath, max_colors: 4, dry_run: true },
+    })) as any;
+    const dryText = textOf(dry);
+    expect(dry.isError).toBeFalsy();
+    expect(dryText).toContain('Preview only');
+    expect(dryText).toContain('Red');
+    expect(dryText).toContain('#1e88e5');
+    expect(dryText).toContain('10 filled cells');
+    const dryImage = dry.content.find((c: any) => c.type === 'image');
+    expect(dryImage).toBeTruthy();
+    expect(Buffer.from(dryImage.data, 'base64').subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+    const created = (await client.callTool({
+      name: 'import_image',
+      arguments: { file_path: pngPath, title: 'Imported Mockup', craft: 'pixel', max_colors: 4, sample: 'majority' },
+    })) as any;
+    const createdText = textOf(created);
+    expect(created.isError).toBeFalsy();
+    expect(createdText).toContain('Imported Mockup');
+    expect(createdText).toContain('created chart');
+    expect(created.content.some((c: any) => c.type === 'image')).toBe(true);
+
+    const list = await client.callTool({ name: 'list_charts', arguments: {} });
+    expect(textOf(list as any)).toContain('Imported Mockup');
+
+    const missing = (await client.callTool({
+      name: 'import_image',
+      arguments: { file_path: join(outDir, 'does-not-exist.png') },
+    })) as any;
+    expect(missing.isError).toBe(true);
+    expect(textOf(missing)).toContain('not found');
+
+    const noSource = (await client.callTool({ name: 'import_image', arguments: {} })) as any;
+    expect(noSource.isError).toBe(true);
+    expect(textOf(noSource)).toContain('file_path');
+  });
+
+
+  test('project tools: proposal import, list, get, and composite edit', async () => {
+    const pngPath = join(outDir, 'twoband.png');
+    writeFileSync(pngPath, makeTwoBandPng());
+
+    // Dry-run proposes parts without saving a project.
+    const dry = (await client.callTool({
+      name: 'import_project',
+      arguments: { file_path: pngPath, max_colors: 4, dry_run: true },
+    })) as any;
+    expect(dry.isError).toBeFalsy();
+    const dryText = textOf(dry);
+    expect(dryText).toContain('Detected 2 parts');
+    expect(dryText).toContain('16×6 cells');
+    expect(dryText).toContain('32×9 cells');
+    expect(dry.content.some((c: any) => c.type === 'image')).toBe(true);
+    expect(textOf((await client.callTool({ name: 'list_projects', arguments: {} })) as any)).toContain('No projects yet');
+
+    // Save the proposals as a project.
+    const saved = (await client.callTool({
+      name: 'import_project',
+      arguments: { file_path: pngPath, title: 'MCP Beanie', craft: 'pixel', max_colors: 4, dry_run: false },
+    })) as any;
+    expect(saved.isError).toBeFalsy();
+    const savedText = textOf(saved);
+    expect(savedText).toContain('created project "MCP Beanie"');
+    expect(savedText).toContain('2 parts');
+    expect(savedText).toContain('384 stitches');
+    expect(saved.content.some((c: any) => c.type === 'image')).toBe(true);
+    const projectId = /\(proj-[a-z0-9-]+\)/.exec(savedText)![0].slice(1, -1);
+
+    const list = (await client.callTool({ name: 'list_projects', arguments: {} })) as any;
+    const listText = textOf(list);
+    expect(listText).toContain(projectId);
+    expect(listText).toContain('MCP Beanie');
+    expect(listText).toContain('Part 1');
+    expect(listText).toContain('Part 2');
+
+    const got = (await client.callTool({ name: 'get_project', arguments: { id: projectId, include_image: true } })) as any;
+    expect(got.isError).toBeFalsy();
+    const gotText = textOf(got);
+    expect(gotText).toContain('Project "MCP Beanie"');
+    expect(gotText).toContain('Part palettes:');
+    expect(got.content.some((c: any) => c.type === 'image')).toBe(true);
+
+    // Composite edit across both parts in one atomic batch.
+    const edited = (await client.callTool({
+      name: 'edit_project',
+      arguments: {
+        id: projectId,
+        note: 'mcp composite edit',
+        ops: [
+          { part: 'Part 1', type: 'set', cells: [[1, 1, null]] },
+          { part: 'Part 2', type: 'set', cells: [[1, 2, null]] },
+        ],
+      },
+    })) as any;
+    expect(edited.isError).toBeFalsy();
+    const editText = textOf(edited);
+    expect(editText).toContain('Applied 2 op(s) across parts');
+    expect(editText).toContain('Part 1: 1 op(s) → v2');
+    expect(editText).toContain('Part 2: 1 op(s) → v2');
+    expect(editText).toContain('382 stitches');
+
+    // A failed multi-part op returns an MCP error and leaves versions untouched.
+    const failed = (await client.callTool({
+      name: 'edit_project',
+      arguments: {
+        id: projectId,
+        ops: [
+          { part: 'Part 1', type: 'set', cells: [[1, 1, 'red']] },
+          { part: 'Nope', type: 'set', cells: [[1, 1, null]] },
+        ],
+      },
+    })) as any;
+    expect(failed.isError).toBe(true);
+    const after = textOf((await client.callTool({ name: 'get_project', arguments: { id: projectId } })) as any);
+    expect(after).toContain('382 stitches');
+    expect(after).toContain('v2');
+
+    // Explicit part overrides are respected on save (crop + cols/rows).
+    const adjusted = (await client.callTool({
+      name: 'import_project',
+      arguments: {
+        file_path: pngPath,
+        title: 'Adjusted project',
+        max_colors: 4,
+        dry_run: false,
+        parts: [{ label: 'Cuff only', crop: { x: 10, y: 75, width: 160, height: 45 }, cols: 32, rows: 9 }],
+      },
+    })) as any;
+    expect(adjusted.isError).toBeFalsy();
+    expect(textOf(adjusted)).toContain('1 parts');
+    expect(textOf(adjusted)).toContain('288 stitches');
   });
 
   test('errors are reported cleanly', async () => {

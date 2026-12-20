@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Eye,
   Grid3x3,
+  Layers,
   Sparkles,
   Wand2,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ import { PixelBirdArt } from '@/components/PixelBirdArt';
 import { CreateChartPanel } from '@/components/CreateChartPanel';
 import { McpSetup, ToolChips } from '@/components/McpSetup';
 import { ChartCard } from '@/components/ChartCard';
+import { ProjectCard } from '@/components/ProjectCard';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
@@ -26,6 +28,8 @@ function HomePage() {
   const craftsQuery = useQuery({ queryKey: ['crafts'], queryFn: api.listCrafts, staleTime: Infinity });
   const chartsQuery = useQuery({ queryKey: ['charts'], queryFn: api.listCharts });
   const charts = chartsQuery.data?.charts ?? [];
+  const projectsQuery = useQuery({ queryKey: ['projects'], queryFn: api.listProjects });
+  const projects = projectsQuery.data?.projects ?? [];
 
   return (
     <div className="paper-dots min-h-screen">
@@ -36,6 +40,9 @@ function HomePage() {
           <nav className="hidden items-center gap-1 text-sm font-medium text-ink-soft md:flex">
             <a href="#new" className="rounded-lg px-3 py-2 transition hover:bg-ink/5 hover:text-ink">
               New chart
+            </a>
+            <a href="#projects" className="rounded-lg px-3 py-2 transition hover:bg-ink/5 hover:text-ink">
+              Projects
             </a>
             <a href="#charts" className="rounded-lg px-3 py-2 transition hover:bg-ink/5 hover:text-ink">
               Your charts
@@ -91,7 +98,7 @@ function HomePage() {
               </a>
             </div>
             <div className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] font-medium text-ink-soft">
-              {['16 MCP tools', 'Copy, move & mirror sections', 'PNG & SVG export', 'Written row-by-row pattern'].map((t) => (
+              {['22 MCP tools', 'Image → pattern import', 'Multi-part projects', 'PNG & SVG export'].map((t) => (
                 <span key={t} className="inline-flex items-center gap-1.5">
                   <CheckCircle2 className="h-4 w-4 text-teal" strokeWidth={2.2} />
                   {t}
@@ -147,7 +154,8 @@ function HomePage() {
               <h2 className="mt-1 font-display text-3xl font-semibold tracking-tight sm:text-4xl">Start a new chart</h2>
             </div>
             <p className="max-w-sm text-sm leading-relaxed text-ink-soft">
-              Pick a craft, name it, and jump straight into the editor. Everything auto-saves with full version history.
+              Pick a craft and draw from scratch — or upload a mockup image and let StitchGrid extract the grid, palette and empty background
+              for you. Everything auto-saves with full version history.
             </p>
           </div>
           {craftsQuery.data ? (
@@ -158,6 +166,59 @@ function HomePage() {
             </div>
           ) : (
             <div className="card h-72 animate-pulse bg-cream/60" />
+          )}
+        </section>
+
+        {/* Projects */}
+        <section id="projects" className="mx-auto max-w-6xl scroll-mt-20 px-5 pb-16">
+          <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <div className="text-[11px] font-semibold tracking-[0.12em] text-coral uppercase">Multi-part studio</div>
+              <h2 className="mt-1 flex items-center gap-3 font-display text-3xl font-semibold tracking-tight sm:text-4xl">
+                Your projects
+                {projects.length > 0 && (
+                  <span className="rounded-full bg-ink px-2.5 py-0.5 text-sm font-bold text-cream">{projects.length}</span>
+                )}
+              </h2>
+            </div>
+            <p className="max-w-md text-sm leading-relaxed text-ink-soft">
+              Mockups with different stitch gauges — like a 50-column cap and an 80-column cuff — live as one project with separate,
+              editable charts. Open a project to edit everything together on a composite canvas.
+            </p>
+          </div>
+
+          {projectsQuery.isLoading ? (
+            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              {[0, 1].map((i) => (
+                <div key={i} className="card h-72 animate-pulse bg-cream/60" />
+              ))}
+            </div>
+          ) : projectsQuery.isError ? (
+            <div className="card p-6 text-sm text-coral-dark">Could not load projects. Check that the API is running.</div>
+          ) : projects.length === 0 ? (
+            <div className="card flex flex-col items-center justify-between gap-4 border-dashed p-6 text-center sm:flex-row sm:text-left">
+              <div className="flex flex-col items-center gap-3 sm:flex-row">
+                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-teal-soft text-teal-dark">
+                  <Layers className="h-6 w-6" />
+                </span>
+                <div>
+                  <h3 className="font-display text-xl font-semibold">No projects yet</h3>
+                  <p className="mt-0.5 max-w-xl text-sm leading-relaxed text-ink-soft">
+                    Choose <strong className="font-semibold text-ink">Multi-part import</strong> above, upload a mockup, and review the proposed
+                    crop boxes, labels and grids before creating your project.
+                  </p>
+                </div>
+              </div>
+              <a href="#new" className="btn btn-primary shrink-0 px-4 py-2.5 text-[13px]">
+                Import a multi-part mockup
+              </a>
+            </div>
+          ) : (
+            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              {projects.map((project) => (
+                <ProjectCard key={project.id} project={project} />
+              ))}
+            </div>
           )}
         </section>
 
@@ -245,11 +306,11 @@ function HomePage() {
                 {[
                   {
                     title: '1 · Connect',
-                    body: 'Add the StitchGrid MCP server to Claude Desktop, Claude Code, Cursor or any MCP client — or call the REST API directly. 16 tools cover creating, drawing, copying/mirroring sections, palettes, history and export.',
+                    body: 'Add the StitchGrid MCP server to Claude Desktop, Claude Code, Cursor or any MCP client — or call the REST API directly. 22 tools cover creating, image/grid import, multi-part projects, drawing, copying/mirroring sections, palettes, history and export.',
                   },
                   {
-                    title: '2 · Create & draw',
-                    body: 'stamp_pattern pastes ASCII pixel art, draw_cells / fill_region / draw_rect / draw_line handle details, and edit_chart batches structural ops. Everything is atomic and versioned.',
+                    title: '2 · Create, import & draw',
+                    body: 'import_image turns a PNG/JPG mockup into a chart (auto grid, palette and background removal, with a dry-run preview), import_grid takes symbol-grid rows, stamp_pattern pastes ASCII pixel art, and draw_cells / fill_region / draw_rect / draw_line handle details. Everything is atomic and versioned.',
                   },
                   {
                     title: '3 · Look, fix, repeat',
@@ -269,11 +330,11 @@ function HomePage() {
               </div>
 
               <div className="mt-7 flex flex-wrap gap-3">
+                <a href="/llms.txt" target="_blank" rel="noreferrer" className="btn bg-butter px-4 py-2.5 text-ink hover:bg-white">
+                  <Bot className="h-4 w-4" /> Agent quickstart <span className="font-mono text-xs opacity-70">/llms.txt</span>
+                </a>
                 <a href="/docs" target="_blank" rel="noreferrer" className="btn bg-cream px-4 py-2.5 text-ink hover:bg-white">
                   Open API reference <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-                <a href="http://localhost:3001/api/charts" target="_blank" rel="noreferrer" className="btn border border-white/20 px-4 py-2.5 text-cream hover:bg-white/10">
-                  GET /api/charts
                 </a>
               </div>
             </div>
@@ -286,6 +347,11 @@ function HomePage() {
                   {[
                     ['GET', '/api/charts'],
                     ['POST', '/api/charts'],
+                    ['POST', '/api/charts/import'],
+                    ['POST', '/api/import/image'],
+                    ['GET', '/api/projects'],
+                    ['POST', '/api/projects'],
+                    ['POST', '/api/projects/:id/ops'],
                     ['POST', '/api/charts/:id/ops'],
                     ['GET', '/api/charts/:id/render'],
                     ['GET', '/api/charts/:id/instructions'],

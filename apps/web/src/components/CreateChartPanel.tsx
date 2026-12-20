@@ -2,8 +2,10 @@ import { useState } from 'react';
 import { useForm } from '@tanstack/react-form';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { ArrowRight, Circle, Gem, Grid3x3, Loader2, Plus, X } from 'lucide-react';
+import { ArrowRight, Check, Circle, Gem, Grid3x3, Image as ImageIcon, Layers, Loader2, Pencil, Plus, Sparkles, X } from 'lucide-react';
 import type { CraftDef, CraftId } from '@stitchgrid/core';
+import { ImageImportStudio, type ImportedImagePayload } from '@/components/ImageImportStudio';
+import { ProjectImportStudio } from '@/components/ProjectImportStudio';
 import { api } from '@/lib/api';
 import { CRAFT_META, cn } from '@/lib/utils';
 
@@ -29,6 +31,164 @@ function sizeValidator(label: string) {
 }
 
 export function CreateChartPanel({ crafts }: { crafts: CraftDef[] }) {
+  const [mode, setMode] = useState<'blank' | 'image' | 'project'>('blank');
+  return (
+    <div className="card overflow-hidden">
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-line bg-paper/60 p-2">
+        <button
+          type="button"
+          onClick={() => setMode('blank')}
+          aria-pressed={mode === 'blank'}
+          className={cn(
+            'inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-[12.5px] font-semibold transition cursor-pointer',
+            mode === 'blank' ? 'bg-ink text-cream shadow-[0_3px_0_#0a1517]' : 'text-ink-soft hover:bg-white/70 hover:text-ink',
+          )}
+        >
+          <Pencil className="h-3.5 w-3.5" />
+          Draw from scratch
+        </button>
+        <button
+          type="button"
+          onClick={() => setMode('image')}
+          aria-pressed={mode === 'image'}
+          className={cn(
+            'inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-[12.5px] font-semibold transition cursor-pointer',
+            mode === 'image' ? 'bg-ink text-cream shadow-[0_3px_0_#0a1517]' : 'text-ink-soft hover:bg-white/70 hover:text-ink',
+          )}
+        >
+          <ImageIcon className="h-3.5 w-3.5" />
+          Import from image
+          <span
+            className={cn(
+              'rounded-full px-1.5 py-0.5 text-[9.5px] font-bold tracking-wide uppercase',
+              mode === 'image' ? 'bg-butter text-ink' : 'bg-coral-soft text-coral-dark',
+            )}
+          >
+            New
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMode('project')}
+          aria-pressed={mode === 'project'}
+          className={cn(
+            'inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-[12.5px] font-semibold transition cursor-pointer',
+            mode === 'project' ? 'bg-ink text-cream shadow-[0_3px_0_#0a1517]' : 'text-ink-soft hover:bg-white/70 hover:text-ink',
+          )}
+        >
+          <Layers className="h-3.5 w-3.5" />
+          Multi-part import
+          <span
+            className={cn(
+              'rounded-full px-1.5 py-0.5 text-[9.5px] font-bold tracking-wide uppercase',
+              mode === 'project' ? 'bg-butter text-ink' : 'bg-teal-soft text-teal-dark',
+            )}
+          >
+            Project
+          </span>
+        </button>
+        <span className="ml-auto hidden items-center gap-1.5 pr-2 text-[11.5px] text-ink-soft xl:inline-flex">
+          <Sparkles className="h-3.5 w-3.5 text-coral" />
+          {mode === 'image'
+            ? 'Upload a PNG/JPG · adjustable grid overlay · palette preview before saving'
+            : mode === 'project'
+              ? 'Split a cap + cuff mockup into parts · review boxes, labels & grids · create one project'
+              : 'Pick a craft, name it, and jump straight into the editor.'}
+        </span>
+      </div>
+      {mode === 'blank' ? <BlankChartForm crafts={crafts} /> : mode === 'image' ? <ImageImportPanel crafts={crafts} /> : <ProjectImportStudio crafts={crafts} />}
+    </div>
+  );
+}
+
+function ImageImportPanel({ crafts }: { crafts: CraftDef[] }) {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [title, setTitle] = useState('');
+  const [craft, setCraft] = useState<CraftId>('pixel');
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (payload: ImportedImagePayload) => {
+    setPending(true);
+    setError(null);
+    try {
+      const chart = await api.createChart({
+        title: title.trim() || undefined,
+        craft,
+        width: payload.width,
+        height: payload.height,
+        palette: payload.palette.map((c) => ({ id: c.id, name: c.name, hex: c.hex, symbol: c.symbol })),
+        cells: payload.cells,
+        gauge: payload.gauge ?? null,
+      });
+      queryClient.invalidateQueries({ queryKey: ['charts'] });
+      navigate({ to: '/charts/$chartId', params: { chartId: chart.id } });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create the chart.');
+      setPending(false);
+    }
+  };
+
+  const header = (
+    <div className="mb-4 space-y-3.5 border-b border-line pb-4">
+      <div>
+        <label htmlFor="import-chart-title" className="sr-only">
+          Chart title
+        </label>
+        <input
+          id="import-chart-title"
+          className="input"
+          placeholder="Chart title — e.g. Mockup cap"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          maxLength={90}
+        />
+      </div>
+      <div>
+        <div className="label">Craft</div>
+        <div className="grid grid-cols-2 gap-2">
+          {crafts.map((def) => {
+            const Icon = CRAFT_ICONS[def.id];
+            const meta = CRAFT_META[def.id];
+            const selected = craft === def.id;
+            return (
+              <button
+                key={def.id}
+                type="button"
+                onClick={() => setCraft(def.id)}
+                aria-pressed={selected}
+                className={cn(
+                  'flex items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-[12px] font-semibold transition cursor-pointer',
+                  selected ? 'border-ink bg-white shadow-soft' : 'border-line bg-cream/70 hover:border-line-strong hover:bg-white',
+                )}
+              >
+                <span className={cn('flex h-6 w-6 shrink-0 items-center justify-center rounded-lg', meta.chipClass)}>
+                  <Icon className="h-3.5 w-3.5" strokeWidth={2.2} />
+                </span>
+                <span className="truncate">{def.name}</span>
+                {selected && <Check className="ml-auto h-3.5 w-3.5 shrink-0 text-teal" strokeWidth={2.6} />}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <ImageImportStudio
+      craft={craft}
+      header={header}
+      submitLabel="Create chart"
+      pending={pending}
+      error={error}
+      onSubmit={submit}
+    />
+  );
+}
+
+function BlankChartForm({ crafts }: { crafts: CraftDef[] }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -60,7 +220,6 @@ export function CreateChartPanel({ crafts }: { crafts: CraftDef[] }) {
 
   return (
     <form
-      className="card overflow-hidden"
       onSubmit={(e) => {
         e.preventDefault();
         e.stopPropagation();

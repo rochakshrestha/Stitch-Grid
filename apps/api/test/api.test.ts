@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import sharp from 'sharp';
 import { createApi, type Api } from '../src/app.ts';
 
 let api: Api;
@@ -35,6 +36,21 @@ describe('meta', () => {
     expect(health.json.ok).toBe(true);
     const crafts = await call('GET', '/api/crafts');
     expect(crafts.json.crafts.map((c: any) => c.id)).toEqual(['pixel', 'cross-stitch', 'fuse-beads', 'diamond-painting']);
+
+    const guide = await call('GET', '/llms.txt');
+    expect(guide.status).toBe(200);
+    expect(guide.headers.get('content-type')).toContain('text/markdown');
+    expect(guide.text).toContain('http://localhost/llms.txt');
+    expect(guide.text).toContain('/api/charts/{id}/ops');
+    expect(guide.text).toContain('STITCHGRID_API_URL');
+    expect(guide.text).toContain('/api/import/image');
+    expect(guide.text).toContain('/api/charts/import');
+    expect(guide.text).toContain('import_image');
+    expect(guide.text).toContain('import_grid');
+
+    const alias = await call('GET', '/agent.md');
+    expect(alias.status).toBe(200);
+    expect(alias.text).toBe(guide.text);
   });
 });
 
@@ -94,6 +110,36 @@ describe('charts lifecycle', () => {
 
     const ascii = await call('GET', `/api/charts/${id}/ascii`);
     expect(ascii.text).toContain('BBB');
+
+    // Export customization: border/grid options + page splitting
+    const styled = await call('GET', `/api/charts/${id}/render?format=svg&borderOpacity=1&borderWidth=4&gridOpacity=0`);
+    expect(styled.status).toBe(200);
+    expect(styled.text).toContain('stroke-opacity="1" stroke-width="4"');
+    expect(styled.text).not.toContain('<line');
+
+    const pageOneRes = await api.app.handle(
+      new Request(`http://localhost/api/charts/${id}/render?format=svg&pageCols=4&pageRows=4&page=1`),
+    );
+    expect(pageOneRes.status).toBe(200);
+    expect(pageOneRes.headers.get('content-type')).toContain('image/svg+xml');
+    const pageOne = await pageOneRes.text();
+    expect(pageOne).toContain('Page 1 of 4 · Rows 1–4 · Cols 1–4');
+
+    const zipRes = await api.app.handle(
+      new Request(`http://localhost/api/charts/${id}/render?format=svg&pageCols=4&pageRows=4`),
+    );
+    expect(zipRes.status).toBe(200);
+    expect(zipRes.headers.get('content-type')).toBe('application/zip');
+    expect(zipRes.headers.get('content-disposition')).toContain('api-test-pages.zip');
+    const zipBytes = new Uint8Array(await zipRes.arrayBuffer());
+    expect(Array.from(zipBytes.slice(0, 4))).toEqual([0x50, 0x4b, 0x03, 0x04]);
+    const zipText = new TextDecoder().decode(zipBytes);
+    expect(zipText).toContain('api-test-page-01.svg');
+    expect(zipText).toContain('api-test-page-04.svg');
+
+    const badPage = await call('GET', `/api/charts/${id}/render?pageCols=4&pageRows=4&page=9`);
+    expect(badPage.status).toBe(400);
+    expect(badPage.json.error).toContain('page must be between 1 and 4');
   });
 
   test('title update & versions restore', async () => {
@@ -194,5 +240,213 @@ describe('charts lifecycle', () => {
     const del = await call('DELETE', `/api/charts/${id}`);
     expect(del.json.ok).toBe(true);
     expect((await call('GET', `/api/charts/${id}`)).status).toBe(404);
+  });
+});
+
+describe('image & grid import', () => {
+  async function makeMockupPng(): Promise<Uint8Array> {
+    const width = 80;
+    const height = 40;
+    const raw = Buffer.alloc(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 4;
+        const cx = Math.floor(x / 10);
+        const cy = Math.floor(y / 10);
+        let color = [250, 250, 250];
+        if (cx >= 1 && cx <= 5 && cy >= 1 && cy <= 3) {
+          color = (cx + cy) % 2 === 0 ? [210, 60, 50] : cx === 5 ? [40, 80, 170] : [240, 200, 80];
+        }
+        raw[i] = color[0]!;
+        raw[i + 1] = color[1]!;
+        raw[i + 2] = color[2]!;
+        raw[i + 3] = 255;
+      }
+    }
+    return new Uint8Array(await sharp(raw, { raw: { width, height, channels: 4 } }).png().toBuffer());
+  }
+
+  test('POST /api/charts accepts symbol-grid rows and a cells matrix', async () => {
+    const palette = [
+      { name: 'Tan', hex: '#d2a679', symbol: 'T' },
+      { name: 'Brown', hex: '#5b3a29', symbol: 'D' },
+    ];
+    const fromRows = await call('POST', '/api/charts', { title: 'Mug rows', craft: 'pixel', palette, rows: ['DD..', 'DTTD', '.TT.'] });
+    expect(fromRows.status).toBe(201);
+    expect(fromRows.json.width).toBe(4);
+    expect(fromRows.json.height).toBe(3);
+    expect(fromRows.json.cells).toEqual([
+      [1, 1, -1, -1],
+      [1, 0, 0, 1],
+      [-1, 0, 0, -1],
+    ]);
+    expect(fromRows.json.palette.map((c: any) => c.symbol)).toEqual(['T', 'D']);
+
+    const fromCells = await call('POST', '/api/charts', { title: 'Mug cells', craft: 'pixel', cells: [[0, -1], [1, 0]] });
+    expect(fromCells.status).toBe(201);
+    expect(fromCells.json.width).toBe(2);
+    expect(fromCells.json.cells).toEqual([[0, -1], [1, 0]]);
+
+    const mapped = await call('POST', '/api/charts', { craft: 'pixel', rows: ['x.'], mapping: { x: 'red' } });
+    expect(mapped.status).toBe(201);
+    expect(mapped.json.cells).toEqual([[0, -1]]);
+
+    const ragged = await call('POST', '/api/charts', { craft: 'pixel', rows: ['RR', 'R'] });
+    expect(ragged.status).toBe(400);
+    expect(ragged.json.error).toContain('row 2 has 1 columns');
+    const badCell = await call('POST', '/api/charts', { craft: 'pixel', cells: [[0, 99]] });
+    expect(badCell.status).toBe(400);
+    const both = await call('POST', '/api/charts', { craft: 'pixel', rows: ['R'], cells: [[0]] });
+    expect(both.status).toBe(400);
+  });
+
+  test('POST /api/charts/import is a one-shot create for grids and images', async () => {
+    const grid = await call('POST', '/api/charts/import', {
+      title: 'Imported grid',
+      craft: 'pixel',
+      palette: [{ name: 'Red', hex: '#ff0000', symbol: 'R' }, { name: 'Blue', hex: '#0000ff', symbol: 'B' }],
+      rows: ['RR..', 'RRBB', '..BB'],
+    });
+    expect(grid.status).toBe(201);
+    expect(grid.json.version).toBe(1);
+    expect(grid.json.width).toBe(4);
+    expect(grid.json.height).toBe(3);
+    expect(grid.json.cells[2]).toEqual([-1, -1, 1, 1]);
+    const gridVersions = await call('GET', `/api/charts/${grid.json.id}/versions`);
+    expect(gridVersions.json.versions[0].note).toBe('Imported grid');
+
+    const oneCell = await call('POST', '/api/charts/import', { craft: 'pixel', palette: ['#ff0000', '#0000ff'], cells: [[0, -1], [1, 0]] });
+    expect(oneCell.status).toBe(201);
+    expect(oneCell.json.cells).toEqual([[0, -1], [1, 0]]);
+    expect(oneCell.json.palette[0].hex).toBe('#ff0000');
+
+    const png = await makeMockupPng();
+    const fromImage = await call('POST', '/api/charts/import', {
+      title: 'Imported image',
+      craft: 'pixel',
+      image: `data:image/png;base64,${Buffer.from(png).toString('base64')}`,
+      maxColors: 6,
+    });
+    expect(fromImage.status).toBe(201);
+    expect(fromImage.json.width).toBe(8);
+    expect(fromImage.json.height).toBe(4);
+    const hexes = fromImage.json.palette.map((c: any) => c.hex);
+    expect(hexes).toContain('#d23c32');
+    expect(hexes).toContain('#2850aa');
+    expect(fromImage.json.cells[0].every((v: number) => v === -1)).toBe(true);
+    const imageVersions = await call('GET', `/api/charts/${fromImage.json.id}/versions`);
+    expect(imageVersions.json.versions[0].note).toBe('Imported from image');
+
+    // Explicit grid + crop + target palette + keep-background on JSON base64 input.
+    const target = await call('POST', '/api/import/image', {
+      image: Buffer.from(png).toString('base64'),
+      crop: { x: 0, y: 0, width: 60, height: 30 },
+      offsetX: 0,
+      offsetY: 0,
+      cellWidth: 10,
+      cellHeight: 10,
+      cols: 6,
+      rows: 3,
+      sample: 'center',
+      background: 'none',
+      palette: [
+        { name: 'Crimson', hex: '#d23c32', symbol: 'C' },
+        { name: 'Navy', hex: '#2850aa', symbol: 'N' },
+        { name: 'Yellow', hex: '#f0c850', symbol: 'Y' },
+      ],
+    });
+    expect(target.status).toBe(200);
+    expect(target.json.width).toBe(6);
+    expect(target.json.height).toBe(3);
+    expect(target.json.background).toBeNull();
+    expect(target.json.stats.filledCells).toBe(18);
+    expect(target.json.palette.map((c: any) => c.id)).toEqual(['crimson', 'navy', 'yellow']);
+    expect(target.json.symbolRows).toHaveLength(3);
+
+    // width/height aliases + explicit-fit behavior on image import
+    const fit = await call('POST', '/api/import/image', {
+      image: `data:image/png;base64,${Buffer.from(png).toString('base64')}`,
+      width: 8,
+      height: 4,
+      sample: 'majority',
+      maxColors: 5,
+    });
+    expect(fit.status).toBe(200);
+    expect(fit.json.width).toBe(8);
+    expect(fit.json.height).toBe(4);
+    expect(fit.json.grid.cellWidth).toBeCloseTo(10, 1);
+    expect(fit.json.stats.filledCells).toBe(15);
+
+    const bad = await call('POST', '/api/charts/import', { title: 'Nope', craft: 'knitting', image: 'abc' });
+    expect(bad.status).toBe(400);
+  });
+
+  test('POST /api/import/image accepts multipart uploads, previews PNG and cancels cleanly', async () => {
+    const png = await makeMockupPng();
+    const form = new FormData();
+    form.set('file', new File([png], 'mockup.png', { type: 'image/png' }));
+    form.set('sample', 'majority');
+    form.set('maxColors', '6');
+    form.set('backgroundTolerance', '40');
+    form.set('includePreview', 'true');
+    const res = await api.app.handle(new Request('http://localhost/api/import/image', { method: 'POST', body: form }));
+    expect(res.status).toBe(200);
+    const data: any = await res.json();
+    expect(data.width).toBe(8);
+    expect(data.height).toBe(4);
+    expect(data.background).toBe('#fafafa');
+    expect(data.palette.map((c: any) => c.hex)).toContain('#d23c32');
+    expect(data.stats.filledCells).toBe(15);
+    expect(data.symbolRows[0]).toBe('........');
+    expect(data.palette[0].symbol).toBe(data.symbolRows[1][1]);
+    expect(typeof data.previewPng).toBe('string');
+    expect(data.previewPng.startsWith('data:image/png;base64,')).toBe(true);
+
+    const previewBytes = Buffer.from(data.previewPng.split(',')[1], 'base64');
+    expect(Array.from(previewBytes.subarray(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+    // Multipart one-shot chart creation
+    const form2 = new FormData();
+    form2.set('file', new File([png], 'mockup.png', { type: 'image/png' }));
+    form2.set('title', 'Multipart cap');
+    form2.set('craft', 'cross-stitch');
+    form2.set('maxColors', '6');
+    const created = await api.app.handle(new Request('http://localhost/api/charts/import', { method: 'POST', body: form2 }));
+    expect(created.status).toBe(201);
+    const chart: any = await created.json();
+    expect(chart.title).toBe('Multipart cap');
+    expect(chart.craft).toBe('cross-stitch');
+    expect(chart.width).toBe(8);
+    expect(chart.height).toBe(4);
+
+    // Missing / undecodable images produce clean 400 errors
+    const missing = await call('POST', '/api/import/image', { maxColors: 6 });
+    expect(missing.status).toBe(400);
+    expect(missing.json.error).toContain('No image found');
+
+    const garbage = await call('POST', '/api/import/image', { image: Buffer.from('not an image').toString('base64') });
+    expect(garbage.status).toBe(400);
+    expect(garbage.json.error).toContain('Could not decode image');
+  });
+
+  test('PUT /api/charts/:id/state accepts symbol-grid rows', async () => {
+    const created = await call('POST', '/api/charts', { title: 'State rows', craft: 'pixel', width: 5, height: 5 });
+    const id = created.json.id;
+    const replaced = await call('PUT', `/api/charts/${id}/state`, {
+      palette: [
+        { name: 'Black', hex: '#111111', symbol: 'X' },
+        { name: 'Cream', hex: '#fff8e7', symbol: 'O' },
+      ],
+      rows: ['XO', 'OX'],
+    });
+    expect(replaced.status).toBe(200);
+    expect(replaced.json.width).toBe(2);
+    expect(replaced.json.height).toBe(2);
+    expect(replaced.json.cells).toEqual([[0, 1], [1, 0]]);
+
+    const wrongSize = await call('PUT', `/api/charts/${id}/state`, { rows: ['XO'], width: 3 });
+    expect(wrongSize.status).toBe(400);
+    const both = await call('PUT', `/api/charts/${id}/state`, { rows: ['XO'], cells: [[0, 1]] });
+    expect(both.status).toBe(400);
   });
 });

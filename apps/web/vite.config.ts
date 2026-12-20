@@ -17,6 +17,8 @@ export default defineConfig({
     proxy: {
       '/api': { target: 'http://localhost:3001', changeOrigin: true },
       '/docs': { target: 'http://localhost:3001', changeOrigin: true },
+      '/llms.txt': { target: 'http://localhost:3001', changeOrigin: true },
+      '/agent.md': { target: 'http://localhost:3001', changeOrigin: true },
     },
   },
 });

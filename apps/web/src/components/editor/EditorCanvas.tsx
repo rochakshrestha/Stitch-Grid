@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChartOp, ChartRecord } from '@stitchgrid/core';
 import { cn, contrastText, linePoints } from '@/lib/utils';
+import { GRID_CONTRAST_STYLES, numberIndexesForMode, type EditorViewOptions } from '@/lib/editor-view';
 import { isCellsSelection, parseKey, selectionBounds, type RectSelection, type Selection, type WandMode } from '@/lib/selection';
 
 export type { Selection } from '@/lib/selection';
@@ -37,6 +38,7 @@ interface EditorCanvasProps {
   tool: Tool;
   colorId: string;
   showSymbols: boolean;
+  view: EditorViewOptions;
   selection: Selection | null;
   /** Non-null while the editor is in “click to place” paste mode. */
   paste: ClipboardData | null;
@@ -68,7 +70,7 @@ function insideSel(cell: Cell, sel: RectSelection): boolean {
 }
 
 export function EditorCanvas(props: EditorCanvasProps) {
-  const { doc, cellSize, tool, colorId, showSymbols, selection, paste, wandMode, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke } = props;
+  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke } = props;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hover, setHover] = useState<Cell | null>(null);
   const [, bump] = useState(0);
@@ -83,8 +85,8 @@ export function EditorCanvas(props: EditorCanvasProps) {
   const colDragRef = useRef<{ anchor: number; last: number } | null>(null);
   const rowDragRef = useRef<{ anchor: number; last: number } | null>(null);
   const hoverRef = useRef<Cell | null>(null);
-  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, selection, paste, wandMode, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke });
-  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, selection, paste, wandMode, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke };
+  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke });
+  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke };
 
   useEffect(
     () => () => {
@@ -244,43 +246,42 @@ export function EditorCanvas(props: EditorCanvasProps) {
       }
     }
 
-    // 2) Grid lines
-    if (cs >= 12) {
-      ctx.lineWidth = 1;
-      for (let i = 1; i < d.width; i++) {
-        ctx.strokeStyle = `rgba(29,43,47,${i % 10 === 0 ? 0.34 : i % 5 === 0 ? 0.16 : 0.07})`;
+    // 2) Grid lines — single cells, every 5th, every 10th with increasing contrast
+    if (p.view.showGrid) {
+      const gridStyle = GRID_CONTRAST_STYLES[p.view.gridContrast] ?? GRID_CONTRAST_STYLES.standard;
+      const scale = Math.max(0.7, Math.min(1.5, cs / 24));
+      const minorWidth = Math.max(0.35, gridStyle.minorWidth * scale);
+      const midWidth = Math.max(0.45, gridStyle.midWidth * scale);
+      const majorWidth = Math.max(0.6, gridStyle.majorWidth * scale);
+      const drawVertical = (i: number, kind: 'minor' | 'mid' | 'major') => {
+        const opacity = kind === 'major' ? gridStyle.majorOpacity : kind === 'mid' ? gridStyle.midOpacity : gridStyle.minorOpacity;
+        ctx.strokeStyle = `rgba(29,43,47,${opacity.toFixed(3)})`;
+        ctx.lineWidth = kind === 'major' ? majorWidth : kind === 'mid' ? midWidth : minorWidth;
         ctx.beginPath();
-        ctx.moveTo(i * cs + 0.5, 0);
-        ctx.lineTo(i * cs + 0.5, cssH);
+        ctx.moveTo(i * cs, 0);
+        ctx.lineTo(i * cs, cssH);
         ctx.stroke();
-      }
-      for (let i = 1; i < d.height; i++) {
-        ctx.strokeStyle = `rgba(29,43,47,${i % 10 === 0 ? 0.34 : i % 5 === 0 ? 0.16 : 0.07})`;
+      };
+      const drawHorizontal = (i: number, kind: 'minor' | 'mid' | 'major') => {
+        const opacity = kind === 'major' ? gridStyle.majorOpacity : kind === 'mid' ? gridStyle.midOpacity : gridStyle.minorOpacity;
+        ctx.strokeStyle = `rgba(29,43,47,${opacity.toFixed(3)})`;
+        ctx.lineWidth = kind === 'major' ? majorWidth : kind === 'mid' ? midWidth : minorWidth;
         ctx.beginPath();
-        ctx.moveTo(0, i * cs + 0.5);
-        ctx.lineTo(cssW, i * cs + 0.5);
+        ctx.moveTo(0, i * cs);
+        ctx.lineTo(cssW, i * cs);
         ctx.stroke();
-      }
-    } else {
-      ctx.lineWidth = cs >= 7 ? 1 : 0.5;
-      for (let i = 5; i < d.width; i += 5) {
-        ctx.strokeStyle = `rgba(29,43,47,${i % 10 === 0 ? 0.34 : 0.14})`;
-        ctx.beginPath();
-        ctx.moveTo(i * cs + 0.5, 0);
-        ctx.lineTo(i * cs + 0.5, cssH);
-        ctx.stroke();
-      }
-      for (let i = 5; i < d.height; i += 5) {
-        ctx.strokeStyle = `rgba(29,43,47,${i % 10 === 0 ? 0.34 : 0.14})`;
-        ctx.beginPath();
-        ctx.moveTo(0, i * cs + 0.5);
-        ctx.lineTo(cssW, i * cs + 0.5);
-        ctx.stroke();
+      };
+      if (cs >= 12) {
+        for (let i = 1; i < d.width; i++) drawVertical(i, i % 10 === 0 ? 'major' : i % 5 === 0 ? 'mid' : 'minor');
+        for (let i = 1; i < d.height; i++) drawHorizontal(i, i % 10 === 0 ? 'major' : i % 5 === 0 ? 'mid' : 'minor');
+      } else if (cs >= 2) {
+        for (let i = 5; i < d.width; i += 5) drawVertical(i, i % 10 === 0 ? 'major' : 'mid');
+        for (let i = 5; i < d.height; i += 5) drawHorizontal(i, i % 10 === 0 ? 'major' : 'mid');
       }
     }
     ctx.strokeStyle = 'rgba(29,43,47,0.6)';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(0.75, 0.75, cssW - 1.5, cssH - 1.5);
+    ctx.lineWidth = cs < 2 ? 1 : 1.5;
+    ctx.strokeRect(0.5, 0.5, Math.max(0, cssW - 1), Math.max(0, cssH - 1));
 
     // 3) Symbols
     if (p.showSymbols && cs >= 12) {
@@ -658,17 +659,16 @@ export function EditorCanvas(props: EditorCanvasProps) {
     }
   }
 
-  // Row / column number gutters around the canvas (always visible; sparse every 5th when zoomed far out).
+  // Row / column number gutters around the canvas. Numbering mode and start values are user-configurable.
   // Clicking or dragging the numbers selects whole columns / rows (or several at once).
   const cssW = doc.width * cellSize;
   const cssH = doc.height * cellSize;
-  const numberStep = cellSize >= 14 ? 1 : 5;
   const gutter = cellSize >= 14 ? Math.max(20, Math.min(28, Math.round(cellSize * 0.6))) : 16;
   const numberFont = cellSize >= 14 ? 10.5 : 9;
   const numberClass = (n: number) =>
     n % 10 === 0 ? 'font-bold text-ink' : n % 5 === 0 ? 'font-semibold text-ink-soft' : 'font-medium text-ink-soft/70';
-  const cols = Array.from({ length: doc.width }, (_, i) => i + 1).filter((n) => numberStep === 1 || n % 5 === 0);
-  const rows = Array.from({ length: doc.height }, (_, i) => i + 1).filter((n) => numberStep === 1 || n % 5 === 0);
+  const cols = view.showColumnNumbers ? numberIndexesForMode(doc.width, view.numberMode, cellSize) : [];
+  const rows = view.showRowNumbers ? numberIndexesForMode(doc.height, view.numberMode, cellSize) : [];
 
   /** Map a pointer position on a number gutter to a 1-based column or row index. */
   const axisIndexFromEvent = (e: React.PointerEvent<HTMLDivElement>, count: number, horizontal: boolean): number => {
@@ -752,14 +752,15 @@ export function EditorCanvas(props: EditorCanvasProps) {
         onPointerCancel={(e) => endAxisDrag(kind, e)}
       >
         {numbers.map((n) => {
+          const label = n + (isCol ? view.startCol : view.startRow) - 1;
           const active = axisHighlight && n >= selLo && n <= selHi;
           return (
             <button
               key={n}
               type="button"
               tabIndex={side === 'start' ? 0 : -1}
-              title={isCol ? `Select column ${n}` : `Select row ${n}`}
-              aria-label={isCol ? `Select column ${n}` : `Select row ${n}`}
+              title={isCol ? `Select column ${label}` : `Select row ${label}`}
+              aria-label={isCol ? `Select column ${label}` : `Select row ${label}`}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
@@ -768,11 +769,11 @@ export function EditorCanvas(props: EditorCanvasProps) {
               }}
               className={cn(
                 'absolute flex h-5 min-w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md px-1 font-mono tabular-nums transition-colors cursor-pointer',
-                active ? 'bg-coral font-bold text-white shadow-soft' : cn(numberClass(n), 'hover:bg-ink/10 hover:text-ink'),
+                active ? 'bg-coral font-bold text-white shadow-soft' : cn(numberClass(label), 'hover:bg-ink/10 hover:text-ink'),
               )}
               style={isCol ? { left: (n - 0.5) * cellSize, top: '50%', fontSize: numberFont } : { top: (n - 0.5) * cellSize, left: '50%', fontSize: numberFont }}
             >
-              {n}
+              {label}
             </button>
           );
         })}

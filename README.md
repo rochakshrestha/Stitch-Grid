@@ -22,7 +22,8 @@ StitchGrid is a cozy, local-first **pattern studio for pixel art, cross-stitch, 
 - **Exports for every maker** — Numbered chart PNG, high-res PNG, SVG, Markdown, JSON and share links.
 - **Your history, always safe** — Every edit creates a version snapshot you can browse and restore. Undo/redo works across resizes too.
 - **Smart palettes** — Add or edit colors and symbols, swap colors, remove unused colors, see stitch counts, and select every stitch of a color in one click.
-- **Built for AI agents (when you want one)** — A 16-tool MCP server plus a REST API, with a visual feedback loop so your agent can *see* what it draws and iterate.
+- **Mockup image → pattern** — Upload a PNG/JPG on the dashboard (or **Arrange → Import from image…** in the editor), drag to crop just one region, and let StitchGrid auto-detect the grid (columns, rows, fractional cell pitch & offset) and dominant colors. Nudge cell size/offset, pick **majority area** or **nearest center** sampling, turn the background into empty cells, preview the detected palette and quantized grid before saving. Also available as a REST preview (`POST /api/import/image`), one-shot create (`POST /api/charts/import`) and MCP tools (`import_image`, `import_grid`).
+- **Built for AI agents (when you want one)** — An 18-tool MCP server plus a REST API, with a visual feedback loop so your agent can *see* what it draws and iterate.
 - **Local-first and private** — Everything lives in a SQLite file on your machine. No accounts, no cloud, no lock-in.
 
 ---
@@ -33,10 +34,11 @@ StitchGrid is a cozy, local-first **pattern studio for pixel art, cross-stitch, 
 
 ![StitchGrid editor showing the Little Bluebird chart, tools, palette and live knit preview pane](docs/screenshots/editor.png)
 
-- **Landing/dashboard** (`/`) — Pick a craft, name your chart and jump into the editor. Your charts grid shows live previews with inline delete confirm, and the “For agents” section has copyable MCP/REST setup snippets.
+- **Landing/dashboard** (`/`) — Pick a craft, name your chart and jump into the editor — or switch the **New chart** card to **Import from image** to upload a PNG/JPG, drag a crop region on the image, fine-tune the grid overlay, and preview the quantized grid + detected palette before creating the chart. Your charts grid shows live previews with inline delete confirm, and the “For agents” section has copyable MCP/REST setup snippets.
 - **Canvas & tools** — Pan, zoom and fit a numbered grid with a quick color strip, draggable palette, title rename, undo/redo, autosave, export menu (PNG, high-res PNG, SVG, Markdown, JSON, share link) with a **Customize & split export** studio (toggle grid/numbers/symbols/legend/title, tune border darkness/thickness and grid line darkness, choose cell size, and split large charts into printable pages with per-page captions and global coordinates — multi-page downloads arrive as a ZIP), written-instructions drawer, version timeline drawer with restore, and an “agent-ready chart” card with a copyable agent prompt.
+- **Import into an existing chart** — **Arrange → Import from image…** replaces the grid and palette as a new version (undoable with ⌘Z). Choose *Detect colors from image* or *Use chart’s colors* to quantize a reference into your existing palette.
 - **Row & column numbers with header selection** — Numbered gutters surround the grid on all four sides with multiples of 5 and 10 emphasized, thinning to every 5th label when zoomed far out. **Click a column or row number to select that whole column/row, drag across numbers to select several, or click a corner square to select the whole chart.** It switches to Select automatically, highlights headers like a spreadsheet, and the selection supports every action in the selection bar.
-- **Arrange menu** — Whole-chart mirror horizontally/vertically, rotate left/right, and a **Canvas size & borders dialog**: set an exact width/height (crops or pads with empty squares) or add/remove space on any side while existing art shifts instead of being cropped. Undo/redo works across size changes.
+- **Arrange menu** — Whole-chart mirror horizontally/vertically, rotate left/right, a **Canvas size & borders dialog** (set an exact width/height — crops or pads with empty squares — or add/remove space on any side while existing art shifts instead of being cropped; undo/redo works across size changes), and **Import from image…** to replace the chart with an image-derived grid.
 - **Palette tools** — Add colors, edit colors & symbols (customize the glyph each color uses on charts), swap colors, and remove unused colors in one undoable step. Each palette row has a pointer button to select all stitches of that color (disabled at 0 stitches).
 
 ### ✂️ Sections, patterns and selections
@@ -136,6 +138,7 @@ Driving a canvas-only chart editor through a browser means hundreds of blind cli
 
 - **Logical grid coordinates** — 1-based `(row, col)` anywhere. No screen-pixel math.
 - **Batch ops** — `set` hundreds of cells at once, `stamp` ASCII art, `fill`, `rect`, `line`, `replaceColor`, `swapColors`, `shift`, `flip`, region move/flip/rotate, `resize` with offsets, palette ops and more.
+- **Bulk & image import** — `POST /api/charts` and `POST /api/charts/import` accept a full `cells` matrix or symbol-grid `rows` like `["DDTT..", "DDTT..", ".DD..."]` (no numeric indexing needed). `POST /api/import/image` previews a PNG/JPG → pattern conversion and `POST /api/charts/import` creates it in one call; MCP exposes `import_grid` and `import_image`.
 - **Visual feedback loop** — the MCP `render_chart` tool returns the rendered PNG back to the agent so it can *look* at what it drew and iterate on proportions, eyes and outlines.
 - **Automatic versioning** — every edit or agent call creates a snapshot you can list and restore.
 - **One shared core** — the editor, API and MCP all use the same engine, so behavior, error messages and rendering are identical.
@@ -143,12 +146,14 @@ Driving a canvas-only chart editor through a browser means hundreds of blind cli
 There is also a ready-made MCP **prompt**, `design-chart`, that walks an agent through the full workflow. Colors can be referenced by palette id (`"blue"`), symbol (`"B"`) or hex (`"#1e88e5"`).
 
 <details>
-<summary><strong>All 16 MCP tools</strong></summary>
+<summary><strong>All 18 MCP tools</strong></summary>
 
 | Tool | Purpose |
 | --- | --- |
 | `list_crafts` | Crafts, default sizes, default palettes |
 | `create_chart` | New blank chart (craft, size, optional custom palette) → returns id |
+| `import_grid` | One-shot create from symbol-grid `rows` (e.g. `["DDTT..", "DDTT.."]`) or a numeric `cells` matrix, with optional palette + mapping |
+| `import_image` | Import a PNG/JPG from a local `file_path` (or base64): auto-detects grid/palette/background, or tune `width`/`height`/`offset_x`/`offset_y`/`cell_width`/`cell_height`/`sample`/`max_colors`/`palette`/`background`/`crop`; `dry_run` previews without saving |
 | `list_charts` / `get_chart` | Browse charts / read a chart as a compact ASCII map + legend |
 | `draw_cells` | Set or erase individual cells (batch objects `{row, col, color}`) |
 | `fill_region` | Flood fill a connected area |
@@ -171,6 +176,14 @@ stamp_pattern { id, row: 3, col: 1, pattern: ["OOOO…", …], mapping: { O: "or
 draw_cells { id, cells: [{ row: 5, col: 12, color: "black" }, …] }
 render_chart { id, cellSize: 28, title: true, legend: true, saveTo: "exports/sunset.png" }  → image returned to agent
 get_instructions { id, format: "markdown" }
+```
+
+Importing existing artwork instead:
+
+```
+import_grid { title: "Mug", craft: "pixel", palette: [{ name: "Brown", hex: "#5b3a29", symbol: "D" }, …], rows: ["DD..DD", "DTTTTD", "DDDDDD"] }   → id
+import_image { file_path: "mockups/cap.png", craft: "pixel", dry_run: true }   → preview PNG + ASCII + palette
+import_image { file_path: "mockups/cap.png", craft: "pixel", title: "Cap", width: 50, sample: "majority" }   → created chart + preview PNG
 ```
 
 ---
@@ -203,7 +216,7 @@ Built with **Bun**, **Elysia**, **Drizzle ORM + SQLite**, **TanStack (Router, Qu
 
 - Single-user local studio: no auth/accounts yet (charts are shareable by unguessable id). Add API keys/OAuth before exposing publicly.
 - Editors ops cover grid crafts; craft-specific semantics for crochet/knitting (stitch types, increases/decreases, round instructions) are future work.
-- Image → pattern import (downscale + palette quantization + dithering) is not built yet.
+- Multi-zone / multi-density charts (e.g. a 50-column cap body and an 80-column cuff in one chart) are not supported natively yet — import regions separately (crop + 1×1 grid) or resample the finer region. Dithering on image import is not offered (cell colors are quantized without dithering).
 - MCP is stdio only; a hosted Streamable-HTTP MCP endpoint could sit on top of the same tools.
 - No DB migrations yet — schema is bootstrapped with `CREATE TABLE IF NOT EXISTS`; switch to `drizzle-kit` migrations when the schema evolves.
 - PDF export isn’t implemented; use the high-res PNG chart for printing.
