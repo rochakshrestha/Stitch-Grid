@@ -1,0 +1,324 @@
+import { createFileRoute } from '@tanstack/react-router';
+import { useQuery } from '@tanstack/react-query';
+import {
+  ArrowRight,
+  Bot,
+  CheckCircle2,
+  ExternalLink,
+  Eye,
+  Grid3x3,
+  Sparkles,
+  Wand2,
+} from 'lucide-react';
+import { Brand } from '@/components/Brand';
+import { PixelBirdArt } from '@/components/PixelBirdArt';
+import { CreateChartPanel } from '@/components/CreateChartPanel';
+import { McpSetup, ToolChips } from '@/components/McpSetup';
+import { ChartCard } from '@/components/ChartCard';
+import { api } from '@/lib/api';
+import { cn } from '@/lib/utils';
+
+export const Route = createFileRoute('/')({
+  component: HomePage,
+});
+
+function HomePage() {
+  const craftsQuery = useQuery({ queryKey: ['crafts'], queryFn: api.listCrafts, staleTime: Infinity });
+  const chartsQuery = useQuery({ queryKey: ['charts'], queryFn: api.listCharts });
+  const charts = chartsQuery.data?.charts ?? [];
+
+  return (
+    <div className="paper-dots min-h-screen">
+      {/* Header */}
+      <header className="sticky top-0 z-30 border-b border-line/70 bg-paper/85 backdrop-blur-md">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-5">
+          <Brand />
+          <nav className="hidden items-center gap-1 text-sm font-medium text-ink-soft md:flex">
+            <a href="#new" className="rounded-lg px-3 py-2 transition hover:bg-ink/5 hover:text-ink">
+              New chart
+            </a>
+            <a href="#charts" className="rounded-lg px-3 py-2 transition hover:bg-ink/5 hover:text-ink">
+              Your charts
+              {charts.length > 0 && <span className="ml-1.5 rounded-full bg-ink/8 px-1.5 py-0.5 text-[10px] font-semibold text-ink/70">{charts.length}</span>}
+            </a>
+            <a href="#agents" className="rounded-lg px-3 py-2 transition hover:bg-ink/5 hover:text-ink">
+              For agents
+            </a>
+            <a href="/docs" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-lg px-3 py-2 transition hover:bg-ink/5 hover:text-ink">
+              API docs <ExternalLink className="h-3 w-3" />
+            </a>
+          </nav>
+          <a href="#new" className="btn btn-dark px-4 py-2 text-[13px]">
+            New chart
+            <ArrowRight className="h-3.5 w-3.5" strokeWidth={2.6} />
+          </a>
+        </div>
+      </header>
+
+      <main>
+        {/* Hero */}
+        <section className="mx-auto grid max-w-6xl items-center gap-12 px-5 pt-12 pb-16 md:pt-16 lg:grid-cols-[1.05fr_0.95fr] lg:pt-20 lg:pb-24">
+          <div className="animate-rise">
+            <span className="pill bg-teal-soft text-teal-dark">
+              <Sparkles className="h-3.5 w-3.5" />
+              Agent-native pattern studio
+            </span>
+            <h1 className="mt-5 font-display text-[44px] leading-[0.98] font-semibold tracking-[-0.02em] text-balance sm:text-6xl xl:text-[68px]">
+              Design stitch charts.
+              <br />
+              <span className="relative inline-block text-coral italic">
+                Let your agent
+                <svg className="absolute -bottom-2 left-0 h-3 w-full text-butter" viewBox="0 0 200 12" preserveAspectRatio="none" aria-hidden="true">
+                  <path d="M2 8 Q 50 1 100 7 T 198 5" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />
+                </svg>
+              </span>{' '}
+              do the clicking.
+            </h1>
+            <p className="mt-7 max-w-xl text-[17px] leading-relaxed text-ink-soft">
+              StitchGrid is a pattern studio for pixel art, cross-stitch, fuse beads and diamond painting — with a{' '}
+              <strong className="font-semibold text-ink">real REST API</strong> and an{' '}
+              <strong className="font-semibold text-ink">MCP server</strong> baked in. Draw it yourself, or let any AI agent build,
+              preview and refine the chart for you.
+            </p>
+            <div className="mt-8 flex flex-wrap items-center gap-3">
+              <a href="#new" className="btn btn-primary px-5 py-3 text-[15px]">
+                Start a new chart
+                <ArrowRight className="h-4 w-4" strokeWidth={2.5} />
+              </a>
+              <a href="#agents" className="btn btn-outline px-5 py-3 text-[15px]">
+                <Bot className="h-4 w-4" />
+                Connect an agent
+              </a>
+            </div>
+            <div className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] font-medium text-ink-soft">
+              {['16 MCP tools', 'Copy, move & mirror sections', 'PNG & SVG export', 'Written row-by-row pattern'].map((t) => (
+                <span key={t} className="inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="h-4 w-4 text-teal" strokeWidth={2.2} />
+                  {t}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          {/* Hero art */}
+          <div className="relative mx-auto w-full max-w-[460px] animate-rise [animation-delay:120ms]">
+            <div className="absolute -inset-4 -rotate-3 rounded-[2.4rem] bg-butter/45" aria-hidden="true" />
+            <div className="absolute -inset-2 rotate-2 rounded-[2.2rem] bg-teal/15" aria-hidden="true" />
+            <div className="card relative rotate-[1.4deg] p-4 transition-transform duration-300 hover:rotate-0">
+              <div className="flex items-center justify-between px-1 pb-3">
+                <span className="pill bg-coral-soft text-coral-dark">
+                  <span className="h-1.5 w-1.5 rounded-full bg-coral" />
+                  chart preview
+                </span>
+                <span className="text-[11px] font-medium text-ink-soft">20 × 20 · pixel art</span>
+              </div>
+              <div className="overflow-hidden rounded-xl border border-line bg-white p-1.5">
+                <PixelBirdArt className="h-auto w-full rounded-lg" />
+              </div>
+              <div className="flex items-center justify-between px-1 pt-3.5">
+                <div>
+                  <div className="font-display text-[19px] leading-tight font-semibold">Little Bluebird</div>
+                  <div className="mt-0.5 text-[11px] text-ink-soft">220 stitches · 7 colors · saved automatically</div>
+                </div>
+                <div className="flex -space-x-1">
+                  {['#1e88e5', '#8e24aa', '#fdd835', '#ff950a', '#12de12', '#111111'].map((hex) => (
+                    <span key={hex} className="h-4 w-4 rounded-full ring-2 ring-cream" style={{ background: hex }} />
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="card pointer-events-none absolute -top-5 -right-4 hidden rotate-[3deg] items-center gap-2 px-3 py-2 text-xs font-semibold shadow-pop sm:flex">
+              <Wand2 className="h-4 w-4 text-coral" />
+              agent draws via MCP
+            </div>
+            <div className="card pointer-events-none absolute -bottom-6 -left-5 hidden -rotate-[3deg] items-center gap-2 px-3 py-2 text-xs font-semibold shadow-pop sm:flex">
+              <Eye className="h-4 w-4 text-teal" />
+              render_chart → look → fix
+            </div>
+          </div>
+        </section>
+
+        {/* Create */}
+        <section id="new" className="mx-auto max-w-6xl scroll-mt-20 px-5 pb-16">
+          <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <div className="text-[11px] font-semibold tracking-[0.12em] text-coral uppercase">Start creating</div>
+              <h2 className="mt-1 font-display text-3xl font-semibold tracking-tight sm:text-4xl">Start a new chart</h2>
+            </div>
+            <p className="max-w-sm text-sm leading-relaxed text-ink-soft">
+              Pick a craft, name it, and jump straight into the editor. Everything auto-saves with full version history.
+            </p>
+          </div>
+          {craftsQuery.data ? (
+            <CreateChartPanel crafts={craftsQuery.data.crafts} />
+          ) : craftsQuery.isError ? (
+            <div className="card p-6 text-sm text-coral-dark">
+              Could not reach the StitchGrid API. Start it with <code className="font-mono">bun run dev</code> and reload.
+            </div>
+          ) : (
+            <div className="card h-72 animate-pulse bg-cream/60" />
+          )}
+        </section>
+
+        {/* Charts */}
+        <section id="charts" className="mx-auto max-w-6xl scroll-mt-20 px-5 pb-20">
+          <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <div className="text-[11px] font-semibold tracking-[0.12em] text-teal uppercase">Your studio</div>
+              <h2 className="mt-1 flex items-center gap-3 font-display text-3xl font-semibold tracking-tight sm:text-4xl">
+                Your charts
+                {charts.length > 0 && (
+                  <span className="rounded-full bg-ink px-2.5 py-0.5 text-sm font-bold text-cream">{charts.length}</span>
+                )}
+              </h2>
+            </div>
+            <p className="max-w-sm text-sm leading-relaxed text-ink-soft">
+              Charts created here and by your agents over MCP all live in the same place.
+            </p>
+          </div>
+
+          {chartsQuery.isLoading ? (
+            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="card h-72 animate-pulse bg-cream/60" />
+              ))}
+            </div>
+          ) : chartsQuery.isError ? (
+            <div className="card p-8 text-center">
+              <p className="font-display text-xl font-semibold">The studio is offline</p>
+              <p className="mx-auto mt-1 max-w-md text-sm text-ink-soft">
+                The web app is up, but the API on port 3001 didn’t answer. Start both with <code className="rounded bg-ink/5 px-1.5 py-0.5 font-mono text-xs">bun run dev</code>.
+              </p>
+              {(chartsQuery.error as Error)?.message && (
+                <p className="mt-3 text-xs text-coral-dark">{(chartsQuery.error as Error).message}</p>
+              )}
+              <button type="button" onClick={() => chartsQuery.refetch()} className="btn btn-outline mt-4">
+                Try again
+              </button>
+            </div>
+          ) : charts.length === 0 ? (
+            <div className="card flex flex-col items-center justify-center border-dashed px-6 py-14 text-center">
+              <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-coral-soft text-coral-dark">
+                <Grid3x3 className="h-7 w-7" />
+              </span>
+              <h3 className="mt-4 font-display text-2xl font-semibold">No charts yet</h3>
+              <p className="mt-1 max-w-md text-sm leading-relaxed text-ink-soft">
+                Create your first chart above — or connect your agent over MCP and ask it to draw something. It will show up right here.
+              </p>
+              <div className="mt-5 flex flex-wrap justify-center gap-2">
+                <a href="#new" className="btn btn-primary">
+                  Create a chart
+                </a>
+                <a href="#agents" className="btn btn-outline">
+                  <Bot className="h-4 w-4" /> Agent setup
+                </a>
+              </div>
+            </div>
+          ) : (
+            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              {charts.map((chart) => (
+                <ChartCard key={chart.id} chart={chart} />
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* For agents */}
+        <section id="agents" className="scroll-mt-20 bg-forest py-16 text-[#f4f0e5] md:py-20">
+          <div className="mx-auto grid max-w-6xl gap-12 px-5 lg:grid-cols-[1fr_1.05fr] lg:items-start">
+            <div>
+              <span className="pill bg-white/10 text-butter">
+                <Bot className="h-3.5 w-3.5" />
+                Built for AI agents
+              </span>
+              <h2 className="mt-5 font-display text-4xl leading-[1.02] font-semibold tracking-tight text-balance sm:text-5xl">
+                Your agent can <span className="text-butter italic">see</span> what it draws.
+              </h2>
+              <p className="mt-5 max-w-lg text-[15px] leading-relaxed text-[#c9d6d0]">
+                No pixel hunting, no 220 blind clicks. Every chart operation is a logical <code className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[13px]">(row, col)</code>{' '}
+                call you can batch, and <code className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[13px]">render_chart</code> hands the
+                agent a PNG to look at between rounds.
+              </p>
+
+              <ol className="mt-8 space-y-5">
+                {[
+                  {
+                    title: '1 · Connect',
+                    body: 'Add the StitchGrid MCP server to Claude Desktop, Claude Code, Cursor or any MCP client — or call the REST API directly. 16 tools cover creating, drawing, copying/mirroring sections, palettes, history and export.',
+                  },
+                  {
+                    title: '2 · Create & draw',
+                    body: 'stamp_pattern pastes ASCII pixel art, draw_cells / fill_region / draw_rect / draw_line handle details, and edit_chart batches structural ops. Everything is atomic and versioned.',
+                  },
+                  {
+                    title: '3 · Look, fix, repeat',
+                    body: 'render_chart returns the rendered PNG back to the agent, so it critiques its own work — proportions, eyes, outlines — and refines until it’s right. Then get_instructions writes the pattern sheet.',
+                  },
+                ].map((s) => (
+                  <li key={s.title} className="rounded-2xl border border-white/10 bg-white/[0.04] p-4">
+                    <div className="text-sm font-semibold text-butter">{s.title}</div>
+                    <p className="mt-1 text-sm leading-relaxed text-[#c9d6d0]">{s.body}</p>
+                  </li>
+                ))}
+              </ol>
+
+              <div className="mt-7">
+                <div className="mb-2 text-[11px] font-semibold tracking-[0.12em] text-[#9fb5ad] uppercase">MCP tools</div>
+                <ToolChips />
+              </div>
+
+              <div className="mt-7 flex flex-wrap gap-3">
+                <a href="/docs" target="_blank" rel="noreferrer" className="btn bg-cream px-4 py-2.5 text-ink hover:bg-white">
+                  Open API reference <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+                <a href="http://localhost:3001/api/charts" target="_blank" rel="noreferrer" className="btn border border-white/20 px-4 py-2.5 text-cream hover:bg-white/10">
+                  GET /api/charts
+                </a>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              <McpSetup />
+              <div className="rounded-2xl border border-white/10 bg-white/[0.04] p-5">
+                <div className="mb-3 text-[11px] font-semibold tracking-[0.12em] text-[#9fb5ad] uppercase">REST endpoints</div>
+                <ul className="grid gap-x-6 gap-y-2 font-mono text-[12px] text-[#d7e3de] sm:grid-cols-2">
+                  {[
+                    ['GET', '/api/charts'],
+                    ['POST', '/api/charts'],
+                    ['POST', '/api/charts/:id/ops'],
+                    ['GET', '/api/charts/:id/render'],
+                    ['GET', '/api/charts/:id/instructions'],
+                    ['GET', '/api/charts/:id/versions'],
+                    ['POST', '/api/charts/:id/restore/:version'],
+                    ['GET', '/docs'],
+                  ].map(([method, path]) => (
+                    <li key={`${method} ${path}`} className="flex items-center gap-2">
+                      <span
+                        className={cn(
+                          'inline-block w-11 rounded px-1 py-0.5 text-center text-[10px] font-bold',
+                          method === 'GET' && 'bg-teal/35 text-[#b7efe8]',
+                          method === 'POST' && 'bg-coral/35 text-[#ffc9b8]',
+                        )}
+                      >
+                        {method}
+                      </span>
+                      <span className="truncate">{path}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer className="border-t border-line/70">
+        <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-2 px-5 py-7 text-xs text-ink-soft sm:flex-row">
+          <span>StitchGrid — an agent-native pattern studio.</span>
+          <span>Bun · Elysia · Drizzle · SQLite · TanStack · MCP</span>
+        </div>
+      </footer>
+    </div>
+  );
+}

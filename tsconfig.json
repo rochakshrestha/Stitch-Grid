@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "types": ["bun"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "paths": {
+      "@stitchgrid/core": ["./packages/core/src/index.ts"],
+      "@stitchgrid/core/render": ["./packages/core/src/render.ts"]
+    }
+  },
+  "include": ["packages/*/src", "packages/*/test", "apps/api/src", "apps/mcp/src", "scripts"],
+  "exclude": ["node_modules", "apps/web"]
+}

@@ -1,0 +1,112 @@
+import { describe, expect, test } from 'bun:test';
+import { createChartDoc, applyOps, type ChartRecord } from '@stitchgrid/core';
+import {
+  cellsOfColorIds,
+  colorDistance,
+  findConnectedCells,
+  findDuplicateOffset,
+  findPatternMatches,
+  mapCellKeys,
+  similarColorIds,
+  transformCellsKeys,
+} from './selection.ts';
+
+function doc(rows: string[]): ChartRecord {
+  const base = createChartDoc({
+    id: 't',
+    title: 'T',
+    craft: 'pixel',
+    width: rows[0]!.length,
+    height: rows.length,
+    palette: [
+      { id: 'red', name: 'Red', hex: '#e53935' },
+      { id: 'pink', name: 'Pink', hex: '#ec407a' },
+      { id: 'blue', name: 'Blue', hex: '#1e88e5' },
+      { id: 'green', name: 'Green', hex: '#43a047' },
+    ],
+  });
+  const map: Record<string, string> = { R: 'red', K: 'pink', B: 'blue', G: 'green' };
+  const cells: Array<[number, number, string]> = [];
+  rows.forEach((line, r) =>
+    [...line].forEach((ch, c) => {
+      if (map[ch]) cells.push([r + 1, c + 1, map[ch]!]);
+    }),
+  );
+  const applied = applyOps(base, [{ type: 'set', cells }]);
+  return { ...applied, createdAt: '', updatedAt: '' };
+}
+
+describe('duplicate offset', () => {
+  test('multi-row full-width band duplicates as a full block below (not a 1-row overlap)', () => {
+    // 10 rows x 6 cols, select rows 2..4 across the full width
+    const off = findDuplicateOffset({ row1: 2, col1: 1, row2: 4, col2: 6 }, 6, 10);
+    expect(off).toEqual({ dRow: 3, dCol: 0, adjacent: true, direction: 'below' });
+    // copy region = rows 5..7 — no overlap with rows 2..4
+    expect(4 + off!.dRow).toBe(7);
+  });
+
+  test('3x3 section duplicates below, right, above or left depending on space', () => {
+    expect(findDuplicateOffset({ row1: 2, col1: 2, row2: 4, col2: 4 }, 10, 10)).toEqual({ dRow: 3, dCol: 0, adjacent: true, direction: 'below' });
+    expect(findDuplicateOffset({ row1: 6, col1: 2, row2: 8, col2: 4 }, 10, 10)).toEqual({ dRow: 0, dCol: 3, adjacent: true, direction: 'right' });
+    expect(findDuplicateOffset({ row1: 6, col1: 7, row2: 8, col2: 9 }, 10, 10)).toEqual({ dRow: -3, dCol: 0, adjacent: true, direction: 'above' });
+    // 7 rows tall at the bottom-right: only the left side has room
+    expect(findDuplicateOffset({ row1: 2, col1: 8, row2: 8, col2: 9 }, 10, 10)).toEqual({ dRow: 0, dCol: -2, adjacent: true, direction: 'left' });
+  });
+
+  test('falls back to an overlapping offset when nothing fits, and returns null when full', () => {
+    const overlap = findDuplicateOffset({ row1: 2, col1: 2, row2: 7, col2: 7 }, 10, 10);
+    expect(overlap).toEqual({ dRow: 1, dCol: 1, adjacent: false, direction: 'overlap' });
+    expect(findDuplicateOffset({ row1: 1, col1: 1, row2: 10, col2: 10 }, 10, 10)).toBeNull();
+  });
+});
+
+describe('color & pattern helpers', () => {
+  test('similar colors use RGB distance threshold', () => {
+    const d = doc(['......']);
+    expect(colorDistance('#e53935', '#ec407a')).toBeLessThan(80);
+    expect(similarColorIds(d.palette, 'red')).toEqual(['red', 'pink']);
+    expect(similarColorIds(d.palette, 'blue')).toEqual(['blue']);
+    expect(cellsOfColorIds(d, ['blue'])).toEqual([]);
+  });
+
+  test('connected region only includes the contiguous blob', () => {
+    const d = doc(['BBBB..', '.BB...', '....BB', '......']);
+    const res = findConnectedCells(d, 1, 1)!;
+    expect(res.colorId).toBe('blue');
+    expect(res.cells.sort()).toEqual(['1,1', '1,2', '1,3', '1,4', '2,2', '2,3']);
+  });
+
+  test('pattern matches finds every exact copy (including empty cells)', () => {
+    const d = doc([
+      'RB....',
+      'BR....',
+      '......',
+      '..RB..',
+      '..BR..',
+      'RB....',
+      'BR....',
+    ]);
+    const res = findPatternMatches(d, { row1: 1, col1: 1, row2: 2, col2: 2 });
+    expect(res.matches).toBe(3);
+    expect(res.cells).toHaveLength(12);
+    // partial breaks are not matches
+    const d2 = doc(['RB..', 'B...', 'RB..', 'BR..']);
+    expect(findPatternMatches(d2, { row1: 1, col1: 1, row2: 2, col2: 2 }).matches).toBe(1);
+  });
+
+  test('pixel-mask transforms map keys inside bounds and clip at edges', () => {
+    // L-shape: (1,1),(1,2),(2,1)
+    const keys = ['1,1', '1,2', '2,1'];
+    expect(transformCellsKeys(keys, 'mirror-h', 6, 6).sort()).toEqual(['1,1', '1,2', '2,2']);
+    expect(transformCellsKeys(keys, 'mirror-v', 6, 6).sort()).toEqual(['1,1', '2,1', '2,2']);
+    expect(transformCellsKeys(keys, 'rotate-cw', 6, 6).sort()).toEqual(['1,1', '1,2', '2,2']);
+    const moved = mapCellKeys(keys, 'move', 4, 4, 0, 1);
+    expect(moved).toEqual([
+      { from: '1,1', to: '1,2' },
+      { from: '1,2', to: '1,3' },
+      { from: '2,1', to: '2,2' },
+    ]);
+    // move off the grid → to: null
+    expect(mapCellKeys(['1,4'], 'move', 4, 4, 0, 1)).toEqual([{ from: '1,4', to: null }]);
+  });
+});
