@@ -138,7 +138,7 @@ export function createApi(opts: ApiOptions = {}) {
     .use(
       swagger({
         path: '/docs',
-        exclude: ['/', '/favicon.svg', '/llms.txt', '/agent.md', /^\/charts\//, /^\/assets\//],
+        exclude: ['/', '/favicon.svg', '/garment-fit', '/beanie-design', '/llms.txt', '/agent.md', /^\/charts\//, /^\/assets\//],
         documentation: {
           info: {
             title: 'StitchGrid API',
@@ -1025,6 +1025,8 @@ export function createApi(opts: ApiOptions = {}) {
     const html = () =>
       new Response(Bun.file(indexFile), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } });
     app.get('/', () => html());
+    app.get('/garment-fit', () => html());
+    app.get('/beanie-design', () => html());
     app.get('/charts/:id', () => html());
     app.get('/projects/:id', () => html());
     app.get('/favicon.svg', () => new Response(Bun.file(join(webDist, 'favicon.svg'))));

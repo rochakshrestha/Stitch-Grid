@@ -10,12 +10,24 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as BeanieDesignRouteImport } from './routes/beanie-design'
+import { Route as GarmentFitRouteImport } from './routes/garment-fit'
 import { Route as ChartsChartIdRouteImport } from './routes/charts.$chartId'
 import { Route as ProjectsProjectIdRouteImport } from './routes/projects.$projectId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const BeanieDesignRoute = BeanieDesignRouteImport.update({
+  id: '/beanie-design',
+  path: '/beanie-design',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GarmentFitRoute = GarmentFitRouteImport.update({
+  id: '/garment-fit',
+  path: '/garment-fit',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ChartsChartIdRoute = ChartsChartIdRouteImport.update({
@@ -31,30 +43,54 @@ const ProjectsProjectIdRoute = ProjectsProjectIdRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/beanie-design': typeof BeanieDesignRoute
+  '/garment-fit': typeof GarmentFitRoute
   '/charts/$chartId': typeof ChartsChartIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/beanie-design': typeof BeanieDesignRoute
+  '/garment-fit': typeof GarmentFitRoute
   '/charts/$chartId': typeof ChartsChartIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/beanie-design': typeof BeanieDesignRoute
+  '/garment-fit': typeof GarmentFitRoute
   '/charts/$chartId': typeof ChartsChartIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/charts/$chartId' | '/projects/$projectId'
+  fullPaths:
+    | '/'
+    | '/beanie-design'
+    | '/garment-fit'
+    | '/charts/$chartId'
+    | '/projects/$projectId'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/charts/$chartId' | '/projects/$projectId'
-  id: '__root__' | '/' | '/charts/$chartId' | '/projects/$projectId'
+  to:
+    | '/'
+    | '/beanie-design'
+    | '/garment-fit'
+    | '/charts/$chartId'
+    | '/projects/$projectId'
+  id:
+    | '__root__'
+    | '/'
+    | '/beanie-design'
+    | '/garment-fit'
+    | '/charts/$chartId'
+    | '/projects/$projectId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  BeanieDesignRoute: typeof BeanieDesignRoute
+  GarmentFitRoute: typeof GarmentFitRoute
   ChartsChartIdRoute: typeof ChartsChartIdRoute
   ProjectsProjectIdRoute: typeof ProjectsProjectIdRoute
 }
@@ -66,6 +102,20 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/beanie-design': {
+      id: '/beanie-design'
+      path: '/beanie-design'
+      fullPath: '/beanie-design'
+      preLoaderRoute: typeof BeanieDesignRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/garment-fit': {
+      id: '/garment-fit'
+      path: '/garment-fit'
+      fullPath: '/garment-fit'
+      preLoaderRoute: typeof GarmentFitRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/charts/$chartId': {
@@ -87,6 +137,8 @@ declare module '@tanstack/react-router' {
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  BeanieDesignRoute: BeanieDesignRoute,
+  GarmentFitRoute: GarmentFitRoute,
   ChartsChartIdRoute: ChartsChartIdRoute,
   ProjectsProjectIdRoute: ProjectsProjectIdRoute,
 }

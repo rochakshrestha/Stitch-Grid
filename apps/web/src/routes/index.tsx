@@ -51,6 +51,13 @@ function HomePage() {
             <a href="#agents" className="rounded-lg px-3 py-2 transition hover:bg-ink/5 hover:text-ink">
               For agents
             </a>
+            <a
+              href="/beanie-design"
+              className="inline-flex items-center gap-1 rounded-lg bg-butter-soft px-3 py-2 font-semibold text-[#8a6410] transition hover:bg-butter/60"
+            >
+              Beanie design
+              <span className="rounded-full bg-ink/10 px-1.5 py-0.5 text-[9px] tracking-wide uppercase">proto</span>
+            </a>
             <a href="/docs" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-lg px-3 py-2 transition hover:bg-ink/5 hover:text-ink">
               API docs <ExternalLink className="h-3 w-3" />
             </a>
