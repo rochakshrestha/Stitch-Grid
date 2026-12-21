@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { Keyboard, X } from 'lucide-react';
 import { useFormatForDisplay, useHotkey } from '@tanstack/react-hotkeys';
 import type { ShortcutGroup } from '@/lib/shortcuts';
@@ -22,8 +23,52 @@ export function ShortcutsHelpDialog({
   subtitle = 'Everything you can do without reaching for a menu.',
 }: ShortcutsHelpDialogProps) {
   const format = useFormatForDisplay();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
   useHotkey('Escape', onClose, { enabled: open });
   useHotkey('?', onClose, { enabled: open, ignoreInputs: true });
+
+  // Move focus into the dialog, trap Tab, and restore focus to the trigger on close.
+  useEffect(() => {
+    if (!open) return;
+    restoreFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const node = dialogRef.current;
+    node?.focus();
+    const focusables = () => {
+      if (!node) return [];
+      return Array.from(
+        node.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab') return;
+      const list = focusables();
+      if (list.length === 0) {
+        e.preventDefault();
+        node?.focus();
+        return;
+      }
+      const first = list[0]!;
+      const last = list[list.length - 1]!;
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first || active === node || !node?.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      restoreFocusRef.current?.focus?.();
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -35,7 +80,11 @@ export function ShortcutsHelpDialog({
       aria-label={title}
     >
       <div className="absolute inset-0 bg-ink/45 backdrop-blur-sm" onClick={onClose} />
-      <div className="animate-pop relative flex max-h-[88dvh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-line bg-cream shadow-pop">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="animate-pop relative flex max-h-[88dvh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-line bg-cream shadow-pop outline-none"
+      >
         <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
           <div className="flex items-start gap-3">
             <span className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-teal-soft text-teal-dark">

@@ -202,6 +202,7 @@ import_image { file_path: "mockups/cap.png", craft: "pixel", title: "Cap", width
 | Action | Shortcut |
 | --- | --- |
 | Draw · Erase · Select · Wand · Fill · Line · Rect · Pick color | `B` · `E` · `S` · `W` · `G` · `L` · `R` · `I` (Alt-click also picks color) |
+| Previous / next palette color | `[` / `]` |
 | Zoom in / out / Fit to screen | `+` / `-` / `0` |
 | Undo / Redo | `⌘Z` / `⇧⌘Z` |
 | Rectangular selection: Copy · Cut · Paste · Duplicate | `⌘C` · `⌘X` · `⌘V` · `⌘D` |
@@ -209,7 +210,7 @@ import_image { file_path: "mockups/cap.png", craft: "pixel", title: "Cap", width
 | Color/pattern selection: Delete · Move · Mirror | `⌫` · arrows · `H` / `V` |
 | Cancel / Deselect | `Esc` |
 | Open the shortcut cheat sheet | `?` or the keyboard button in the header (editor, Make mode and project workspace) |
-| Trackpad / pointer navigation | Two-finger scroll pans · pinch or `Ctrl/⌘ + scroll` zooms at the pointer |
+| Trackpad / pointer navigation | Two-finger scroll pans · pinch or `Ctrl/⌘ + scroll` zooms at the pointer · `Space + drag` or middle-button drag pans with a mouse |
 
 ---
 

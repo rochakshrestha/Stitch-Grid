@@ -25,6 +25,7 @@ export const editorShortcutGroups: ShortcutGroup[] = [
       { label: 'Line', keys: ['L'] },
       { label: 'Rectangle', keys: ['R'] },
       { label: 'Pick color', keys: ['I'] },
+      { label: 'Previous / next palette color', keys: ['[', ']'] },
     ],
   },
   {
@@ -62,6 +63,7 @@ export const editorShortcutGroups: ShortcutGroup[] = [
     title: 'Mouse & trackpad',
     items: [
       { label: 'Pan around the canvas', text: 'Two-finger scroll / scrollbars' },
+      { label: 'Pan with mouse', text: 'Space + drag or middle-button drag' },
       { label: 'Zoom at the pointer', text: 'Pinch or Ctrl/⌘ + scroll' },
       { label: 'Pick a color from any tool', text: 'Alt-click a cell' },
       { label: 'Select whole rows or columns', text: 'Click or drag row/column numbers' },

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
@@ -199,6 +199,8 @@ function EditorPage() {
   const [repeatOpen, setRepeatOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [spaceHeld, setSpaceHeld] = useState(false);
+  const [panning, setPanning] = useState(false);
   const [importPending, setImportPending] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [knitOpen, setKnitOpen] = useState(false);
@@ -255,6 +257,8 @@ function EditorPage() {
   const fittedRef = useRef<string | null>(null);
   const cellSizeRef = useRef(cellSize);
   cellSizeRef.current = cellSize;
+  const spaceHeldRef = useRef(false);
+  const panRef = useRef<{ pointerId: number; startX: number; startY: number; scrollLeft: number; scrollTop: number } | null>(null);
 
   const applyDoc = useCallback(
     (next: ChartRecord) => {
@@ -512,6 +516,84 @@ function EditorPage() {
     vp.addEventListener('wheel', onWheel, { passive: false });
     return () => vp.removeEventListener('wheel', onWheel);
   }, [doc?.id]);
+
+  // Space + drag (or middle-button drag) pans the canvas with a mouse or trackpad click-drag.
+  useEffect(() => {
+    const editable = (target: EventTarget | null) => {
+      if (!(target instanceof HTMLElement)) return false;
+      return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.repeat) return;
+      const target = e.target;
+      if (editable(target)) return;
+      if (target instanceof Element && target.closest('button, a, input, textarea, select, summary, [contenteditable="true"], [role="dialog"]')) return;
+      e.preventDefault();
+      spaceHeldRef.current = true;
+      setSpaceHeld(true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return;
+      spaceHeldRef.current = false;
+      setSpaceHeld(false);
+    };
+    const onBlur = () => {
+      spaceHeldRef.current = false;
+      setSpaceHeld(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  const handleViewportPointerDownCapture = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 1 && !(e.button === 0 && spaceHeldRef.current)) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, a, input, textarea, select, [role="dialog"]')) return;
+    const vp = viewportRef.current;
+    if (!vp) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      vp.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    panRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      scrollLeft: vp.scrollLeft,
+      scrollTop: vp.scrollTop,
+    };
+    setPanning(true);
+  };
+
+  const handleViewportPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const p = panRef.current;
+    const vp = viewportRef.current;
+    if (!p || !vp || p.pointerId !== e.pointerId) return;
+    vp.scrollLeft = p.scrollLeft - (e.clientX - p.startX);
+    vp.scrollTop = p.scrollTop - (e.clientY - p.startY);
+  };
+
+  const finishViewportPan = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const p = panRef.current;
+    if (!p || p.pointerId !== e.pointerId) return;
+    const vp = viewportRef.current;
+    try {
+      if (vp?.hasPointerCapture(e.pointerId)) vp.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+    panRef.current = null;
+    setPanning(false);
+  };
 
   /* ------------------------------- Callbacks -------------------------------- */
 
@@ -1195,6 +1277,15 @@ function EditorPage() {
     notify(ok ? 'Agent prompt copied — paste it into your MCP client.' : 'Could not copy to the clipboard.', ok ? 'success' : 'error');
   }, [notify]);
 
+  const cycleColor = (direction: 1 | -1) => {
+    const cur = docRef.current;
+    if (!cur || cur.palette.length < 2) return;
+    const index = cur.palette.findIndex((c) => c.id === selectedColorId);
+    const nextIndex = (index < 0 ? 0 : (index + direction + cur.palette.length) % cur.palette.length);
+    const next = cur.palette[nextIndex];
+    if (next) setSelectedColorId(next.id);
+  };
+
   // Keyboard shortcuts
   const rectSelection = () => {
     const cur = selectionRef.current;
@@ -1409,6 +1500,8 @@ function EditorPage() {
           fitToScreen();
         },
       },
+      { hotkey: '[', callback: () => cycleColor(-1) },
+      { hotkey: ']', callback: () => cycleColor(1) },
     ],
     {
       enabled: !(resizeOpen || knitOpen || importOpen || helpOpen),
@@ -2141,7 +2234,25 @@ function EditorPage() {
               onSelectColorStitches={handlePaletteSelectColor}
             />
           </div>
-          <div ref={viewportRef} className="editor-bg overscroll-contain relative min-h-0 flex-1 overflow-auto">
+          <div
+            ref={viewportRef}
+            className={cn(
+              'editor-bg overscroll-contain relative min-h-0 flex-1 overflow-auto',
+              spaceHeld && 'select-none',
+              spaceHeld && !panning && '[&_canvas]:!cursor-grab',
+              panning && '[&_canvas]:!cursor-grabbing',
+            )}
+            onPointerDownCapture={handleViewportPointerDownCapture}
+            onPointerMove={handleViewportPointerMove}
+            onPointerUp={finishViewportPan}
+            onPointerCancel={finishViewportPan}
+            onLostPointerCapture={() => {
+              if (panRef.current) {
+                panRef.current = null;
+                setPanning(false);
+              }
+            }}
+          >
           {selectionToolbar && !selectionBarPinned && (
             <div className={selectionBarWrapCls} style={{ height: 0 }}>
               {selectionToolbar}
