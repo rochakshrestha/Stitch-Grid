@@ -220,7 +220,14 @@ export function MakeMode({ chartId }: MakeModeProps) {
     };
   }, [doc, fitToView]);
 
-  // Keyboard navigation.
+  const zoomBy = (direction: 1 | -1) => {
+    setCellSize((s) => {
+      const step = direction > 0 ? (s >= 12 ? 2 : 1) : s > 12 ? 2 : 1;
+      return Math.max(4, Math.min(72, Math.round((s + direction * step) * 100) / 100));
+    });
+  };
+
+  // Keyboard navigation and browser-style zoom shortcuts.
   useHotkeys(
     [
       { hotkey: 'ArrowRight', callback: () => setCursor(progress.cursor + 1) },
@@ -229,6 +236,41 @@ export function MakeMode({ chartId }: MakeModeProps) {
       { hotkey: 'ArrowUp', callback: () => setCursor(progress.cursor - 1) },
       { hotkey: 'Home', callback: () => setCursor(1) },
       { hotkey: 'End', callback: () => setCursor(maxCursor) },
+      {
+        hotkey: { key: '=', mod: true },
+        callback: (e) => {
+          e.preventDefault();
+          zoomBy(1);
+        },
+      },
+      {
+        hotkey: { key: '+', mod: true },
+        callback: (e) => {
+          e.preventDefault();
+          zoomBy(1);
+        },
+      },
+      {
+        hotkey: { key: '-', mod: true },
+        callback: (e) => {
+          e.preventDefault();
+          zoomBy(-1);
+        },
+      },
+      {
+        hotkey: { key: '_', mod: true },
+        callback: (e) => {
+          e.preventDefault();
+          zoomBy(-1);
+        },
+      },
+      {
+        hotkey: { key: '0', mod: true },
+        callback: (e) => {
+          e.preventDefault();
+          fitToView();
+        },
+      },
     ],
     { enabled: loaded && !helpOpen, ignoreInputs: true, stopPropagation: false, conflictBehavior: 'allow' },
   );
