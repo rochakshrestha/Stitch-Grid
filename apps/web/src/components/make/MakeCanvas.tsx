@@ -254,7 +254,12 @@ export function MakeCanvas({
   }, [cursor, direction, start, cellSize, scrollContainerRef]);
 
   // Redraw on resize of cell size handled by effect. Recompute hover cleanup.
-  useEffect(() => () => dragRef.current && (dragRef.current = null), []);
+  useEffect(
+    () => () => {
+      dragRef.current = null;
+    },
+    [],
+  );
 
   const cellFromEvent = (e: React.PointerEvent<HTMLCanvasElement>): { row: number; col: number } | null => {
     const canvas = canvasRef.current;
