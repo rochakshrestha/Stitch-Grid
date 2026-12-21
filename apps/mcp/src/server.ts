@@ -409,17 +409,18 @@ export function createMcpServer(): McpServer {
   server.registerTool(
     'import_image',
     {
-      title: 'Import a PNG/JPG image into a chart (auto grid + palette)',
+      title: 'Import a PNG/JPG or Stitch Fiddle SVG into a chart (auto grid + palette)',
       description:
-        'Turn a reference image (PNG, JPG, WebP, GIF, TIFF) into a stitch chart. Reads the image from a local `file_path` (or `image_base64` data URL). ' +
+        'Turn a reference image (PNG, JPG, WebP, GIF, TIFF) or a Stitch Fiddle SVG export into a stitch chart. Reads the file from a local `file_path` (or `image_base64` data URL). ' +
+        'SVG exports with a `<g id="Grid">` cell-rect layer are parsed directly for exact cells and colors (margins, rulers and grid highlights are ignored). ' +
         'By default it auto-detects the cell grid (cols/rows/cell size/offset), detects the dominant colors, turns the background into empty cells and creates a finished chart, returning the new id plus a preview PNG. ' +
         'Use dry_run=true to preview the quantized grid/palette WITHOUT saving. ' +
         'Tune the extraction when needed: pass `width`/`height` (columns/rows) and/or `offset_x`,`offset_y`,`cell_width`,`cell_height` (pixels) to override the detected grid; `sample: "center"` for nearest-pixel sampling or "majority" (default) for area voting; `max_colors` or a target `palette`; `background: "none"` / "#hex" and `background_tolerance`; or `crop` to import only one region of a mockup (e.g. only the cap body or only the cuff).',
       inputSchema: {
         title: z.string().optional().describe('Chart title (e.g. "Mockup cap")'),
         craft: CRAFT_ENUM.optional().describe('Craft type (default "pixel")'),
-        file_path: z.string().optional().describe('Local path to the image file on this machine, e.g. "mockups/cap.png"'),
-        image_base64: z.string().optional().describe('Alternative to file_path: base64 image data or a data:image/... URL'),
+        file_path: z.string().optional().describe('Local path to the image or Stitch Fiddle SVG file on this machine, e.g. "mockups/cap.png" or "chart.svg"'),
+        image_base64: z.string().optional().describe('Alternative to file_path: base64 image data or a data:image/... URL (data:image/svg+xml works too)'),
         width: z.number().int().min(1).max(200).optional().describe('Grid columns (omit to auto-detect; when set without cell_width the grid fits the image width)'),
         height: z.number().int().min(1).max(200).optional().describe('Grid rows (omit to auto-detect)'),
         cell_width: z.number().positive().optional().describe('Cell width in source pixels (fractional allowed, e.g. 9.64)'),
@@ -448,7 +449,7 @@ export function createMcpServer(): McpServer {
     },
     ({ title, craft, file_path, image_base64, width, height, cell_width, cell_height, offset_x, offset_y, sample, max_colors, palette, background, background_tolerance, crop, dry_run, include_image, note, gauge }) =>
       run(async () => {
-        if (!file_path && !image_base64) throw new Error('import_image needs a `file_path` (local PNG/JPG path) or `image_base64` (data URL/base64).');
+        if (!file_path && !image_base64) throw new Error('import_image needs a `file_path` (local PNG/JPG/SVG path) or `image_base64` (data URL/base64).');
         if (file_path && image_base64) throw new Error('Provide either `file_path` or `image_base64`, not both.');
         let imageBase64 = image_base64;
         let sourceLabel = 'base64 image';

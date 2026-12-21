@@ -43,7 +43,7 @@ ${crafts}
    \`\`\`
 4. Look at the result:
    - PNG: \`GET ${base}/api/charts/{id}/render?cellSize=28&title=1\`
-   - SVG: \`GET ${base}/api/charts/{id}/render?format=svg\`
+   - SVG: \`GET ${base}/api/charts/{id}/render?format=svg\` (add \`layout=stitchfiddle\` for Stitch Fiddle-style layered SVG: \`<g id="Grid">\` rects + highlights + rulers, re-importable)
    - PDF: \`GET ${base}/api/charts/{id}/render?format=pdf&title=1\` (vector; multi-page with \`pageCols\`/\`pageRows\`)
    - ASCII map: \`GET ${base}/api/charts/{id}/ascii\`
 5. Export the pattern sheet:
@@ -61,7 +61,7 @@ ${crafts}
   \`\`\`
   You can also pass \`cells\` as a numeric rows × cols matrix (\`-1\` = empty, otherwise palette index) instead of \`rows\`.
 - **Replace an existing chart's grid** with \`PUT ${base}/api/charts/{id}/state\` using either \`rows\` or \`cells\` (plus optional \`palette\`, \`note\`). The old state stays in version history.
-- **Image → pattern preview.** \`POST ${base}/api/import/image\` accepts a multipart upload (\`-F file=@mockup.png\`) or JSON \`{ "image": "data:image/png;base64,..." }\` (base64 or data URL; PNG/JPG/WebP/GIF/TIFF). It decodes the image, finds or applies the grid, detects dominant colors (or quantizes into your \`palette\`), turns background pixels into empty cells and returns \`{ width, height, grid, palette, cells, symbolRows, background, stats }\`. Add \`includePreview: true\` to also get \`previewPng\` (a \`data:image/png;base64,...\` URL). Useful options:
+- **Image / Stitch Fiddle SVG → pattern preview.** \`POST ${base}/api/import/image\` accepts a multipart upload (\`-F file=@mockup.png\` or \`-F file=@chart.svg\`) or JSON \`{ "image": "data:image/png;base64,..." }\` (base64 or data URL; PNG/JPG/WebP/GIF/TIFF or SVG). Stitch Fiddle SVG exports with a \`<g id="Grid">\` cell-rect layer are parsed directly for exact cells and colors — margins, ruler numbers and grid highlights are ignored; near-identical fills are merged. Raster images are decoded and analyzed with a detected/applied grid, dominant colors (or quantization into your \`palette\`), background removal and empty cells. Returns \`{ width, height, grid, palette, cells, symbolRows, background, stats }\`. Add \`includePreview: true\` to also get \`previewPng\` (a \`data:image/png;base64,...\` URL). Useful options:
   - Grid controls (pixels; omit to auto-detect): \`offsetX\`, \`offsetY\`, \`cellWidth\`, \`cellHeight\`, and \`cols\`/\`width\`, \`rows\`/\`height\` (or nest them under \`grid\`). Cell size may be fractional (e.g. \`9.64\`).
   - Sampling: \`sample: "majority"\` (area vote, default) or \`"center"\` (nearest pixel at the cell centre).
   - Colors: \`maxColors\` (default 12) or a target \`palette: [{name, hex, symbol?}]\`.
@@ -71,11 +71,13 @@ ${crafts}
   \`\`\`bash
   # preview a PNG (dry run — nothing saved)
   curl -s -X POST ${base}/api/import/image -F file=@mockup.png -F maxColors=12 -F sample=majority -F includePreview=true
-  # create a finished chart in one call
+  # import a Stitch Fiddle SVG export directly (exact Grid layer)
+  curl -s -X POST ${base}/api/charts/import -F craft=cross-stitch -F title="Purple sun" -F file=@chart.svg
+  # create a finished chart in one call from a PNG
   curl -s -X POST ${base}/api/charts/import -F craft=pixel -F title="Mockup cap" -F file=@mockup.png -F maxColors=12
   \`\`\`
 - **One-shot image import.** Send the same image/grid/sampling/color/background/crop fields to \`POST ${base}/api/charts/import\` with \`craft\` (and optional \`title\`) to create a finished chart whose version 1 already contains the imported artwork. Alternatively save the preview response with \`POST /api/charts\` using \`{ craft, palette, cells }\`.
-- **MCP tools:** \`import_grid\` creates a chart from \`rows\` or \`cells\` in one call; \`import_image\` reads a local \`file_path\` (or \`image_base64\`), supports \`width\`/\`height\`/\`offset_x\`/\`offset_y\`/\`cell_width\`/\`cell_height\`/\`sample\`/\`max_colors\`/\`palette\`/\`background\`/\`crop\`, and returns a preview PNG. Call it with \`dry_run: true\` first to check the grid overlay and palette without saving, then with \`dry_run: false\` to create the chart. For multi-gauge mockups, \`import_project\` proposes parts (crops, grids, palettes, stitch counts) with \`dry_run: true\` and saves them as one project with \`dry_run: false\` (optionally passing adjusted \`parts\`); \`list_projects\`, \`get_project\` and \`edit_project\` manage projects and atomic multi-part edits.
+- **MCP tools:** \`import_grid\` creates a chart from \`rows\` or \`cells\` in one call; \`import_image\` reads a local \`file_path\` (or \`image_base64\`; PNG/JPG/WebP/GIF/TIFF or Stitch Fiddle SVG), supports \`width\`/\`height\`/\`offset_x\`/\`offset_y\`/\`cell_width\`/\`cell_height\`/\`sample\`/\`max_colors\`/\`palette\`/\`background\`/\`crop\`, and returns a preview PNG. Call it with \`dry_run: true\` first to check the grid overlay and palette without saving, then with \`dry_run: false\` to create the chart. For multi-gauge mockups, \`import_project\` proposes parts (crops, grids, palettes, stitch counts) with \`dry_run: true\` and saves them as one project with \`dry_run: false\` (optionally passing adjusted \`parts\`); \`list_projects\`, \`get_project\` and \`edit_project\` manage projects and atomic multi-part edits.
 
 ## Multi-part projects (cap body + cuff, etc.)
 
@@ -136,14 +138,14 @@ Mockups sometimes stack bands with **different stitch gauges** (e.g. a 50-column
 - \`GET /api/charts\` — list charts (newest first)
 - \`POST /api/charts\` — create \`{ title?, craft, width?, height?, palette?, cells?, rows?, mapping?, note?, gauge?, pattern? }\` (blank, cells matrix, or symbol-grid rows; \`gauge\` gives finished cm sizes; \`pattern\` sets flat/round/c2c written-instruction mode)
 - \`POST /api/charts/qr\` — create a QR chart from \`{ text, contentType?, title?, craft?, errorCorrection?, moduleSize?, quietZone?, leaveLightEmpty?, darkHex?, lightHex? }\`; returns the chart plus \`qr\` metadata
-- \`POST /api/charts/import\` — one-shot create from an image (multipart \`file\` or JSON base64 \`image\`) or from \`rows\`/\`cells\`; returns a finished chart
-- \`POST /api/import/image\` — preview an image → pattern conversion without saving (grid, sampling, palette, background, crop options; \`includePreview\` adds \`previewPng\`)
+- \`POST /api/charts/import\` — one-shot create from an image or Stitch Fiddle SVG (multipart \`file\` or JSON base64 \`image\`) or from \`rows\`/\`cells\`; returns a finished chart
+- \`POST /api/import/image\` — preview an image / Stitch Fiddle SVG → pattern conversion without saving (grid, sampling, palette, background, crop options; \`includePreview\` adds \`previewPng\`)
 - \`GET /api/charts/{id}\` — full chart (palette + cells matrix + version)
 - \`PATCH /api/charts/{id}\` — rename and/or set swatch gauge / pattern settings: \`{ title?, gauge?, pattern? }\` (send \`null\` to clear)
 - \`DELETE /api/charts/{id}\` — delete chart + history
 - \`POST /api/charts/{id}/ops\` — apply an atomic batch of ops
 - \`PUT /api/charts/{id}/state\` — replace whole grid state (undo/redo, bulk import with \`cells\` or symbol-grid \`rows\`; optional \`palette\`, \`gauge\`, \`pattern\`)
-- \`GET /api/charts/{id}/render\` — PNG, SVG, vector PDF, XLSX or DOCX (\`format=png|svg|pdf|xlsx|docx\`, \`cellSize\`, \`cells=0\` for a legend-only key sheet, \`grid\`, \`symbols\`, \`numbers\`, \`legend\`, \`title\`, \`download\`, \`borderOpacity\` 0–1, \`borderWidth\` 0–8, \`gridOpacity\` 0–2, \`startCol\`/\`startRow\` printed starting numbers (at the right column / bottom row), \`majorEvery\`/\`minorEvery\` grid highlight intervals, \`row1\`/\`row2\`/\`col1\`/\`col2\` to export a selected area, PDF \`pageSize=a4|letter\`, \`orientation=auto|portrait|landscape\`). Add \`pageCols\`/\`pageRows\` to split printable pages; PNG/SVG omit \`page\` to get a ZIP of pages (or pass \`page=N\` for one image); PDF returns one multi-page document (or \`page=N\` for one page). \`format=xlsx\` returns a colored Chart + Legend workbook; \`format=docx\` returns a Word pattern document with chart image, legend and written rows. Page captions keep global row/column numbers.
+- \`GET /api/charts/{id}/render\` — PNG, SVG, vector PDF, XLSX or DOCX (\`format=png|svg|pdf|xlsx|docx\`, \`layout=stitchfiddle\` for re-importable SVG layers, \`cellSize\`, \`cells=0\` for a legend-only key sheet, \`grid\`, \`symbols\`, \`numbers\`, \`legend\`, \`title\`, \`download\`, \`borderOpacity\` 0–1, \`borderWidth\` 0–8, \`gridOpacity\` 0–2, \`startCol\`/\`startRow\` printed starting numbers (at the right column / bottom row), \`majorEvery\`/\`minorEvery\` grid highlight intervals, \`row1\`/\`row2\`/\`col1\`/\`col2\` to export a selected area, PDF \`pageSize=a4|letter\`, \`orientation=auto|portrait|landscape\`). Add \`pageCols\`/\`pageRows\` to split printable pages; PNG/SVG omit \`page\` to get a ZIP of pages (or pass \`page=N\` for one image); PDF returns one multi-page document (or \`page=N\` for one page). \`format=xlsx\` returns a colored Chart + Legend workbook; \`format=docx\` returns a Word pattern document with chart image, legend and written rows. Page captions keep global row/column numbers.
 - \`GET /api/charts/{id}/offline\` — self-contained offline HTML export (chart + legend + written rows + interactive Make mode with \`localStorage\` progress; add \`download=1\` for an attachment); opens from \`file://\` with no server, account or network
 - \`GET /api/charts/{id}/instructions\` — written instructions (\`format=markdown|text|json\`); stitch-aware for knitting/crochet, respecting \`pattern\` flat/round/c2c settings
 - \`GET /api/charts/{id}/check\` — pattern check: per-row consumed/produced stitch counts, mismatches, warnings and color counts

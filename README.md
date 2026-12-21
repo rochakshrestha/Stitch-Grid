@@ -27,7 +27,7 @@ StitchGrid is a cozy, local-first **pattern studio for pixel art, cross-stitch, 
 - **Make mode** — A focused follow-along view with row/column/diagonal cursors, start-from edge/corner, dimming strategies and strength, tap/drag cell marking, written-row panel and progress saved to the chart (synced via the API) — or grab the offline HTML copy from the header / export menu.
 - **Repeat tiling** — Select a motif and tile it across and down (with optional gaps) in one undoable op, with a live footprint preview and edge-clipping warning.
 - **QR code → stitch chart** — New chart panel → **QR code** encodes a website, text, email address or phone number into a scannable chart. Tune stitches per module, quiet zone, error correction and dark/light colors, preview it live, then edit it like any other chart.
-- **Mockup image → pattern** — Upload a PNG/JPG on the dashboard (or **Arrange → Import from image…** in the editor), drag to crop just one region, and let StitchGrid auto-detect the grid (columns, rows, fractional cell pitch & offset) and dominant colors. Nudge cell size/offset, pick **majority area** or **nearest center** sampling, turn the background into empty cells, preview the detected palette and quantized grid before saving. Also available as a REST preview (`POST /api/import/image`), one-shot create (`POST /api/charts/import`) and MCP tools (`import_image`, `import_grid`).
+- **Mockup image / Stitch Fiddle SVG → pattern** — Upload a PNG/JPG/WebP on the dashboard (or **Arrange → Import from image…** in the editor), drag to crop just one region, and let StitchGrid auto-detect the grid (columns, rows, fractional cell pitch & offset) and dominant colors. Nudge cell size/offset, pick **majority area** or **nearest center** sampling, turn the background into empty cells, preview the detected palette and quantized grid before saving. Stitch Fiddle SVG exports (with a `<g id="Grid">` cell-rect layer) are also accepted and parsed directly for exact cells/colors without rasterizing — margins, ruler numbers and grid highlights are ignored. Also available as a REST preview (`POST /api/import/image`), one-shot create (`POST /api/charts/import`) and MCP tools (`import_image`, `import_grid`).
 - **Built for AI agents (when you want one)** — A 24-tool MCP server plus a REST API, with a visual feedback loop so your agent can *see* what it draws and iterate.
 - **Local-first and private** — Everything lives in a SQLite file on your machine. Accounts and sessions are stored locally too; no cloud, no lock-in.
 
@@ -145,7 +145,7 @@ Driving a canvas-only chart editor through a browser means hundreds of blind cli
 
 - **Logical grid coordinates** — 1-based `(row, col)` anywhere. No screen-pixel math.
 - **Batch ops** — `set` hundreds of cells at once, `stamp` ASCII art, `fill`, `rect`, `line`, `replaceColor`, `swapColors`, `shift`, `flip`, region move/flip/rotate, `resize` with offsets, palette ops and more.
-- **Bulk & image import** — `POST /api/charts` and `POST /api/charts/import` accept a full `cells` matrix or symbol-grid `rows` like `["DDTT..", "DDTT..", ".DD..."]` (no numeric indexing needed). `POST /api/import/image` previews a PNG/JPG → pattern conversion and `POST /api/charts/import` creates it in one call; MCP exposes `import_grid` and `import_image`.
+- **Bulk, image & SVG import** — `POST /api/charts` and `POST /api/charts/import` accept a full `cells` matrix or symbol-grid `rows` like `["DDTT..", "DDTT..", ".DD..."]` (no numeric indexing needed). `POST /api/import/image` previews a PNG/JPG/Stitch Fiddle SVG → pattern conversion and `POST /api/charts/import` creates it in one call; MCP exposes `import_grid` and `import_image`. SVG export (`format=svg`) includes a standard print layout plus `layout=stitchfiddle` for layered `<g id="Grid">` rects that re-import losslessly.
 - **Visual feedback loop** — the MCP `render_chart` tool returns the rendered PNG back to the agent so it can *look* at what it drew and iterate on proportions, eyes and outlines.
 - **Automatic versioning** — every edit or agent call creates a snapshot you can list and restore.
 - **One shared core** — the editor, API and MCP all use the same engine, so behavior, error messages and rendering are identical.
@@ -202,12 +202,15 @@ import_image { file_path: "mockups/cap.png", craft: "pixel", title: "Cap", width
 | Action | Shortcut |
 | --- | --- |
 | Draw · Erase · Select · Wand · Fill · Line · Rect · Pick color | `B` · `E` · `S` · `W` · `G` · `L` · `R` · `I` (Alt-click also picks color) |
+| Previous / next palette color | `[` / `]` |
 | Zoom in / out / Fit to screen | `+` / `-` / `0` |
 | Undo / Redo | `⌘Z` / `⇧⌘Z` |
 | Rectangular selection: Copy · Cut · Paste · Duplicate | `⌘C` · `⌘X` · `⌘V` · `⌘D` |
 | Rectangular selection: Delete · Move · Mirror | `⌫` · arrows (Shift = 5 cells) · `H` / `V` |
 | Color/pattern selection: Delete · Move · Mirror | `⌫` · arrows · `H` / `V` |
 | Cancel / Deselect | `Esc` |
+| Open the shortcut cheat sheet | `?` or the keyboard button in the header (editor, Make mode and project workspace) |
+| Trackpad / pointer navigation | Two-finger scroll pans · pinch or `Ctrl/⌘ + scroll` zooms at the pointer · `Space + drag` or middle-button drag pans with a mouse |
 
 ---
 

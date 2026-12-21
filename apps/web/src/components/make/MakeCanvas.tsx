@@ -254,7 +254,12 @@ export function MakeCanvas({
   }, [cursor, direction, start, cellSize, scrollContainerRef]);
 
   // Redraw on resize of cell size handled by effect. Recompute hover cleanup.
-  useEffect(() => () => dragRef.current && (dragRef.current = null), []);
+  useEffect(
+    () => () => {
+      dragRef.current = null;
+    },
+    [],
+  );
 
   const cellFromEvent = (e: React.PointerEvent<HTMLCanvasElement>): { row: number; col: number } | null => {
     const canvas = canvasRef.current;
@@ -277,6 +282,7 @@ export function MakeCanvas({
     <div className="relative select-none">
       <canvas
         ref={canvasRef}
+        data-make-canvas
         className={cn('block cursor-pointer touch-none rounded-sm shadow-[0_10px_30px_-12px_rgba(20,55,51,0.35)]', hover && 'cursor-crosshair')}
         onPointerDown={(e) => {
           if (e.button !== 0 && e.pointerType === 'mouse') return;

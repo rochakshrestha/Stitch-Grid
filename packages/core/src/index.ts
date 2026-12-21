@@ -11,6 +11,7 @@ export * from './pages.ts';
 export * from './pdf.ts';
 export * from './zip.ts';
 export * from './import.ts';
+export * from './svg-import.ts';
 export * from './fit.ts';
 export * from './beanie.ts';
 export * from './project.ts';

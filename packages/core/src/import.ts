@@ -467,6 +467,8 @@ export interface AnalyzeImageOptions {
 }
 
 export interface ImportAnalysis {
+  /** Optional title carried by the source (e.g. the SVG <title>). */
+  title?: string;
   /** Chart columns (alias of grid.cols). */
   width: number;
   /** Chart rows (alias of grid.rows). */

@@ -405,6 +405,74 @@ describe('image & grid import', () => {
     expect(bad.status).toBe(400);
   });
 
+  test('SVG import parses Stitch Fiddle Grid layers + Stitch Fiddle-layout SVG export', async () => {
+    const svg = `<?xml version="1.0" encoding="utf-8" ?>
+      <svg xmlns="http://www.w3.org/2000/svg" width="210" height="120" viewBox="0 0 210 120">
+        <title>SVG Sun</title>
+        <g id="Grid">
+          <rect x="50" y="20" width="50" height="40" fill="#a114f0" stroke="#dddddd"/>
+          <rect x="100" y="20" width="50" height="40" fill="#9900ff" stroke="#dddddd"/>
+          <rect x="50" y="60" width="50" height="40" fill="#f8e642" stroke="#dddddd"/>
+          <rect x="100" y="60" width="50" height="40" fill="none" stroke="#dddddd"/>
+        </g>
+        <g id="Ruler_numbers"><text x="75" y="15">2</text></g>
+      </svg>`;
+
+    const previewForm = new FormData();
+    previewForm.set('file', new File([svg], 'sun.svg', { type: 'image/svg+xml' }));
+    previewForm.set('includePreview', 'true');
+    const previewRes = await api.app.handle(
+      new Request('http://localhost/api/import/image', { method: 'POST', headers: { cookie: authCookie }, body: previewForm }),
+    );
+    expect(previewRes.status).toBe(200);
+    const preview: any = await previewRes.json();
+    expect(preview.width).toBe(2);
+    expect(preview.height).toBe(2);
+    expect(preview.palette.map((c: any) => c.hex)).toEqual(['#a114f0', '#f8e642']);
+    expect(preview.cells).toEqual([[0, 0], [1, -1]]);
+    expect(preview.stats.filledCells).toBe(3);
+    expect(preview.background).toBeNull();
+    expect(preview.previewPng.startsWith('data:image/png;base64,')).toBe(true);
+
+    const created = await call('POST', '/api/charts/import', {
+      craft: 'cross-stitch',
+      image: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`,
+    });
+    expect(created.status).toBe(201);
+    expect(created.json.title).toBe('SVG Sun');
+    expect(created.json.width).toBe(2);
+    expect(created.json.height).toBe(2);
+    expect(created.json.cells).toEqual([[0, 0], [1, -1]]);
+
+    const sfSvg = await api.app.handle(
+      new Request(`http://localhost/api/charts/${created.json.id}/render?format=svg&layout=stitchfiddle&cellSize=32`, {
+        headers: { cookie: authCookie },
+      }),
+    );
+    expect(sfSvg.status).toBe(200);
+    expect(sfSvg.headers.get('content-type')).toContain('image/svg+xml');
+    const sfText = await sfSvg.text();
+    expect(sfText).toContain('<g id="Grid">');
+    expect(sfText).toContain('fill="none"');
+    const roundTripForm = new FormData();
+    roundTripForm.set('file', new File([sfText], 'roundtrip.svg', { type: 'image/svg+xml' }));
+    const roundTripRes = await api.app.handle(
+      new Request('http://localhost/api/import/image', { method: 'POST', headers: { cookie: authCookie }, body: roundTripForm }),
+    );
+    expect(roundTripRes.status).toBe(200);
+    const roundTrip: any = await roundTripRes.json();
+    expect(roundTrip.cells).toEqual([[0, 0], [1, -1]]);
+    expect(roundTrip.palette.map((c: any) => c.hex)).toEqual(['#a114f0', '#f8e642']);
+
+    const badForm = new FormData();
+    badForm.set('file', new File(['<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>'], 'plain.svg', { type: 'image/svg+xml' }));
+    const badRes = await api.app.handle(
+      new Request('http://localhost/api/import/image', { method: 'POST', headers: { cookie: authCookie }, body: badForm }),
+    );
+    expect(badRes.status).toBe(400);
+    expect((await badRes.json()).error).toContain('Grid');
+  });
+
   test('POST /api/import/image accepts multipart uploads, previews PNG and cancels cleanly', async () => {
     const png = await makeMockupPng();
     const form = new FormData();

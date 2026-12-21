@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useHotkey } from '@tanstack/react-hotkeys';
 import { placementColumnSegments, type PaletteColor } from '@stitchgrid/core';
 import { cn } from '@/lib/utils';
 
@@ -208,10 +209,11 @@ export function FlatPlacementCanvas({
   const onPointerCancel = (e: ReactPointerEvent<HTMLCanvasElement>) => finishDrag(false, e);
 
   // Esc cancels an in-progress drag and returns the motif to its original spot.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
+  useHotkey(
+    'Escape',
+    (e) => {
       const d = dragRef.current;
-      if (!d || e.key !== 'Escape') return;
+      if (!d) return;
       e.preventDefault();
       dragRef.current = null;
       setGhost(null);
@@ -225,10 +227,9 @@ export function FlatPlacementCanvas({
         canvas.style.cursor = 'grab';
       }
       onDragCancel();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onDragCancel]);
+    },
+    { ignoreInputs: false, preventDefault: false, stopPropagation: false, conflictBehavior: 'allow' },
+  );
 
   useEffect(() => {
     const canvas = canvasRef.current;

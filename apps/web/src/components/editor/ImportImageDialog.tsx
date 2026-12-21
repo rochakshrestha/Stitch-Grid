@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
 import { Image as ImageIcon, X } from 'lucide-react';
+import { useHotkey } from '@tanstack/react-hotkeys';
 import type { GaugeSpec, PaletteColor } from '@stitchgrid/core';
 import { ImageImportStudio, type ImportedImagePayload } from '@/components/ImageImportStudio';
 
@@ -15,14 +15,7 @@ interface ImportImageDialogProps {
 }
 
 export function ImportImageDialog({ open, onClose, craft, palette, gauge = null, pending = false, error = null, onApply }: ImportImageDialogProps) {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  useHotkey('Escape', onClose, { enabled: open });
 
   if (!open) return null;
 

@@ -102,9 +102,9 @@ export function McpSetup() {
   }
 
   return (
-    <div className="card overflow-hidden">
-      <div className="flex flex-col gap-0 border-b border-line md:flex-row md:items-center md:justify-between">
-        <div className="flex items-center gap-1 p-2">
+    <div className="card min-w-0 max-w-full overflow-hidden">
+      <div className="flex min-w-0 flex-col gap-0 border-b border-line md:flex-row md:items-center md:justify-between">
+        <div className="flex min-w-0 flex-wrap items-center gap-1 p-2">
           {(Object.keys(snippets) as TabId[]).map((id) => (
             <button
               key={id}
@@ -114,7 +114,7 @@ export function McpSetup() {
                 setCopied(false);
               }}
               className={cn(
-                'rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer',
+                'shrink-0 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer',
                 tab === id ? 'bg-ink text-cream shadow-[0_3px_0_#0a1517]' : 'text-ink-soft hover:bg-ink/5 hover:text-ink',
               )}
             >
@@ -140,8 +140,8 @@ export function McpSetup() {
         </button>
       </div>
       {keyError && <p className="border-b border-coral/25 bg-coral-soft px-4 py-2 text-xs text-coral-dark">{keyError}</p>}
-      <div className="relative">
-        <pre className="thin-scroll overflow-x-auto bg-forest px-5 py-5 font-mono text-[12.5px] leading-relaxed text-[#e9f2ee]">
+      <div className="relative min-w-0 max-w-full">
+        <pre className="thin-scroll max-w-full overflow-x-auto overscroll-contain bg-forest px-4 py-5 pr-20 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] text-[#e9f2ee] sm:px-5 sm:text-[12.5px] sm:whitespace-pre">
           <code>{active.code}</code>
         </pre>
         <button
@@ -160,7 +160,7 @@ export function McpSetup() {
 
 export function ToolChips() {
   return (
-    <div className="flex flex-wrap gap-1.5">
+    <div className="flex min-w-0 flex-wrap gap-1.5">
       {TOOLS.map((t) => (
         <span key={t} className="rounded-lg border border-line bg-cream px-2 py-1 font-mono text-[11px] font-medium text-ink/80">
           {t}
