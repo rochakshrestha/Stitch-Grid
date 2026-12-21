@@ -44,7 +44,7 @@ describe('chart creation', () => {
     const chart = createChartDoc({ craft: 'cross-stitch' });
     expect(chart.width).toBe(30);
     expect(chart.cells[0]).toHaveLength(30);
-    expect(() => createChartDoc({ craft: 'knitting' as never })).toThrow(ChartError);
+    expect(() => createChartDoc({ craft: 'macrame' as never })).toThrow(ChartError);
     expect(() => createChartDoc({ craft: 'pixel', width: 0 })).toThrow(ChartError);
     expect(() => createChartDoc({ craft: 'pixel', width: 201 })).toThrow(ChartError);
     expect(() => createChartDoc({ craft: 'pixel', width: 2.5 })).toThrow(ChartError);
@@ -359,7 +359,8 @@ describe('stats, ascii, instructions', () => {
 
   test('instructions include runs, legend and notes', () => {
     let doc = makeDoc();
-    doc = applyOps(doc, [{ type: 'set', cells: [[1, 3, 'red'], [1, 4, 'red'], [1, 5, 'blue']] }]);
+    // Row 1 is the bottom row (Stitch Fiddle numbering), which is internal row 6 of this 8x6 grid.
+    doc = applyOps(doc, [{ type: 'set', cells: [[6, 3, 'red'], [6, 4, 'red'], [6, 5, 'blue']] }]);
     const ins = generateInstructions(doc);
     expect(ins.totalStitches).toBe(3);
     expect(ins.rows[0]!.text).toBe('2 empty, 2 Red (R), 1 Blue (B), 3 empty');
@@ -398,7 +399,7 @@ describe('rendering', () => {
     expect(layout.totalPages).toBe(4);
     expect(layout.pages[0]).toMatchObject({ page: 1, rowStart: 1, rowEnd: 4, colStart: 1, colEnd: 5 });
     expect(layout.pages[3]).toMatchObject({ page: 4, rowStart: 5, rowEnd: 6, colStart: 6, colEnd: 8 });
-    expect(pageLabelOf(layout.pages[3]!)).toBe('Page 4 of 4 · Rows 5–6 · Cols 6–8');
+    expect(pageLabelOf(layout.pages[3]!, { width: 8, height: 6 })).toBe('Page 4 of 4 · Rows 1–2 · Cols 1–3');
 
     let doc = makeDoc();
     doc = applyOps(doc, [{ type: 'set', cells: [[6, 8, 'blue']] }]);
@@ -407,11 +408,11 @@ describe('rendering', () => {
       cellSize: 20,
       showTitle: true,
       slice: { rowStart: page.rowStart, rowEnd: page.rowEnd, colStart: page.colStart, colEnd: page.colEnd },
-      pageLabel: pageLabelOf(page),
+      pageLabel: pageLabelOf(page, { width: 8, height: 6 }),
     });
-    expect(svg).toContain('Page 4 of 4 · Rows 5–6 · Cols 6–8');
-    expect(svg).toContain('>6</text>');
-    expect(svg).toContain('>8</text>');
+    expect(svg).toContain('Page 4 of 4 · Rows 1–2 · Cols 1–3');
+    expect(svg).toContain('>2</text>');
+    expect(svg).toContain('>3</text>');
     expect(svg).toContain('#1e88e5');
     expect(svg).toContain('Blue · 1');
   });

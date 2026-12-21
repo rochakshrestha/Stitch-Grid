@@ -5,8 +5,35 @@ import { drizzle } from 'drizzle-orm/bun-sqlite';
 import * as schema from './schema.ts';
 
 const CREATE_SQL = `
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  name TEXT,
+  password_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+CREATE TABLE IF NOT EXISTS api_keys (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  key_hash TEXT NOT NULL UNIQUE,
+  key_prefix TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_api_keys_user ON api_keys(user_id);
 CREATE TABLE IF NOT EXISTS charts (
   id TEXT PRIMARY KEY,
+  owner_id TEXT REFERENCES users(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
   craft TEXT NOT NULL,
   width INTEGER NOT NULL,
@@ -14,6 +41,7 @@ CREATE TABLE IF NOT EXISTS charts (
   palette TEXT NOT NULL,
   cells TEXT NOT NULL,
   gauge TEXT,
+  pattern TEXT,
   version INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -27,8 +55,14 @@ CREATE TABLE IF NOT EXISTS chart_versions (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_chart_versions_chart ON chart_versions(chart_id, version);
+CREATE TABLE IF NOT EXISTS chart_progress (
+  chart_id TEXT PRIMARY KEY REFERENCES charts(id) ON DELETE CASCADE,
+  state TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
+  owner_id TEXT REFERENCES users(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
   craft TEXT NOT NULL,
   source_width INTEGER,
@@ -66,7 +100,11 @@ export function createDb(path: string) {
   sqlite.exec(CREATE_SQL);
   // Lightweight forward-compatible migrations for existing local databases.
   ensureColumn(sqlite, 'charts', 'gauge', 'TEXT');
+  ensureColumn(sqlite, 'charts', 'pattern', 'TEXT');
   ensureColumn(sqlite, 'projects', 'gauge', 'TEXT');
+  ensureColumn(sqlite, 'charts', 'owner_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE');
+  ensureColumn(sqlite, 'projects', 'owner_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE');
+  sqlite.exec('CREATE INDEX IF NOT EXISTS idx_charts_owner ON charts(owner_id); CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner_id);');
   const db = drizzle(sqlite, { schema });
   return { db, sqlite };
 }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ChartOp, ChartRecord } from '@stitchgrid/core';
+import { gridColLabel, gridRowLabel, type ChartOp, type ChartRecord } from '@stitchgrid/core';
 import { cn, contrastText, linePoints } from '@/lib/utils';
 import { GRID_CONTRAST_STYLES, numberIndexesForMode, type EditorViewOptions } from '@/lib/editor-view';
 import { isCellsSelection, parseKey, selectionBounds, type RectSelection, type Selection, type WandMode } from '@/lib/selection';
@@ -667,8 +667,8 @@ export function EditorCanvas(props: EditorCanvasProps) {
   const numberFont = cellSize >= 14 ? 10.5 : 9;
   const numberClass = (n: number) =>
     n % 10 === 0 ? 'font-bold text-ink' : n % 5 === 0 ? 'font-semibold text-ink-soft' : 'font-medium text-ink-soft/70';
-  const cols = view.showColumnNumbers ? numberIndexesForMode(doc.width, view.numberMode, cellSize) : [];
-  const rows = view.showRowNumbers ? numberIndexesForMode(doc.height, view.numberMode, cellSize) : [];
+  const cols = view.showColumnNumbers ? numberIndexesForMode(doc.width, view.numberMode, cellSize, view.startCol) : [];
+  const rows = view.showRowNumbers ? numberIndexesForMode(doc.height, view.numberMode, cellSize, view.startRow) : [];
 
   /** Map a pointer position on a number gutter to a 1-based column or row index. */
   const axisIndexFromEvent = (e: React.PointerEvent<HTMLDivElement>, count: number, horizontal: boolean): number => {
@@ -752,7 +752,9 @@ export function EditorCanvas(props: EditorCanvasProps) {
         onPointerCancel={(e) => endAxisDrag(kind, e)}
       >
         {numbers.map((n) => {
-          const label = n + (isCol ? view.startCol : view.startRow) - 1;
+          const label = isCol
+            ? gridColLabel(n, doc.width, view.startCol)
+            : gridRowLabel(n, doc.height, view.startRow);
           const active = axisHighlight && n >= selLo && n <= selHi;
           return (
             <button

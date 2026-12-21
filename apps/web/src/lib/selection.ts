@@ -1,4 +1,4 @@
-import type { ChartRecord, PaletteColor } from '@stitchgrid/core';
+import type { ChartOp, ChartRecord, PaletteColor } from '@stitchgrid/core';
 
 /** Rectangular marquee selection (rows/cols are 1-based, inclusive). */
 export interface RectSelection {
@@ -44,6 +44,47 @@ export function keyOf(row: number, col: number): string {
 export function parseKey(key: string): [number, number] {
   const comma = key.indexOf(',');
   return [Number(key.slice(0, comma)), Number(key.slice(comma + 1))];
+}
+
+/** Ops that insert one blank row above / column left of the 1-based internal line `at`. */
+export function insertLineOps(
+  axis: 'row' | 'col',
+  width: number,
+  height: number,
+  at: number,
+): ChartOp[] {
+  if (axis === 'row') {
+    return [
+      { type: 'resize', width, height: height + 1 },
+      { type: 'moveRegion', row1: at, col1: 1, row2: height, col2: width, dRow: 1, dCol: 0 },
+    ];
+  }
+  return [
+    { type: 'resize', width: width + 1, height },
+    { type: 'moveRegion', row1: 1, col1: at, row2: height, col2: width, dRow: 0, dCol: 1 },
+  ];
+}
+
+/** Keep the same artwork selected after inserting a row above / column left of it. */
+export function shiftSelectionForInsert(sel: Selection, axis: 'row' | 'col'): Selection {
+  const dRow = axis === 'row' ? 1 : 0;
+  const dCol = axis === 'col' ? 1 : 0;
+  if (isCellsSelection(sel)) {
+    return {
+      ...sel,
+      cells: sel.cells.map((k) => {
+        const [r, c] = parseKey(k);
+        return keyOf(r + dRow, c + dCol);
+      }),
+    };
+  }
+  return {
+    ...sel,
+    row1: sel.row1 + dRow,
+    row2: sel.row2 + dRow,
+    col1: sel.col1 + dCol,
+    col2: sel.col2 + dCol,
+  };
 }
 
 /** Bounding box of any selection (null when empty). */

@@ -10,7 +10,7 @@ interface ChartRecord {
   craft: string;
   width: number;
   height: number;
-  palette: Array<{ id: string; name: string; hex: string; symbol: string }>;
+  palette: Array<{ id: string; name: string; hex: string; symbol: string; stitch?: { code: string; label?: string; consumes?: number; produces?: number; noStitch?: boolean } }>;
   cells: number[][];
   version: number;
   updatedAt: string;
@@ -96,7 +96,7 @@ interface ProjectSummary {
   updatedAt: string;
 }
 
-const CRAFT_ENUM = z.enum(['pixel', 'cross-stitch', 'fuse-beads', 'diamond-painting']);
+const CRAFT_ENUM = z.enum(['pixel', 'cross-stitch', 'fuse-beads', 'diamond-painting', 'knitting', 'crochet']);
 
 const GAUGE_SCHEMA = z
   .object({
@@ -108,6 +108,23 @@ const GAUGE_SCHEMA = z
   })
   .describe('Yarn swatch / gauge used to convert grid columns × rows into finished centimetres, e.g. { swatchWidthCm: 10, swatchHeightCm: 10, stitches: 21, rows: 30 }');
 
+const STITCH_SCHEMA = z.object({
+  code: z.string().describe('Short written-pattern code, e.g. "k", "p", "yo", "sc"'),
+  label: z.string().optional().describe('Optional human-readable stitch name'),
+  consumes: z.number().min(0).optional().describe('Stitches consumed from the previous row (default 1)'),
+  produces: z.number().min(0).optional().describe('Stitches produced for the next row (default 1)'),
+  noStitch: z.boolean().optional().describe('True for visual no-stitch spacers'),
+});
+
+const PATTERN_SCHEMA = z
+  .object({
+    mode: z.enum(['flat', 'round', 'c2c']).optional().describe('flat = alternating RS/WS rows; round = in the round; c2c = corner-to-corner diagonals'),
+    start: z.enum(['left', 'right']).optional().describe('Where the first row starts'),
+    rowWord: z.string().optional().describe('Row word in written instructions, e.g. "Row" or "Rnd"'),
+    notes: z.string().optional().describe('Extra notes for the pattern sheet'),
+  })
+  .optional();
+
 const PALETTE_SCHEMA = z
   .array(
     z.object({
@@ -115,6 +132,7 @@ const PALETTE_SCHEMA = z
       hex: z.string().describe('Hex color, e.g. "#1e88e5"'),
       id: z.string().optional().describe('Optional short id used in ops; derived from the name when omitted'),
       symbol: z.string().optional().describe('Optional single chart symbol; auto-assigned when omitted'),
+      stitch: STITCH_SCHEMA.optional().describe('Optional craft-aware stitch metadata for knitting/crochet charts'),
     }),
   )
   .optional();
@@ -247,7 +265,7 @@ export function createMcpServer(): McpServer {
             `  Default palette: ${palette.map((p) => `${p.symbol}=${p.id} "${p.name}" ${p.hex}`).join(', ')}`,
           ].join('\n');
         });
-        return text(`Supported crafts:\n\n${lines.join('\n')}\n\nUse the craft id (e.g. "pixel", "cross-stitch", "fuse-beads", "diamond-painting") in create_chart.`);
+        return text(`Supported crafts:\n\n${lines.join('\n')}\n\nUse the craft id (e.g. "pixel", "cross-stitch", "knitting", "crochet") in create_chart.`);
       }),
   );
 
@@ -261,8 +279,8 @@ export function createMcpServer(): McpServer {
         'After creating, draw with draw_cells / stamp_pattern / draw_rect / fill_region / draw_line / edit_chart, then call render_chart to see the image.',
       inputSchema: {
         title: z.string().optional().describe('Chart title, e.g. "Little Bluebird"'),
-        craft: z.enum(['pixel', 'cross-stitch', 'fuse-beads', 'diamond-painting']).describe('Craft type'),
-        width: z.number().int().min(1).max(200).optional().describe('Number of columns (default depends on craft: pixel 20, cross-stitch 30, fuse-beads 29, diamond-painting 40)'),
+        craft: CRAFT_ENUM.describe('Craft type'),
+        width: z.number().int().min(1).max(200).optional().describe('Number of columns (default depends on craft: pixel 20, cross-stitch 30, fuse-beads 29, diamond-painting 40, knitting 30, crochet 24)'),
         height: z.number().int().min(1).max(200).optional().describe('Number of rows (default depends on craft)'),
         palette: z
           .array(
@@ -271,16 +289,18 @@ export function createMcpServer(): McpServer {
               hex: z.string().describe('Hex color, e.g. "#1e88e5"'),
               id: z.string().optional().describe('Optional short id used in ops; derived from the name when omitted'),
               symbol: z.string().optional().describe('Optional single chart symbol; auto-assigned when omitted'),
+              stitch: STITCH_SCHEMA.optional().describe('Optional stitch metadata for knitting/crochet'),
             }),
           )
           .optional()
           .describe('Custom palette (max 64 colors). Omit to use the craft default palette.'),
         gauge: GAUGE_SCHEMA.optional(),
+        pattern: PATTERN_SCHEMA.describe('Optional written-pattern settings (flat/round/c2c, start side, row word, notes)'),
       },
     },
-    ({ title, craft, width, height, palette, gauge }) =>
+    ({ title, craft, width, height, palette, gauge, pattern }) =>
       run(async () => {
-        const chart = await apiJson<ChartRecord>('POST', '/api/charts', { title, craft, width, height, palette, gauge });
+        const chart = await apiJson<ChartRecord>('POST', '/api/charts', { title, craft, width, height, palette, gauge, pattern });
         return text(
           [
             `Created chart "${chart.title}" — id: ${chart.id}`,
@@ -289,6 +309,48 @@ export function createMcpServer(): McpServer {
             '',
             'Next steps: draw with stamp_pattern (ASCII art), draw_cells, fill_region, draw_rect, draw_line or edit_chart, then call render_chart with this id to SEE the chart and iterate. ' +
               'Tip: call get_chart any time to read the current grid as ASCII.',
+          ].join('\n'),
+        );
+      }),
+  );
+
+  server.registerTool(
+    'create_qr_chart',
+    {
+      title: 'Create a QR code chart',
+      description:
+        'Create a new chart containing a scannable QR code for text, a URL, an email address or a phone number. ' +
+        'Supports stitches per module, quiet-zone width, error-correction level and light-module handling. ' +
+        'Returns the new chart id plus QR metadata; call render_chart to see the chart.',
+      inputSchema: {
+        text: z.string().min(1).describe('Text, URL, email address or phone number to encode'),
+        contentType: z.enum(['text', 'url', 'email', 'phone']).optional().describe('Content type (default "text") — adds https://, mailto: or tel: as needed'),
+        title: z.string().optional().describe('Chart title (default derives from the QR content)'),
+        craft: CRAFT_ENUM.optional().describe('Chart craft (default "pixel")'),
+        moduleSize: z.number().int().min(1).max(12).optional().describe('Stitches per QR module (default 1)'),
+        quietZone: z.number().int().min(0).max(16).optional().describe('Quiet-zone width in modules (default 4)'),
+        errorCorrection: z.enum(['L', 'M', 'Q', 'H']).optional().describe('QR error correction level (default M)'),
+        leaveLightEmpty: z.boolean().optional().describe('Leave light modules as empty cells instead of white stitches'),
+        darkHex: z.string().optional().describe('Dark module hex color (default #111111)'),
+        lightHex: z.string().optional().describe('Light module hex color (default #ffffff)'),
+        note: z.string().optional().describe('Optional label for version 1'),
+      },
+    },
+    ({ text: value, contentType, title, craft, moduleSize, quietZone, errorCorrection, leaveLightEmpty, darkHex, lightHex, note }) =>
+      run(async () => {
+        const chart = await apiJson<ChartRecord & { qr: { content: string; version: number; modules: number; errorCorrection: string } }>(
+          'POST',
+          '/api/charts/qr',
+          { text: value, contentType, title, craft, moduleSize, quietZone, errorCorrection, leaveLightEmpty, darkHex, lightHex, note },
+        );
+        return text(
+          [
+            `Created QR chart "${chart.title}" — id: ${chart.id}`,
+            `Size: ${chart.width}x${chart.height} · craft: ${chart.craft} · version: ${chart.version}`,
+            `QR: version ${chart.qr.version}, ${chart.qr.modules} modules, EC ${chart.qr.errorCorrection}, content "${chart.qr.content}"`,
+            `Palette: ${legendOf(chart)}`,
+            '',
+            'Next: call render_chart with this id to verify the QR code visually.',
           ].join('\n'),
         );
       }),
@@ -746,7 +808,7 @@ export function createMcpServer(): McpServer {
         cellSize: z.number().int().min(8).max(80).optional().describe('Pixels per cell (default 28; use ~48–64 for large previews of small charts)'),
         symbols: z.boolean().optional().describe('Draw color symbols in cells (default: on for cross-stitch / diamond painting)'),
         grid: z.boolean().optional().describe('Draw grid lines (default true)'),
-        numbers: z.boolean().optional().describe('Draw row/column numbers (default true)'),
+        numbers: z.boolean().optional().describe('Draw row/column numbers in Stitch Fiddle order — rows bottom-to-top, columns right-to-left (default true)'),
         legend: z.boolean().optional().describe('Draw the color legend under the chart (default true)'),
         title: z.boolean().optional().describe('Draw the chart title above the grid (default false)'),
         saveTo: z.string().optional().describe('Optional file path to save the PNG to, e.g. "exports/bird.png"'),
@@ -803,6 +865,47 @@ export function createMcpServer(): McpServer {
         }
         const out = await apiText(`/api/charts/${id}/instructions?format=${fmt}`);
         return text(out);
+      }),
+  );
+
+  server.registerTool(
+    'check_chart',
+    {
+      title: 'Check chart stitch counts',
+      description:
+        'Check a chart for stitch-count errors and craft warnings. For knitting/crochet (or any chart whose palette entries define stitch metadata), compares each row\'s consumed stitches with the previous row\'s produced stitches, accounting for increases, decreases, yarn overs and no-stitch spacers. Also reports empty rows and colorwork row warnings.',
+      inputSchema: { id: z.string().describe('Chart id') },
+      annotations: { readOnlyHint: true },
+    },
+    ({ id }) =>
+      run(async () => {
+        const result = await apiJson<{
+          craftName: string;
+          applicable: boolean;
+          ok: boolean;
+          errorCount: number;
+          warningCount: number;
+          summary: { rows: number; stitches: number; colorsUsed: number; maxColorsInRow: number };
+          issues: Array<{ severity: string; row?: number; message: string }>;
+          rows: Array<{ row: number; stitches: number; used: number; produced: number; expected: number | null; diff: number | null; colorsUsed: number }>;
+        }>('GET', `/api/charts/${id}/check`);
+        const lines = [
+          `Chart check for ${id} (${result.craftName}): ${result.ok ? 'OK' : `${result.errorCount} error(s)`}${result.warningCount ? `, ${result.warningCount} warning(s)` : ''}.`,
+          `Rows: ${result.summary.rows} · stitches: ${result.summary.stitches} · colors: ${result.summary.colorsUsed} · max colors/row: ${result.summary.maxColorsInRow}`,
+        ];
+        if (result.issues.length > 0) {
+          lines.push('', 'Issues:');
+          for (const issue of result.issues.slice(0, 60)) lines.push(`- [${issue.severity}]${issue.row ? ` row ${issue.row}:` : ''} ${issue.message}`);
+          if (result.issues.length > 60) lines.push(`- … and ${result.issues.length - 60} more`);
+        }
+        if (result.applicable) {
+          lines.push('', 'Row counts (row: used → produced, expected from previous row):');
+          for (const r of result.rows.slice(0, 80)) {
+            const diff = r.diff === null ? '' : r.diff === 0 ? ' ✓' : ` (${r.diff > 0 ? '+' : ''}${r.diff})`;
+            lines.push(`- Row ${r.row}: ${r.used} → ${r.produced}${diff}`);
+          }
+        }
+        return text(lines.join('\n'));
       }),
   );
 
@@ -1126,7 +1229,7 @@ export function createMcpServer(): McpServer {
       description: 'Guided workflow for designing a grid-based craft chart with StitchGrid and iterating using rendered previews.',
       argsSchema: {
         subject: z.string().describe('What to design, e.g. "a sleepy fox sitting on a branch"'),
-        craft: z.string().optional().describe('pixel, cross-stitch, fuse-beads or diamond-painting'),
+        craft: z.string().optional().describe('pixel, cross-stitch, fuse-beads, diamond-painting, knitting or crochet'),
         size: z.string().optional().describe('Grid size like 24x24'),
       },
     },

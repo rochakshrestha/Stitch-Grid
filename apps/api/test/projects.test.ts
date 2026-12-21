@@ -1,14 +1,18 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import sharp from 'sharp';
 import { createApi, type Api } from '../src/app.ts';
+import { cookieForNewUser } from './auth-helper.ts';
 
 let api: Api;
+let authCookie = '';
 
 async function call(method: string, path: string, body?: unknown) {
+  const headers: Record<string, string> = { cookie: authCookie };
+  if (body !== undefined) headers['content-type'] = 'application/json';
   const res = await api.app.handle(
     new Request(`http://localhost${path}`, {
       method,
-      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+      headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
   );
@@ -49,8 +53,9 @@ async function makeTwoBandPng(): Promise<Buffer> {
   return sharp(data, { raw: { width: w, height: h, channels: 4 } }).png().toBuffer();
 }
 
-beforeAll(() => {
+beforeAll(async () => {
   api = createApi({ dbPath: ':memory:', serveWeb: false });
+  authCookie = await cookieForNewUser(api);
 });
 afterAll(() => {
   api.sqlite.close();
@@ -262,7 +267,7 @@ describe('projects API', () => {
     expect(svg.text).toContain('data-label="Cuff"');
     expect(svg.text).toContain('stroke-opacity="0.18"');
 
-    const pngRes = await api.app.handle(new Request(`http://localhost/api/projects/${id}/render?width=120`));
+    const pngRes = await api.app.handle(new Request(`http://localhost/api/projects/${id}/render?width=120`, { headers: { cookie: authCookie } }));
     expect(pngRes.status).toBe(200);
     expect(pngRes.headers.get('content-type')).toBe('image/png');
     const pngBytes = new Uint8Array(await pngRes.arrayBuffer());
@@ -387,7 +392,7 @@ describe('projects API', () => {
     expect(project.parts[1].stitches).toBe(32 * 9);
     expect(project.totalStitches).toBe(16 * 6 + 32 * 9);
 
-    const composite = await api.app.handle(new Request(`http://localhost/api/projects/${project.id}/render?width=190`));
+    const composite = await api.app.handle(new Request(`http://localhost/api/projects/${project.id}/render?width=190`, { headers: { cookie: authCookie } }));
     expect(composite.status).toBe(200);
     expect(composite.headers.get('content-type')).toBe('image/png');
     const bytes = new Uint8Array(await composite.arrayBuffer());

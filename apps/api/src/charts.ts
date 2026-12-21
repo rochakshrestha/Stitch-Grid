@@ -1,24 +1,30 @@
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import {
   ChartError,
   applyOps,
   computeStats,
   createChartDoc,
+  defaultProgress,
   finalizePalette,
   finishedSizeForGrid,
+  maxCursorForGrid,
   normalizeGauge,
+  normalizePattern,
+  normalizeProgress,
   parseSymbolRows,
   validateCells,
   type ChartDoc,
   type ChartOp,
+  type ChartProgress,
   type ChartRecord,
   type CraftId,
   type FinishedSize,
   type GaugeSpec,
   type PaletteColor,
   type PaletteInputColor,
+  type PatternSettings,
 } from '@stitchgrid/core';
-import { chartVersions, charts, type ChartRow } from './db/schema.ts';
+import { chartProgress, chartVersions, charts, type ChartRow } from './db/schema.ts';
 import type { AppDb } from './db/client.ts';
 
 export class NotFoundError extends Error {
@@ -38,6 +44,7 @@ export interface ChartSummary {
   stitches: number;
   colorsUsed: number;
   gauge: GaugeSpec | null;
+  pattern: PatternSettings | null;
   finishedSize: FinishedSize | null;
   createdAt: string;
   updatedAt: string;
@@ -62,6 +69,7 @@ function toRecord(row: ChartRow): ChartRecord {
     cells: row.cells,
     version: row.version,
     gauge: row.gauge ?? null,
+    pattern: row.pattern ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -78,15 +86,17 @@ function toDoc(row: ChartRow): ChartDoc {
     cells: row.cells,
     version: row.version,
     gauge: row.gauge ?? null,
+    pattern: row.pattern ?? null,
   };
 }
 
-function getRow(db: AppDb, id: string): ChartRow | undefined {
-  return db.select().from(charts).where(eq(charts.id, id)).get();
+function getRow(db: AppDb, id: string, ownerId?: string): ChartRow | undefined {
+  const where = ownerId === undefined ? eq(charts.id, id) : and(eq(charts.id, id), eq(charts.ownerId, ownerId));
+  return db.select().from(charts).where(where).get();
 }
 
-function requireRow(db: AppDb, id: string): ChartRow {
-  const row = getRow(db, id);
+function requireRow(db: AppDb, id: string, ownerId?: string): ChartRow {
+  const row = getRow(db, id, ownerId);
   if (!row) throw new NotFoundError(`Chart "${id}" not found. Use list_charts / GET /api/charts to see existing chart ids.`);
   return row;
 }
@@ -103,14 +113,17 @@ export interface CreateChartRequest {
   mapping?: Record<string, string | null>;
   note?: string;
   gauge?: unknown;
+  pattern?: unknown;
 }
 
-export function createChart(db: AppDb, input: CreateChartRequest): ChartRecord {
+export function createChart(db: AppDb, input: CreateChartRequest, ownerId?: string): ChartRecord {
   const gauge = normalizeGauge(input.gauge);
-  const doc = createChartDoc({ ...input, gauge });
+  const pattern = normalizePattern(input.pattern);
+  const doc = createChartDoc({ ...input, gauge, pattern });
   const now = new Date().toISOString();
   const row: ChartRow = {
     id: doc.id,
+    ownerId: ownerId ?? null,
     title: doc.title,
     craft: doc.craft,
     width: doc.width,
@@ -118,6 +131,7 @@ export function createChart(db: AppDb, input: CreateChartRequest): ChartRecord {
     palette: doc.palette,
     cells: doc.cells,
     gauge,
+    pattern,
     version: 1,
     createdAt: now,
     updatedAt: now,
@@ -131,14 +145,13 @@ export function createChart(db: AppDb, input: CreateChartRequest): ChartRecord {
   return toRecord(row);
 }
 
-export function getChart(db: AppDb, id: string): ChartRecord {
-  return toRecord(requireRow(db, id));
+export function getChart(db: AppDb, id: string, ownerId?: string): ChartRecord {
+  return toRecord(requireRow(db, id, ownerId));
 }
 
-export function listCharts(db: AppDb): ChartSummary[] {
-  return db
-    .select()
-    .from(charts)
+export function listCharts(db: AppDb, ownerId?: string): ChartSummary[] {
+  const query = db.select().from(charts);
+  return (ownerId === undefined ? query : query.where(eq(charts.ownerId, ownerId)))
     .orderBy(desc(charts.updatedAt))
     .all()
     .map((row) => {
@@ -154,6 +167,7 @@ export function listCharts(db: AppDb): ChartSummary[] {
         stitches: stats.totalStitches,
         colorsUsed: stats.colorsUsed,
         gauge,
+        pattern: row.pattern ?? null,
         finishedSize: finishedSizeForGrid(row.width, row.height, gauge),
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,
@@ -161,18 +175,24 @@ export function listCharts(db: AppDb): ChartSummary[] {
     });
 }
 
-export function patchChart(db: AppDb, id: string, patch: { title?: string; gauge?: unknown }): ChartRecord {
-  const row = requireRow(db, id);
+export function patchChart(
+  db: AppDb,
+  id: string,
+  patch: { title?: string; gauge?: unknown; pattern?: unknown },
+  ownerId?: string,
+): ChartRecord {
+  const row = requireRow(db, id, ownerId);
   const nextTitle = patch.title === undefined ? row.title : String(patch.title).trim().slice(0, 120);
   if (!nextTitle) throw new ChartError('Title cannot be empty.');
   const nextGauge = 'gauge' in patch ? normalizeGauge(patch.gauge) : (row.gauge ?? null);
+  const nextPattern = 'pattern' in patch ? normalizePattern(patch.pattern) : (row.pattern ?? null);
   const now = new Date().toISOString();
-  db.update(charts).set({ title: nextTitle, gauge: nextGauge, updatedAt: now }).where(eq(charts.id, id)).run();
-  return toRecord({ ...row, title: nextTitle, gauge: nextGauge, updatedAt: now });
+  db.update(charts).set({ title: nextTitle, gauge: nextGauge, pattern: nextPattern, updatedAt: now }).where(eq(charts.id, id)).run();
+  return toRecord({ ...row, title: nextTitle, gauge: nextGauge, pattern: nextPattern, updatedAt: now });
 }
 
-export function deleteChart(db: AppDb, id: string): { ok: true; id: string } {
-  requireRow(db, id);
+export function deleteChart(db: AppDb, id: string, ownerId?: string): { ok: true; id: string } {
+  requireRow(db, id, ownerId);
   db.delete(charts).where(eq(charts.id, id)).run();
   return { ok: true, id };
 }
@@ -182,8 +202,9 @@ export function applyChartOps(
   id: string,
   ops: ChartOp[],
   note?: string,
+  ownerId?: string,
 ): { chart: ChartRecord; applied: number } {
-  const row = requireRow(db, id);
+  const row = requireRow(db, id, ownerId);
   const next = applyOps(toDoc(row), ops);
   const version = row.version + 1;
   const now = new Date().toISOString();
@@ -220,11 +241,13 @@ export interface ReplaceStateRequest {
   palette?: PaletteInputColor[];
   note?: string;
   gauge?: unknown;
+  pattern?: unknown;
 }
 
-export function replaceChartState(db: AppDb, id: string, input: ReplaceStateRequest): ChartRecord {
-  const row = requireRow(db, id);
+export function replaceChartState(db: AppDb, id: string, input: ReplaceStateRequest, ownerId?: string): ChartRecord {
+  const row = requireRow(db, id, ownerId);
   const nextGauge = 'gauge' in input ? normalizeGauge(input.gauge) : (row.gauge ?? null);
+  const nextPattern = 'pattern' in input ? normalizePattern(input.pattern) : (row.pattern ?? null);
   const palette: PaletteColor[] = input.palette ? finalizePalette(input.palette) : row.palette.map((c) => ({ ...c }));
   const rowsInput = input.rows ?? input.symbolRows;
   if (rowsInput !== undefined && input.cells !== undefined) {
@@ -272,18 +295,22 @@ export function replaceChartState(db: AppDb, id: string, input: ReplaceStateRequ
     cells,
     version,
     gauge: nextGauge,
+    pattern: nextPattern,
   };
   db.transaction((tx) => {
-    tx.update(charts).set({ width, height, palette, cells, gauge: nextGauge, version, updatedAt: now }).where(eq(charts.id, id)).run();
+    tx.update(charts)
+      .set({ width, height, palette, cells, gauge: nextGauge, pattern: nextPattern, version, updatedAt: now })
+      .where(eq(charts.id, id))
+      .run();
     tx.insert(chartVersions)
       .values({ chartId: id, version, note: input.note?.slice(0, 200) || 'State replaced', snapshot, createdAt: now })
       .run();
   });
-  return toRecord({ ...row, width, height, palette, cells, gauge: nextGauge, version, updatedAt: now });
+  return toRecord({ ...row, width, height, palette, cells, gauge: nextGauge, pattern: nextPattern, version, updatedAt: now });
 }
 
-export function listVersions(db: AppDb, id: string): VersionSummary[] {
-  requireRow(db, id);
+export function listVersions(db: AppDb, id: string, ownerId?: string): VersionSummary[] {
+  requireRow(db, id, ownerId);
   return db
     .select()
     .from(chartVersions)
@@ -302,8 +329,8 @@ export function listVersions(db: AppDb, id: string): VersionSummary[] {
     });
 }
 
-export function restoreVersion(db: AppDb, id: string, version: number): ChartRecord {
-  const row = requireRow(db, id);
+export function restoreVersion(db: AppDb, id: string, version: number, ownerId?: string): ChartRecord {
+  const row = requireRow(db, id, ownerId);
   const target = db
     .select()
     .from(chartVersions)
@@ -315,7 +342,8 @@ export function restoreVersion(db: AppDb, id: string, version: number): ChartRec
   const newVersion = row.version + 1;
   const now = new Date().toISOString();
   const restoredGauge = snap.gauge === undefined ? (row.gauge ?? null) : normalizeGauge(snap.gauge);
-  const snapshot: ChartDoc = { ...snap, id: row.id, title: row.title, version: newVersion, gauge: restoredGauge };
+  const restoredPattern = snap.pattern === undefined ? (row.pattern ?? null) : normalizePattern(snap.pattern);
+  const snapshot: ChartDoc = { ...snap, id: row.id, title: row.title, version: newVersion, gauge: restoredGauge, pattern: restoredPattern };
   db.transaction((tx) => {
     tx.update(charts)
       .set({
@@ -324,6 +352,7 @@ export function restoreVersion(db: AppDb, id: string, version: number): ChartRec
         palette: snap.palette,
         cells: snap.cells,
         gauge: restoredGauge,
+        pattern: restoredPattern,
         version: newVersion,
         updatedAt: now,
       })
@@ -340,7 +369,40 @@ export function restoreVersion(db: AppDb, id: string, version: number): ChartRec
     palette: snap.palette,
     cells: snap.cells,
     gauge: restoredGauge,
+    pattern: restoredPattern,
     version: newVersion,
     updatedAt: now,
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* Make-mode progress                                                  */
+/* ------------------------------------------------------------------ */
+
+export interface ChartProgressResponse {
+  chartId: string;
+  state: ChartProgress;
+  updatedAt: string | null;
+}
+
+export function getChartProgress(db: AppDb, id: string, ownerId?: string): ChartProgressResponse {
+  const row = requireRow(db, id, ownerId);
+  const stored = db.select().from(chartProgress).where(eq(chartProgress.chartId, id)).get();
+  if (!stored) return { chartId: id, state: defaultProgress(), updatedAt: null };
+  return {
+    chartId: id,
+    state: normalizeProgress(stored.state, (direction) => maxCursorForGrid(row.width, row.height, direction)),
+    updatedAt: stored.updatedAt,
+  };
+}
+
+export function saveChartProgress(db: AppDb, id: string, input: unknown, ownerId?: string): ChartProgressResponse {
+  const row = requireRow(db, id, ownerId);
+  const state = normalizeProgress(input, (direction) => maxCursorForGrid(row.width, row.height, direction));
+  const now = new Date().toISOString();
+  db.insert(chartProgress)
+    .values({ chartId: id, state, updatedAt: now })
+    .onConflictDoUpdate({ target: chartProgress.chartId, set: { state, updatedAt: now } })
+    .run();
+  return { chartId: id, state, updatedAt: now };
 }

@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Check, Copy, Terminal } from 'lucide-react';
+import { Check, Copy, KeyRound, Loader2, Terminal } from 'lucide-react';
+import { api } from '@/lib/api';
 import { cn, copyText } from '@/lib/utils';
 
 const TOOLS = [
@@ -38,14 +39,14 @@ export function defaultApiUrl(): string {
   return origin;
 }
 
-export function mcpConfigJson(entry = __MCP_ENTRY__, apiUrl = defaultApiUrl()): string {
+export function mcpConfigJson(entry = __MCP_ENTRY__, apiUrl = defaultApiUrl(), apiKey = 'sg_...'): string {
   return JSON.stringify(
     {
       mcpServers: {
         stitchgrid: {
           command: 'bun',
           args: ['run', entry],
-          env: { STITCHGRID_API_URL: apiUrl },
+          env: { STITCHGRID_API_URL: apiUrl, STITCHGRID_API_KEY: apiKey },
         },
       },
     },
@@ -57,22 +58,40 @@ export function mcpConfigJson(entry = __MCP_ENTRY__, apiUrl = defaultApiUrl()): 
 export function McpSetup() {
   const [tab, setTab] = useState<TabId>('mcp');
   const [copied, setCopied] = useState(false);
+  const [apiKey, setApiKey] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [keyError, setKeyError] = useState<string | null>(null);
   const apiUrl = defaultApiUrl();
+  const snippetKey = apiKey || 'sg_...';
 
   const snippets: Record<TabId, { label: string; code: string }> = {
-    mcp: { label: 'MCP config — Claude Desktop / Cursor', code: mcpConfigJson(__MCP_ENTRY__, apiUrl) },
+    mcp: { label: 'MCP config — Claude Desktop / Cursor', code: mcpConfigJson(__MCP_ENTRY__, apiUrl, snippetKey) },
     claude: {
       label: 'Claude Code one-liner',
-      code: `claude mcp add stitchgrid -e STITCHGRID_API_URL=${apiUrl} -- bun run "${__MCP_ENTRY__}"`,
+      code: `claude mcp add stitchgrid -e STITCHGRID_API_URL=${apiUrl} -e STITCHGRID_API_KEY=${snippetKey} -- bun run "${__MCP_ENTRY__}"`,
     },
     curl: {
       label: 'REST API — try it now',
       code: `curl -X POST ${apiUrl}/api/charts \\
   -H 'content-type: application/json' \\
+  -H 'authorization: Bearer ${snippetKey}' \\
   -d '{"title":"Sunset fox","craft":"cross-stitch","width":30,"height":30}'`,
     },
   };
   const active = snippets[tab];
+
+  async function createKey() {
+    setCreating(true);
+    setKeyError(null);
+    try {
+      const created = await api.createApiKey('MCP / agent');
+      setApiKey(created.key);
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : 'Could not create an API key.');
+    } finally {
+      setCreating(false);
+    }
+  }
 
   async function onCopy() {
     const ok = await copyText(active.code);
@@ -108,6 +127,19 @@ export function McpSetup() {
           {active.label}
         </div>
       </div>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-paper/60 px-4 py-2.5 text-[11.5px] text-ink-soft">
+        <span className="inline-flex items-center gap-1.5">
+          <KeyRound className="h-3.5 w-3.5 text-teal" />
+          {apiKey
+            ? 'API key ready — it is filled into the snippets below and only shown now.'
+            : 'Agents need an API key. Create one to fill it into the snippets.'}
+        </span>
+        <button type="button" onClick={() => void createKey()} disabled={creating} className="btn btn-outline px-2.5 py-1.5 text-[11.5px]">
+          {creating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
+          {creating ? 'Creating…' : apiKey ? 'Create another key' : 'Create API key'}
+        </button>
+      </div>
+      {keyError && <p className="border-b border-coral/25 bg-coral-soft px-4 py-2 text-xs text-coral-dark">{keyError}</p>}
       <div className="relative">
         <pre className="thin-scroll overflow-x-auto bg-forest px-5 py-5 font-mono text-[12.5px] leading-relaxed text-[#e9f2ee]">
           <code>{active.code}</code>

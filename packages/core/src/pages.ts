@@ -63,10 +63,25 @@ export function planPages(width: number, height: number, pageCols?: number, page
   return { colsPerPage, rowsPerPage, colPages, rowPages, totalPages, pages };
 }
 
-/** Human-friendly caption for a rendered page. */
-export function pageLabelOf(page: PagePlan): string {
-  const rows = page.rowStart === page.rowEnd ? `Row ${page.rowStart}` : `Rows ${page.rowStart}–${page.rowEnd}`;
-  const cols = page.colStart === page.colEnd ? `Col ${page.colStart}` : `Cols ${page.colStart}–${page.colEnd}`;
+export interface PageLabelOptions {
+  /** Full chart width in cells (needed to map slices to printed column numbers). */
+  width: number;
+  /** Full chart height in cells (needed to map slices to printed row numbers). */
+  height: number;
+  startRow?: number;
+  startCol?: number;
+}
+
+/** Human-friendly caption for a rendered page, using printed (Stitch Fiddle) numbering. */
+export function pageLabelOf(page: PagePlan, opts: PageLabelOptions): string {
+  const startRow = Number.isFinite(opts.startRow) ? Math.trunc(opts.startRow!) : 1;
+  const startCol = Number.isFinite(opts.startCol) ? Math.trunc(opts.startCol!) : 1;
+  const rowLo = startRow + opts.height - page.rowEnd;
+  const rowHi = startRow + opts.height - page.rowStart;
+  const colLo = startCol + opts.width - page.colEnd;
+  const colHi = startCol + opts.width - page.colStart;
+  const rows = rowLo === rowHi ? `Row ${rowLo}` : `Rows ${rowLo}–${rowHi}`;
+  const cols = colLo === colHi ? `Col ${colLo}` : `Cols ${colLo}–${colHi}`;
   if (page.totalPages <= 1) return `${rows} · ${cols}`;
   return `Page ${page.page} of ${page.totalPages} · ${rows} · ${cols}`;
 }

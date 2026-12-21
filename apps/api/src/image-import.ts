@@ -6,12 +6,14 @@ import {
   gridFromInput,
   normalizeGauge,
   normalizeHex,
+  normalizePattern,
   resizeRgba,
   type AnalyzeImageOptions,
   type GaugeSpec,
   type ImageCrop,
   type ImportAnalysis,
   type PaletteInputColor,
+  type PatternSettings,
   type RgbaImage,
 } from '@stitchgrid/core';
 
@@ -127,6 +129,7 @@ function parsePalette(value: unknown): PaletteInputColor[] | undefined {
         name: typeof obj.name === 'string' && obj.name.trim() ? obj.name : describeColor(hex),
         hex,
         symbol: typeof obj.symbol === 'string' && obj.symbol.trim() ? obj.symbol : undefined,
+        ...(obj.stitch && typeof obj.stitch === 'object' ? { stitch: obj.stitch as PaletteInputColor['stitch'] } : {}),
       };
     }
     throw new ChartError(`palette[${i}] must be a hex string or { name?, hex } object.`);
@@ -176,6 +179,7 @@ export interface ParsedImportPayload {
   width?: number;
   height?: number;
   gauge?: GaugeSpec | null;
+  pattern?: PatternSettings | null;
   includePreview: boolean;
   proposeParts: boolean;
 }
@@ -253,6 +257,8 @@ export function parseImportPayload(rawBody: unknown): ParsedImportPayload {
   const proposeParts = asBool(get('proposeParts') ?? get('propose_parts') ?? get('parts'), false);
   const gaugeRaw = get('gauge') ?? get('swatch');
   const gauge = gaugeRaw === undefined ? undefined : normalizeGauge(maybeJson(gaugeRaw));
+  const patternRaw = get('pattern');
+  const pattern = patternRaw === undefined ? undefined : normalizePattern(maybeJson(patternRaw));
 
   const analyze: AnalyzeImageOptions = {
     grid: gridInput,
@@ -287,6 +293,7 @@ export function parseImportPayload(rawBody: unknown): ParsedImportPayload {
   const noteRaw = get('note');
   return {
     imageBytes,
+    pattern,
     analyze,
     title: typeof titleRaw === 'string' ? titleRaw : undefined,
     craft: typeof craftRaw === 'string' ? craftRaw : undefined,

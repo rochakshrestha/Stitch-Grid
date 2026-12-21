@@ -8,6 +8,7 @@ import {
   Eye,
   Grid3x3,
   Layers,
+  LogOut,
   Sparkles,
   Wand2,
 } from 'lucide-react';
@@ -18,6 +19,7 @@ import { McpSetup, ToolChips } from '@/components/McpSetup';
 import { ChartCard } from '@/components/ChartCard';
 import { ProjectCard } from '@/components/ProjectCard';
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
 import { cn } from '@/lib/utils';
 
 export const Route = createFileRoute('/')({
@@ -25,6 +27,7 @@ export const Route = createFileRoute('/')({
 });
 
 function HomePage() {
+  const { user, logout } = useAuth();
   const craftsQuery = useQuery({ queryKey: ['crafts'], queryFn: api.listCrafts, staleTime: Infinity });
   const chartsQuery = useQuery({ queryKey: ['charts'], queryFn: api.listCharts });
   const charts = chartsQuery.data?.charts ?? [];
@@ -62,10 +65,24 @@ function HomePage() {
               API docs <ExternalLink className="h-3 w-3" />
             </a>
           </nav>
-          <a href="#new" className="btn btn-dark px-4 py-2 text-[13px]">
-            New chart
-            <ArrowRight className="h-3.5 w-3.5" strokeWidth={2.6} />
-          </a>
+          <div className="flex items-center gap-1.5">
+            <span className="hidden max-w-[180px] truncate text-xs font-medium text-ink-soft lg:inline" title={user.email}>
+              {user.email}
+            </span>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="icon-btn qtip"
+              data-tip={`Sign out · ${user.email}`}
+              aria-label="Sign out"
+            >
+              <LogOut className="h-4 w-4" />
+            </button>
+            <a href="#new" className="btn btn-dark px-4 py-2 text-[13px]">
+              New chart
+              <ArrowRight className="h-3.5 w-3.5" strokeWidth={2.6} />
+            </a>
+          </div>
         </div>
       </header>
 
@@ -89,7 +106,7 @@ function HomePage() {
               do the clicking.
             </h1>
             <p className="mt-7 max-w-xl text-[17px] leading-relaxed text-ink-soft">
-              StitchGrid is a pattern studio for pixel art, cross-stitch, fuse beads and diamond painting — with a{' '}
+              StitchGrid is a pattern studio for pixel art, cross-stitch, fuse beads, diamond painting, knitting and crochet — with a{' '}
               <strong className="font-semibold text-ink">real REST API</strong> and an{' '}
               <strong className="font-semibold text-ink">MCP server</strong> baked in. Draw it yourself, or let any AI agent build,
               preview and refine the chart for you.
@@ -105,7 +122,7 @@ function HomePage() {
               </a>
             </div>
             <div className="mt-8 flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px] font-medium text-ink-soft">
-              {['22 MCP tools', 'Image → pattern import', 'Multi-part projects', 'PNG & SVG export'].map((t) => (
+              {['24 MCP tools', 'Image → pattern import', 'Knitting & crochet', 'PNG, SVG & PDF export'].map((t) => (
                 <span key={t} className="inline-flex items-center gap-1.5">
                   <CheckCircle2 className="h-4 w-4 text-teal" strokeWidth={2.2} />
                   {t}
@@ -313,7 +330,7 @@ function HomePage() {
                 {[
                   {
                     title: '1 · Connect',
-                    body: 'Add the StitchGrid MCP server to Claude Desktop, Claude Code, Cursor or any MCP client — or call the REST API directly. 22 tools cover creating, image/grid import, multi-part projects, drawing, copying/mirroring sections, palettes, history and export.',
+                    body: 'Add the StitchGrid MCP server to Claude Desktop, Claude Code, Cursor or any MCP client — or call the REST API directly. 24 tools cover creating, image/grid import, multi-part projects, drawing, copying/mirroring sections, palettes, pattern checks, history and export.',
                   },
                   {
                     title: '2 · Create, import & draw',

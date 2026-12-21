@@ -1,5 +1,6 @@
 import type {
   ChartOp,
+  ChartProgress,
   ChartRecord,
   ChartSummary,
   CraftDef,
@@ -7,11 +8,14 @@ import type {
   GaugeSpec,
   Instructions,
   PaletteInputColor,
+  PatternCheckResult,
+  PatternSettings,
   VersionSummary,
 } from '@stitchgrid/core';
 
 export type {
   ChartOp,
+  ChartProgress,
   ChartRecord,
   ChartSummary,
   CraftDef,
@@ -19,6 +23,8 @@ export type {
   GaugeSpec,
   Instructions,
   PaletteInputColor,
+  PatternCheckResult,
+  PatternSettings,
   VersionSummary,
 };
 
@@ -131,6 +137,26 @@ export interface ProjectOpResult {
   totalApplied: number;
 }
 
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string | null;
+  createdAt: string;
+}
+
+export interface AuthMe {
+  authEnabled: boolean;
+  user: AuthUser | null;
+}
+
+export interface ApiKeySummary {
+  id: string;
+  name: string;
+  prefix: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
 export interface CreateChartRequest {
   title?: string;
   craft: string;
@@ -147,8 +173,9 @@ export interface CreateChartRequest {
 }
 
 export interface RenderUrlOptions {
-  format?: 'png' | 'svg';
+  format?: 'png' | 'svg' | 'pdf' | 'xlsx' | 'docx';
   cellSize?: number;
+  cells?: boolean;
   grid?: boolean;
   symbols?: boolean;
   numbers?: boolean;
@@ -157,16 +184,26 @@ export interface RenderUrlOptions {
   borderOpacity?: number;
   borderWidth?: number;
   gridOpacity?: number;
+  startRow?: number;
+  startCol?: number;
+  majorEvery?: number;
+  minorEvery?: number;
+  row1?: number;
+  row2?: number;
+  col1?: number;
+  col2?: number;
   pageCols?: number;
   pageRows?: number;
   page?: number;
+  pageSize?: 'a4' | 'letter';
+  orientation?: 'auto' | 'portrait' | 'landscape';
   download?: boolean;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`/api${path}`, init);
+    res = await fetch(`/api${path}`, { credentials: 'same-origin', ...init });
   } catch {
     throw new Error('Cannot reach the StitchGrid API. Is the API server running on port 3001?');
   }
@@ -178,6 +215,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     /* not json */
   }
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/auth/') && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('stitchgrid:unauthorized'));
+    }
     const msg = (data as { error?: string } | null)?.error ?? `${res.status} ${res.statusText}`;
     throw new Error(msg);
   }
@@ -193,11 +233,38 @@ function withJson(method: string, body?: unknown): RequestInit {
 }
 
 export const api = {
+  me: () => request<AuthMe>('/auth/me'),
+  login: (input: { email: string; password: string }) =>
+    request<{ user: AuthUser; expiresAt: string }>('/auth/login', withJson('POST', input)),
+  register: (input: { email: string; password: string; name?: string }) =>
+    request<{ user: AuthUser; expiresAt: string }>('/auth/register', withJson('POST', input)),
+  logout: () => request<{ ok: true }>('/auth/logout', { method: 'POST' }),
+  listApiKeys: () => request<{ apiKeys: ApiKeySummary[] }>('/auth/api-keys'),
+  createApiKey: (name?: string) => request<{ key: string; apiKey: ApiKeySummary }>('/auth/api-keys', withJson('POST', { name })),
+  revokeApiKey: (id: string) => request<{ ok: true; id: string }>(`/auth/api-keys/${id}`, { method: 'DELETE' }),
+
   listCrafts: () => request<{ crafts: CraftDef[] }>('/crafts'),
   listCharts: () => request<{ charts: ChartSummary[] }>('/charts'),
   createChart: (input: CreateChartRequest) => request<ChartRecord>('/charts', withJson('POST', input)),
+  createQrChart: (input: {
+    title?: string;
+    text: string;
+    contentType?: 'text' | 'url' | 'email' | 'phone';
+    errorCorrection?: 'L' | 'M' | 'Q' | 'H';
+    moduleSize?: number;
+    quietZone?: number;
+    craft?: string;
+    leaveLightEmpty?: boolean;
+    darkHex?: string;
+    lightHex?: string;
+    note?: string;
+  }) =>
+    request<ChartRecord & { qr: { content: string; version: number; modules: number; moduleSize: number; quietZone: number; errorCorrection: string } }>(
+      '/charts/qr',
+      withJson('POST', input),
+    ),
   getChart: (id: string) => request<ChartRecord>(`/charts/${id}`),
-  patchChart: (id: string, patch: { title?: string; gauge?: GaugeSpec | null }) =>
+  patchChart: (id: string, patch: { title?: string; gauge?: GaugeSpec | null; pattern?: PatternSettings | null }) =>
     request<ChartRecord>(`/charts/${id}`, withJson('PATCH', patch)),
   deleteChart: (id: string) => request<{ ok: true; id: string }>(`/charts/${id}`, { method: 'DELETE' }),
   ops: (id: string, ops: ChartOp[], note?: string) =>
@@ -207,6 +274,11 @@ export const api = {
     state: { width?: number; height?: number; cells: number[][]; palette?: PaletteInputColor[]; note?: string; gauge?: GaugeSpec | null },
   ) => request<ChartRecord>(`/charts/${id}/state`, withJson('PUT', state)),
   instructions: (id: string) => request<Instructions>(`/charts/${id}/instructions?format=json`),
+  checkPattern: (id: string) => request<PatternCheckResult>(`/charts/${id}/check`),
+  getProgress: (id: string) =>
+    request<{ chartId: string; state: ChartProgress; updatedAt: string | null }>(`/charts/${id}/progress`),
+  saveProgress: (id: string, state: ChartProgress) =>
+    request<{ chartId: string; state: ChartProgress; updatedAt: string }>(`/charts/${id}/progress`, withJson('PUT', state)),
   versions: (id: string) => request<{ versions: VersionSummary[] }>(`/charts/${id}/versions`),
   restore: (id: string, version: number) => request<ChartRecord>(`/charts/${id}/restore/${version}`, { method: 'POST' }),
 
@@ -232,6 +304,7 @@ export function renderUrl(id: string, opts: RenderUrlOptions = {}): string {
   const params = new URLSearchParams();
   if (opts.format) params.set('format', opts.format);
   if (opts.cellSize !== undefined) params.set('cellSize', String(opts.cellSize));
+  if (opts.cells !== undefined) params.set('cells', opts.cells ? '1' : '0');
   if (opts.grid !== undefined) params.set('grid', opts.grid ? '1' : '0');
   if (opts.symbols !== undefined) params.set('symbols', opts.symbols ? '1' : '0');
   if (opts.numbers !== undefined) params.set('numbers', opts.numbers ? '1' : '0');
@@ -240,9 +313,19 @@ export function renderUrl(id: string, opts: RenderUrlOptions = {}): string {
   if (opts.borderOpacity !== undefined) params.set('borderOpacity', String(opts.borderOpacity));
   if (opts.borderWidth !== undefined) params.set('borderWidth', String(opts.borderWidth));
   if (opts.gridOpacity !== undefined) params.set('gridOpacity', String(opts.gridOpacity));
+  if (opts.startRow !== undefined) params.set('startRow', String(opts.startRow));
+  if (opts.startCol !== undefined) params.set('startCol', String(opts.startCol));
+  if (opts.majorEvery !== undefined) params.set('majorEvery', String(opts.majorEvery));
+  if (opts.minorEvery !== undefined) params.set('minorEvery', String(opts.minorEvery));
+  if (opts.row1 !== undefined) params.set('row1', String(opts.row1));
+  if (opts.row2 !== undefined) params.set('row2', String(opts.row2));
+  if (opts.col1 !== undefined) params.set('col1', String(opts.col1));
+  if (opts.col2 !== undefined) params.set('col2', String(opts.col2));
   if (opts.pageCols !== undefined) params.set('pageCols', String(opts.pageCols));
   if (opts.pageRows !== undefined) params.set('pageRows', String(opts.pageRows));
   if (opts.page !== undefined) params.set('page', String(opts.page));
+  if (opts.pageSize) params.set('pageSize', opts.pageSize);
+  if (opts.orientation) params.set('orientation', opts.orientation);
   if (opts.download) params.set('download', '1');
   const qs = params.toString();
   return `/api/charts/${id}/render${qs ? `?${qs}` : ''}`;
@@ -250,6 +333,11 @@ export function renderUrl(id: string, opts: RenderUrlOptions = {}): string {
 
 export function instructionsUrl(id: string, format: 'markdown' | 'text' = 'markdown'): string {
   return `/api/charts/${id}/instructions?format=${format}`;
+}
+
+/** Self-contained offline HTML chart (grid + pattern sheet + interactive Make mode). */
+export function offlineChartUrl(id: string): string {
+  return `/api/charts/${id}/offline?download=1`;
 }
 
 export interface ProjectRenderUrlOptions {

@@ -121,7 +121,7 @@ export function ResizeDialog({ open, onClose, doc, onApply }: ResizeDialogProps)
             <div className="flex items-center gap-2 text-[11px] font-semibold tracking-[0.1em] text-teal uppercase">
               <Frame className="h-3.5 w-3.5" /> Chart settings
             </div>
-            <h2 className="mt-0.5 font-display text-xl font-semibold">Canvas size &amp; borders</h2>
+            <h2 className="mt-0.5 font-display text-xl font-semibold">Rows, columns &amp; canvas size</h2>
             <p className="text-xs text-ink-soft">
               Current size: <span className="font-semibold text-ink">{w} × {h}</span> squares
             </p>

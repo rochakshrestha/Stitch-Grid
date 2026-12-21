@@ -1,4 +1,4 @@
-import { asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq } from 'drizzle-orm';
 import {
   ChartError,
   applyOps,
@@ -12,6 +12,7 @@ import {
   instructionsToText,
   isCraftId,
   normalizeGauge,
+  normalizePattern,
   projectStats,
   type ChartDoc,
   type ChartOp,
@@ -21,6 +22,7 @@ import {
   type GaugeSpec,
   type Instructions,
   type PaletteInputColor,
+  type PatternSettings,
   type ProjectDoc,
   type ProjectPartDoc,
 } from '@stitchgrid/core';
@@ -67,6 +69,7 @@ export interface InlineChartInput {
   symbolRows?: string[];
   mapping?: Record<string, string | null>;
   gauge?: GaugeSpec | null;
+  pattern?: PatternSettings | null;
 }
 
 export interface ProjectPartInput {
@@ -86,6 +89,7 @@ export interface ProjectPartInput {
   symbolRows?: string[];
   mapping?: Record<string, string | null>;
   gauge?: unknown;
+  pattern?: unknown;
 }
 
 export interface CreateProjectRequest {
@@ -142,6 +146,7 @@ function toChartRecord(row: ChartRow): ChartRecord {
     cells: row.cells,
     version: row.version,
     gauge: row.gauge ?? null,
+    pattern: row.pattern ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -158,11 +163,13 @@ function toChartDoc(row: ChartRow): ChartDoc {
     cells: row.cells,
     version: row.version,
     gauge: row.gauge ?? null,
+    pattern: row.pattern ?? null,
   };
 }
 
-function requireProjectRow(db: AppDb, id: string): ProjectRow {
-  const row = db.select().from(projects).where(eq(projects.id, id)).get();
+function requireProjectRow(db: AppDb, id: string, ownerId?: string): ProjectRow {
+  const where = ownerId === undefined ? eq(projects.id, id) : and(eq(projects.id, id), eq(projects.ownerId, ownerId));
+  const row = db.select().from(projects).where(where).get();
   if (!row) throw new NotFoundError(`Project "${id}" not found. Use GET /api/projects to see existing projects.`);
   return row;
 }
@@ -248,7 +255,7 @@ function normalizeSide(value: unknown, label: string): number | null {
 function normalizeCraft(value: unknown): CraftId {
   if (value === undefined || value === null || value === '') return 'pixel';
   if (typeof value !== 'string' || !isCraftId(value)) {
-    throw new ChartError(`Unknown craft "${String(value)}". Choose one of: pixel, cross-stitch, fuse-beads, diamond-painting.`);
+    throw new ChartError(`Unknown craft "${String(value)}". Choose one of: pixel, cross-stitch, fuse-beads, diamond-painting, knitting, crochet.`);
   }
   return value;
 }
@@ -297,6 +304,7 @@ function inlineChartInput(part: ProjectPartInput, defaultCraft: CraftId, default
       symbolRows: src.symbolRows,
       mapping: src.mapping,
       gauge: normalizeGauge(src.gauge),
+      pattern: normalizePattern(src.pattern),
     },
   };
 }
@@ -323,6 +331,7 @@ function prepareParts(
   defaultCraft: CraftId,
   startIndex = 0,
   startBottom = 0,
+  ownerId?: string,
 ): PreparedPart[] {
   if (!Array.isArray(rawParts) || rawParts.length === 0) {
     throw new ChartError('Project needs at least one part (array "parts" with chartId or inline chart data).');
@@ -339,7 +348,8 @@ function prepareParts(
     }
     if (typeof part.chartId === 'string' && part.chartId.trim()) {
       const chartId = part.chartId.trim();
-      const row = db.select().from(charts).where(eq(charts.id, chartId)).get();
+      const chartWhere = ownerId === undefined ? eq(charts.id, chartId) : and(eq(charts.id, chartId), eq(charts.ownerId, ownerId));
+      const row = db.select().from(charts).where(chartWhere).get();
       if (!row) throw new NotFoundError(`Chart "${chartId}" not found.`);
       ensureChartUnattached(db, chartId);
       const placement = resolvePlacement(part.placement, toChartDoc(row), bottom);
@@ -356,7 +366,7 @@ function prepareParts(
   return prepared;
 }
 
-export function createProject(db: AppDb, input: CreateProjectRequest): ProjectView {
+export function createProject(db: AppDb, input: CreateProjectRequest, ownerId?: string): ProjectView {
   if (!input || typeof input !== 'object') throw new ChartError('Request body must be an object.');
   const title = String(input.title ?? 'Untitled project').trim().slice(0, 120) || 'Untitled project';
   const requestedCraft = input.craft === undefined || input.craft === null || input.craft === '' ? null : normalizeCraft(input.craft);
@@ -364,7 +374,7 @@ export function createProject(db: AppDb, input: CreateProjectRequest): ProjectVi
   const sourceWidth = normalizeSide(input.sourceWidth, 'width');
   const sourceHeight = normalizeSide(input.sourceHeight, 'height');
   const gauge = normalizeGauge(input.gauge);
-  const prepared = prepareParts(db, input.parts, title, defaultCraft);
+  const prepared = prepareParts(db, input.parts, title, defaultCraft, 0, 0, ownerId);
   const projectCraft = requestedCraft ?? prepared.find((p) => p.doc)?.doc?.craft ?? defaultCraft;
 
   // Generate a collision-free project id.
@@ -377,6 +387,7 @@ export function createProject(db: AppDb, input: CreateProjectRequest): ProjectVi
   const now = new Date().toISOString();
   const row: ProjectRow = {
     id,
+    ownerId: ownerId ?? null,
     title,
     craft: projectCraft,
     sourceWidth,
@@ -396,6 +407,7 @@ export function createProject(db: AppDb, input: CreateProjectRequest): ProjectVi
         tx.insert(charts)
           .values({
             id: doc.id,
+            ownerId: ownerId ?? null,
             title: doc.title,
             craft: doc.craft,
             width: doc.width,
@@ -403,6 +415,7 @@ export function createProject(db: AppDb, input: CreateProjectRequest): ProjectVi
             palette: doc.palette,
             cells: doc.cells,
             gauge: doc.gauge ?? null,
+            pattern: doc.pattern ?? null,
             version: 1,
             createdAt: now,
             updatedAt: now,
@@ -433,20 +446,20 @@ export function createProject(db: AppDb, input: CreateProjectRequest): ProjectVi
         .run();
     });
   });
-  return getProject(db, id);
+  return getProject(db, id, ownerId);
 }
 
-export function getProject(db: AppDb, id: string): ProjectView {
-  return buildProjectView(db, requireProjectRow(db, id));
+export function getProject(db: AppDb, id: string, ownerId?: string): ProjectView {
+  return buildProjectView(db, requireProjectRow(db, id, ownerId));
 }
 
-export function getProjectDoc(db: AppDb, id: string): { project: ProjectView; doc: ProjectDoc } {
-  const row = requireProjectRow(db, id);
+export function getProjectDoc(db: AppDb, id: string, ownerId?: string): { project: ProjectView; doc: ProjectDoc } {
+  const row = requireProjectRow(db, id, ownerId);
   const view = buildProjectView(db, row);
   return { project: view, doc: buildProjectDoc(row, view.parts) };
 }
 
-export function listProjects(db: AppDb): Array<{
+export function listProjects(db: AppDb, ownerId?: string): Array<{
   id: string;
   title: string;
   craft: CraftId;
@@ -460,9 +473,8 @@ export function listProjects(db: AppDb): Array<{
   createdAt: string;
   updatedAt: string;
 }> {
-  return db
-    .select()
-    .from(projects)
+  const query = db.select().from(projects);
+  return (ownerId === undefined ? query : query.where(eq(projects.ownerId, ownerId)))
     .orderBy(desc(projects.updatedAt))
     .all()
     .map((row) => {
@@ -487,8 +499,8 @@ export function listProjects(db: AppDb): Array<{
     });
 }
 
-export function patchProject(db: AppDb, id: string, patch: { title?: string; gauge?: unknown }): ProjectView {
-  const row = requireProjectRow(db, id);
+export function patchProject(db: AppDb, id: string, patch: { title?: string; gauge?: unknown }, ownerId?: string): ProjectView {
+  const row = requireProjectRow(db, id, ownerId);
   const nextTitle = patch.title === undefined ? row.title : String(patch.title).trim().slice(0, 120);
   if (!nextTitle) throw new ChartError('Title cannot be empty.');
   const nextGauge = 'gauge' in patch ? normalizeGauge(patch.gauge) : (row.gauge ?? null);
@@ -497,15 +509,16 @@ export function patchProject(db: AppDb, id: string, patch: { title?: string; gau
     .set({ title: nextTitle, gauge: nextGauge, version: row.version + 1, updatedAt: now })
     .where(eq(projects.id, id))
     .run();
-  return getProject(db, id);
+  return getProject(db, id, ownerId);
 }
 
 export function deleteProject(
   db: AppDb,
   id: string,
   opts: { keepCharts?: boolean } = {},
+  ownerId?: string,
 ): { ok: true; id: string; deletedCharts: string[] } {
-  const row = requireProjectRow(db, id);
+  const row = requireProjectRow(db, id, ownerId);
   const partRows = getPartRows(db, id);
   const chartIds = partRows.map((p) => p.chart.id);
   db.transaction((tx) => {
@@ -517,8 +530,8 @@ export function deleteProject(
   return { ok: true, id: row.id, deletedCharts: opts.keepCharts ? [] : chartIds };
 }
 
-export function addProjectPart(db: AppDb, projectId: string, input: ProjectPartInput): ProjectView {
-  const project = requireProjectRow(db, projectId);
+export function addProjectPart(db: AppDb, projectId: string, input: ProjectPartInput, ownerId?: string): ProjectView {
+  const project = requireProjectRow(db, projectId, ownerId);
   const existing = getPartRows(db, projectId);
   const bottom = existing.reduce((max, p) => Math.max(max, p.part.y + p.part.height), 0);
   const prepared = prepareParts(
@@ -528,6 +541,7 @@ export function addProjectPart(db: AppDb, projectId: string, input: ProjectPartI
     project.craft as CraftId,
     existing.length,
     bottom,
+    ownerId,
   )[0]!;
   const now = new Date().toISOString();
   db.transaction((tx) => {
@@ -538,6 +552,7 @@ export function addProjectPart(db: AppDb, projectId: string, input: ProjectPartI
       tx.insert(charts)
         .values({
           id: doc.id,
+          ownerId: project.ownerId ?? null,
           title: doc.title,
           craft: doc.craft,
           width: doc.width,
@@ -545,6 +560,7 @@ export function addProjectPart(db: AppDb, projectId: string, input: ProjectPartI
           palette: doc.palette,
           cells: doc.cells,
           gauge: doc.gauge ?? null,
+          pattern: doc.pattern ?? null,
           version: 1,
           createdAt: now,
           updatedAt: now,
@@ -572,7 +588,7 @@ export function addProjectPart(db: AppDb, projectId: string, input: ProjectPartI
       .where(eq(projects.id, projectId))
       .run();
   });
-  return getProject(db, projectId);
+  return getProject(db, projectId, ownerId);
 }
 
 export function patchProjectPart(
@@ -580,8 +596,9 @@ export function patchProjectPart(
   projectId: string,
   chartId: string,
   patch: { label?: string; placement?: PlacementInput },
+  ownerId?: string,
 ): ProjectView {
-  const project = requireProjectRow(db, projectId);
+  const project = requireProjectRow(db, projectId, ownerId);
   const existing = getPartRows(db, projectId).find((p) => p.part.chartId === chartId);
   if (!existing) throw new NotFoundError(`Part "${chartId}" was not found in project "${projectId}".`);
   const part = existing.part;
@@ -619,7 +636,7 @@ export function patchProjectPart(
       .where(eq(projects.id, projectId))
       .run();
   });
-  return getProject(db, projectId);
+  return getProject(db, projectId, ownerId);
 }
 
 export function removeProjectPart(
@@ -627,8 +644,9 @@ export function removeProjectPart(
   projectId: string,
   chartId: string,
   opts: { deleteChart?: boolean } = {},
+  ownerId?: string,
 ): ProjectView {
-  const project = requireProjectRow(db, projectId);
+  const project = requireProjectRow(db, projectId, ownerId);
   const existing = getPartRows(db, projectId).find((p) => p.part.chartId === chartId);
   if (!existing) throw new NotFoundError(`Part "${chartId}" was not found in project "${projectId}".`);
   const now = new Date().toISOString();
@@ -640,7 +658,7 @@ export function removeProjectPart(
       .where(eq(projects.id, projectId))
       .run();
   });
-  return getProject(db, projectId);
+  return getProject(db, projectId, ownerId);
 }
 
 export interface ProjectOpResult {
@@ -659,8 +677,9 @@ export function applyProjectOps(
   projectId: string,
   rawOps: unknown[],
   note?: string,
+  ownerId?: string,
 ): ProjectOpResult {
-  const project = requireProjectRow(db, projectId);
+  const project = requireProjectRow(db, projectId, ownerId);
   if (!Array.isArray(rawOps) || rawOps.length === 0) {
     throw new ChartError('"ops" must be a non-empty array of chart ops, each with a "part" selector (chart id or part label).');
   }
@@ -761,7 +780,7 @@ export function applyProjectOps(
   });
 
   return {
-    project: getProject(db, projectId),
+    project: getProject(db, projectId, ownerId),
     applied: updates.map((u) => ({ chartId: u.chartId, label: u.label, applied: u.applied, version: u.version })),
     totalApplied: rawOps.length,
   };
@@ -785,8 +804,8 @@ export interface ProjectInstructions {
   }>;
 }
 
-export function getProjectInstructions(db: AppDb, id: string): ProjectInstructions {
-  const view = getProject(db, id);
+export function getProjectInstructions(db: AppDb, id: string, ownerId?: string): ProjectInstructions {
+  const view = getProject(db, id, ownerId);
   return {
     project: {
       id: view.id,

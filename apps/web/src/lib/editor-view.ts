@@ -146,19 +146,21 @@ export function saveEditorViewOptions(options: EditorViewOptions): void {
   }
 }
 
-/** Resolve which grid indices should show labels for the chosen numbering mode. */
-export function numberIndexesForMode(count: number, mode: NumberMode, cellSize: number): number[] {
+/** Resolve which internal grid indices should show labels for the chosen numbering mode. */
+export function numberIndexesForMode(count: number, mode: NumberMode, cellSize: number, start = 1): number[] {
   const resolved = mode === 'auto' ? (cellSize >= 14 ? 'all' : 'every5') : mode;
   if (resolved === 'hidden') return [];
   const out: number[] = [];
   for (let n = 1; n <= count; n++) {
+    // Printed labels run from `start` at the working edge (right/bottom) toward the far edge.
+    const label = start + count - n;
     if (resolved === 'all') out.push(n);
     else if (resolved === 'alternate') {
-      if (n % 2 === 1) out.push(n);
+      if (label % 2 === 1) out.push(n);
     } else if (resolved === 'every5') {
-      if (n % 5 === 0) out.push(n);
+      if (label % 5 === 0) out.push(n);
     } else if (resolved === 'every10') {
-      if (n % 10 === 0) out.push(n);
+      if (label % 10 === 0) out.push(n);
     }
   }
   return out;
