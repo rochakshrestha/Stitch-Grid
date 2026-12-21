@@ -92,6 +92,7 @@ import { ShortcutsHelpDialog } from '@/components/ShortcutsHelpDialog';
 import type { Garment } from '@/components/editor/KnitwearSvg';
 import {
   cellsOfColorIds,
+  clampMoveOffset,
   findConnectedCells,
   findDuplicateOffset,
   findPatternMatches,
@@ -204,6 +205,7 @@ function EditorPage() {
   const [helpOpen, setHelpOpen] = useState(false);
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [panning, setPanning] = useState(false);
+  const [pinching, setPinching] = useState(false);
   const [importPending, setImportPending] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [knitOpen, setKnitOpen] = useState(false);
@@ -262,6 +264,11 @@ function EditorPage() {
   cellSizeRef.current = cellSize;
   const spaceHeldRef = useRef(false);
   const panRef = useRef<{ pointerId: number; startX: number; startY: number; scrollLeft: number; scrollTop: number } | null>(null);
+  const touchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const suppressTouchRef = useRef(false);
+  const pinchRef = useRef<{ startDist: number; startCell: number; fx: number; fy: number } | null>(null);
+  const pinchMidRef = useRef({ x: 0, y: 0 });
+  const pinchFrameRef = useRef<number | null>(null);
 
   const applyDoc = useCallback(
     (next: ChartRecord) => {
@@ -554,7 +561,65 @@ function EditorPage() {
     };
   }, []);
 
+  const beginTouchPinch = () => {
+    const vp = viewportRef.current;
+    const pts = [...touchPointersRef.current.values()];
+    if (!vp || pts.length < 2) return;
+    const [a, b] = pts;
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    const midX = (a.x + b.x) / 2;
+    const midY = (a.y + b.y) / 2;
+    const canvas = vp.querySelector<HTMLCanvasElement>('[data-editor-canvas]');
+    const rect = canvas?.getBoundingClientRect();
+    pinchRef.current = {
+      startDist: Math.max(1, dist),
+      startCell: cellSizeRef.current,
+      fx: rect && rect.width > 0 ? (midX - rect.left) / rect.width : 0.5,
+      fy: rect && rect.height > 0 ? (midY - rect.top) / rect.height : 0.5,
+    };
+    suppressTouchRef.current = true;
+    setPinching(true);
+  };
+
+  const updateTouchPinch = (midX: number, midY: number) => {
+    const pinch = pinchRef.current;
+    const vp = viewportRef.current;
+    if (!pinch || !vp) return;
+    const pts = [...touchPointersRef.current.values()];
+    if (pts.length < 2) return;
+    const [a, b] = pts;
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    const next = clampCellSize(pinch.startCell * (dist / pinch.startDist));
+    if (next !== cellSizeRef.current) {
+      cellSizeRef.current = next;
+      setCellSize(next);
+    }
+    pinchMidRef.current = { x: midX, y: midY };
+    if (pinchFrameRef.current !== null) return;
+    pinchFrameRef.current = requestAnimationFrame(() => {
+      pinchFrameRef.current = null;
+      const activePinch = pinchRef.current;
+      const vpNow = viewportRef.current;
+      if (!activePinch || !vpNow) return;
+      const updated = vpNow.querySelector<HTMLCanvasElement>('[data-editor-canvas]');
+      if (!updated) return;
+      const rect = updated.getBoundingClientRect();
+      const mid = pinchMidRef.current;
+      vpNow.scrollLeft += rect.left + activePinch.fx * rect.width - mid.x;
+      vpNow.scrollTop += rect.top + activePinch.fy * rect.height - mid.y;
+    });
+  };
+
   const handleViewportPointerDownCapture = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') {
+      touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (suppressTouchRef.current || touchPointersRef.current.size >= 2) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      if (touchPointersRef.current.size === 2) beginTouchPinch();
+      return;
+    }
     if (e.button !== 1 && !(e.button === 0 && spaceHeldRef.current)) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('button, a, input, textarea, select, [role="dialog"]')) return;
@@ -575,6 +640,47 @@ function EditorPage() {
       scrollTop: vp.scrollTop,
     };
     setPanning(true);
+  };
+
+  const handleViewportPointerMoveCapture = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'touch') return;
+    const touch = touchPointersRef.current;
+    if (!touch.has(e.pointerId)) return;
+    touch.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinchRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+      const pts = [...touch.values()];
+      if (pts.length >= 2) {
+        const [a, b] = pts;
+        updateTouchPinch((a.x + b.x) / 2, (a.y + b.y) / 2);
+      }
+      return;
+    }
+    if (suppressTouchRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
+  const handleViewportPointerEndCapture = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'touch') return;
+    const touch = touchPointersRef.current;
+    touch.delete(e.pointerId);
+    const wasSuppressed = suppressTouchRef.current;
+    if (touch.size < 2 && pinchRef.current) {
+      pinchRef.current = null;
+      if (pinchFrameRef.current !== null) {
+        cancelAnimationFrame(pinchFrameRef.current);
+        pinchFrameRef.current = null;
+      }
+      setPinching(false);
+    }
+    if (touch.size === 0) suppressTouchRef.current = false;
+    if (wasSuppressed) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
   };
 
   const handleViewportPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -1114,22 +1220,17 @@ function EditorPage() {
       const cur = docRef.current;
       const sel = selectionRef.current;
       if (!cur || !sel) return;
+      // Clamp to the grid so moving a selection into an edge stops there instead of clipping stitches.
+      const { dRow: clampedRow, dCol: clampedCol } = clampMoveOffset(sel, cur.width, cur.height, dRow, dCol);
+      if (clampedRow === 0 && clampedCol === 0) return;
       if (isCellsSelection(sel)) {
         if (sel.cells.length === 0) return;
-        const pairs = mapCellKeys(sel.cells, 'move', cur.width, cur.height, dRow, dCol);
-        if (!pairs.some((p) => p.to !== null)) {
-          notify('The selection would leave the grid.', 'error');
-          return;
-        }
+        const pairs = mapCellKeys(sel.cells, 'move', cur.width, cur.height, clampedRow, clampedCol);
         const changes = new Map<string, string | null>();
         for (const p of pairs) changes.set(p.from, null);
         const newKeys: string[] = [];
-        let dropped = 0;
         for (const p of pairs) {
-          if (!p.to) {
-            dropped++;
-            continue;
-          }
+          if (!p.to) continue;
           const [r, c] = parseKey(p.from);
           const idx = cur.cells[r - 1]?.[c - 1] ?? -1;
           if (idx < 0) continue;
@@ -1138,27 +1239,18 @@ function EditorPage() {
         }
         if (newKeys.length === 0 || !applyCellSet(changes, 'Move cells')) return;
         setSelection({ ...sel, cells: newKeys });
-        if (dropped > 0) notify(`${dropped} selected ${dropped === 1 ? 'cell was' : 'cells were'} clipped at the grid edge.`, 'info');
-        return;
-      }
-      const nr1 = sel.row1 + dRow;
-      const nr2 = sel.row2 + dRow;
-      const nc1 = sel.col1 + dCol;
-      const nc2 = sel.col2 + dCol;
-      if (nr2 < 1 || nr1 > cur.height || nc2 < 1 || nc1 > cur.width) {
-        notify('The section would leave the grid.', 'error');
         return;
       }
       const clamped: Selection = {
-        row1: Math.max(1, nr1),
-        col1: Math.max(1, nc1),
-        row2: Math.min(cur.height, nr2),
-        col2: Math.min(cur.width, nc2),
+        row1: sel.row1 + clampedRow,
+        col1: sel.col1 + clampedCol,
+        row2: sel.row2 + clampedRow,
+        col2: sel.col2 + clampedCol,
       };
-      applyOpsAndSave([{ type: 'moveRegion', ...sel, dRow, dCol }], 'Move section');
+      applyOpsAndSave([{ type: 'moveRegion', ...sel, dRow: clampedRow, dCol: clampedCol }], 'Move section');
       setSelection(clamped);
     },
-    [applyCellSet, applyOpsAndSave, notify],
+    [applyCellSet, applyOpsAndSave],
   );
 
   const clearSelection = useCallback(() => {
@@ -2240,60 +2332,18 @@ function EditorPage() {
 
         {/* Canvas viewport */}
         <div className="relative flex min-w-0 flex-1 flex-col">
-          {/* Mobile compact tool + palette strips */}
-          <div className="flex shrink-0 flex-col gap-1 border-b border-line bg-cream px-2 py-1.5 sm:hidden">
-            <div className="thin-scroll flex items-center gap-1 overflow-x-auto pb-0.5">
-              {TOOLS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => selectTool(t.id)}
-                  aria-label={t.label}
-                  aria-pressed={tool === t.id}
-                  className={cn('tool-btn h-8 w-8', tool === t.id && 'tool-btn-active')}
-                >
-                  <t.icon className="h-4 w-4" strokeWidth={2.1} />
-                </button>
-              ))}
-              <span className="mx-0.5 h-5 w-px shrink-0 bg-line" />
-              <button type="button" onClick={() => zoom(1)} className="tool-btn h-8 w-8" aria-label="Zoom in">
-                <ZoomIn className="h-4 w-4" strokeWidth={2.1} />
-              </button>
-              <button type="button" onClick={() => zoom(-1)} className="tool-btn h-8 w-8" aria-label="Zoom out">
-                <ZoomOut className="h-4 w-4" strokeWidth={2.1} />
-              </button>
-              <button type="button" onClick={fitToScreen} className="tool-btn h-8 w-8" aria-label="Fit to screen">
-                <Maximize2 className="h-4 w-4" strokeWidth={2.1} />
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSymbols((v) => !v)}
-                className={cn('tool-btn h-8 w-8', showSymbols && 'tool-btn-active')}
-                aria-label="Toggle symbols"
-                aria-pressed={showSymbols}
-              >
-                <Type className="h-4 w-4" strokeWidth={2.2} />
-              </button>
-            </div>
-            <PaletteRail
-              orientation="horizontal"
-              doc={doc}
-              stats={stats}
-              selectedColorId={currentColor.id}
-              onSelectColor={setSelectedColorId}
-              onOps={applyOpsAndSave}
-              onSelectColorStitches={handlePaletteSelectColor}
-            />
-          </div>
           <div
             ref={viewportRef}
             className={cn(
-              'editor-bg overscroll-contain relative min-h-0 flex-1 overflow-auto',
+              'editor-bg overscroll-contain relative min-h-0 flex-1 touch-none overflow-auto',
               spaceHeld && 'select-none',
               spaceHeld && !panning && '[&_canvas]:!cursor-grab',
               panning && '[&_canvas]:!cursor-grabbing',
             )}
             onPointerDownCapture={handleViewportPointerDownCapture}
+            onPointerMoveCapture={handleViewportPointerMoveCapture}
+            onPointerUpCapture={handleViewportPointerEndCapture}
+            onPointerCancelCapture={handleViewportPointerEndCapture}
             onPointerMove={handleViewportPointerMove}
             onPointerUp={finishViewportPan}
             onPointerCancel={finishViewportPan}
@@ -2383,6 +2433,7 @@ function EditorPage() {
               onPasteAt={handlePasteAt}
               onColorWand={handleColorWand}
               onLiveStroke={setLiveStroke}
+              gestureActive={pinching}
             />
           </div>
 
@@ -2400,6 +2451,54 @@ function EditorPage() {
               </div>
             </div>
           )}
+          </div>
+
+          {/* Mobile bottom toolbox — fixed at the bottom, two non-scrolling rows */}
+          <div
+            className="flex shrink-0 flex-col gap-1 border-t border-line bg-cream px-2 py-1.5 sm:hidden"
+            style={{ paddingBottom: 'max(0.375rem, env(safe-area-inset-bottom))' }}
+          >
+            <div className="grid grid-cols-12 items-center gap-0.5">
+              {TOOLS.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => selectTool(t.id)}
+                  aria-label={t.label}
+                  aria-pressed={tool === t.id}
+                  className={cn('tool-btn h-9 w-full min-w-0 rounded-lg px-0', tool === t.id && 'tool-btn-active')}
+                >
+                  <t.icon className="h-4 w-4" strokeWidth={2.1} />
+                </button>
+              ))}
+              <button type="button" onClick={() => zoom(1)} className="tool-btn h-9 w-full min-w-0 rounded-lg px-0" aria-label="Zoom in">
+                <ZoomIn className="h-4 w-4" strokeWidth={2.1} />
+              </button>
+              <button type="button" onClick={() => zoom(-1)} className="tool-btn h-9 w-full min-w-0 rounded-lg px-0" aria-label="Zoom out">
+                <ZoomOut className="h-4 w-4" strokeWidth={2.1} />
+              </button>
+              <button type="button" onClick={fitToScreen} className="tool-btn h-9 w-full min-w-0 rounded-lg px-0" aria-label="Fit to screen">
+                <Maximize2 className="h-4 w-4" strokeWidth={2.1} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSymbols((v) => !v)}
+                className={cn('tool-btn h-9 w-full min-w-0 rounded-lg px-0', showSymbols && 'tool-btn-active')}
+                aria-label="Toggle symbols"
+                aria-pressed={showSymbols}
+              >
+                <Type className="h-4 w-4" strokeWidth={2.2} />
+              </button>
+            </div>
+            <PaletteRail
+              orientation="horizontal"
+              doc={doc}
+              stats={stats}
+              selectedColorId={currentColor.id}
+              onSelectColor={setSelectedColorId}
+              onOps={applyOpsAndSave}
+              onSelectColorStitches={handlePaletteSelectColor}
+            />
           </div>
         </div>
 
