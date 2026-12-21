@@ -560,7 +560,7 @@ export function createApi(opts: ApiOptions = {}) {
               throw new ChartError(`Unknown craft "${craft}". Choose one of: pixel, cross-stitch, fuse-beads, diamond-painting, knitting, crochet.`);
             }
             const record = charts.createChart(db, {
-              title: parsed.title,
+              title: parsed.title ?? analysis.title,
               craft,
               width: analysis.width,
               height: analysis.height,
@@ -608,7 +608,7 @@ export function createApi(opts: ApiOptions = {}) {
             ...IMPORT_FIELDS_DOC.map((line) => `- ${line}`),
             '- Grid import: `craft`, optional `palette`, and either `cells` (numeric matrix) or `rows` (symbol-grid strings); optional `mapping`.',
             '',
-            'Examples: upload a PNG with multipart form data (`curl -F craft=pixel -F file=@mockup.png .../api/charts/import`), ' +
+            'Examples: upload a PNG or Stitch Fiddle SVG with multipart form data (`curl -F craft=pixel -F file=@mockup.png .../api/charts/import`), ' +
               'or JSON `{ "craft": "pixel", "image": "data:image/png;base64,...", "width": 50, "cellWidth": 9.64, "offsetX": 0 }`, ' +
               'or JSON `{ "craft": "pixel", "title": "Mug", "rows": ["DD..DD", "DDDDDD"] }`.',
           ].join('\n'),
@@ -701,7 +701,7 @@ export function createApi(opts: ApiOptions = {}) {
           tags: ['Import'],
           summary: 'Preview an image → pattern conversion without saving (adjustable grid, sampling, palette & background)',
           description: [
-            'Decodes the uploaded image, detects or applies the grid, samples each cell, detects the dominant palette (or quantizes into your palette) and turns background pixels into empty cells (-1). Returns the grid + palette + cells + symbolRows so you can preview before saving.',
+            'Decodes the uploaded image, detects or applies the grid, samples each cell, detects the dominant palette (or quantizes into your palette) and turns background pixels into empty cells (-1). Stitch Fiddle SVGs with a `<g id="Grid">` rect layer are parsed directly into exact cells/colors. Returns the grid + palette + cells + symbolRows so you can preview before saving.',
             '',
             ...IMPORT_FIELDS_DOC.map((line) => `- ${line}`),
             '',
@@ -868,6 +868,9 @@ export function createApi(opts: ApiOptions = {}) {
             return { error: 'format must be "png", "svg", "pdf", "xlsx" or "docx".' };
           }
           const opts = renderOptionsFromQuery(query);
+          if (format === 'svg' && (query.layout === 'stitchfiddle' || query.layout === 'grid')) {
+            opts.layout = 'stitchfiddle';
+          }
           const slice = sliceFromQuery(query, doc);
           const download = parseBool(query.download, false);
           const base = slugify(doc.title);
@@ -1009,6 +1012,7 @@ export function createApi(opts: ApiOptions = {}) {
           page: t.Optional(t.String({ description: '1-based page to render when splitting; omit to receive a ZIP of pages (PNG/SVG) or one multi-page PDF' })),
           pageSize: t.Optional(t.String({ description: 'PDF page size: "a4" (default) or "letter"' })),
           orientation: t.Optional(t.String({ description: 'PDF orientation: "auto" (default), "portrait" or "landscape"' })),
+          layout: t.Optional(t.String({ description: 'SVG layout: "standard" (default) or "stitchfiddle" (Grid rect layers + rulers, re-importable)' })),
           download: t.Optional(t.String({ description: '1 — send as an attachment' })),
         }),
         detail: {
@@ -1019,6 +1023,7 @@ export function createApi(opts: ApiOptions = {}) {
             'Customize grid/border darkness and thickness, toggle cells/numbers/symbols/legend/title, export a selected area with `row1`/`row2`/`col1`/`col2`, and split large charts into printable pages with `pageCols`/`pageRows`. ' +
             'PNG/SVG splits return a ZIP of page images (or one page image with `page=N`); PDF returns a single vector PDF containing every page (or one page with `page=N`). ' +
             'Set `cells=0` for a legend-only key sheet. `startCol`/`startRow` shift printed numbers and `majorEvery`/`minorEvery` set grid highlight intervals (including PDF). ' +
+            'Add `layout=stitchfiddle` with `format=svg` for a Stitch Fiddle-style layered SVG (`<g id="Grid">` one rect per cell, grid highlights, ruler numbers) that can be re-imported. ' +
             '`format=xlsx` returns a colored Excel workbook (Chart + Legend sheets); `format=docx` returns a Word document with the chart image, legend and written rows.',
         },
       },

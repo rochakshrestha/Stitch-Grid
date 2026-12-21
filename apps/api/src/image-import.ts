@@ -4,9 +4,11 @@ import {
   analyzeImage,
   describeColor,
   gridFromInput,
+  looksLikeSvgText,
   normalizeGauge,
   normalizeHex,
   normalizePattern,
+  parseSvgGrid,
   resizeRgba,
   type AnalyzeImageOptions,
   type GaugeSpec,
@@ -23,7 +25,7 @@ const MAX_INPUT_PIXELS = 60_000_000;
 // stays fast; chart cells are far coarser than this anyway.
 const MAX_ANALYSIS_SIDE = 2400;
 
-/** Decode PNG / JPEG / WebP / GIF / TIFF bytes into raw RGBA pixels via sharp. */
+/** Decode PNG / JPEG / WebP / GIF / TIFF / SVG bytes into raw RGBA pixels via sharp. */
 export async function decodeImage(bytes: Uint8Array): Promise<RgbaImage> {
   if (bytes.length === 0) throw new ChartError('The uploaded image is empty.');
   if (bytes.length > MAX_IMAGE_BYTES) {
@@ -39,7 +41,7 @@ export async function decodeImage(bytes: Uint8Array): Promise<RgbaImage> {
     return resizeRgba(image, MAX_ANALYSIS_SIDE, MAX_ANALYSIS_SIDE);
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
-    throw new ChartError(`Could not decode image (${detail}). Upload a PNG, JPG, WebP, GIF or TIFF file.`);
+    throw new ChartError(`Could not decode image (${detail}). Upload a PNG, JPG, WebP, GIF, TIFF or SVG file.`);
   }
 }
 
@@ -334,6 +336,25 @@ export async function analyzeImportRequest(rawBody: unknown): Promise<{
   const parsed = parseImportPayload(rawBody);
   const bytes = await extractImageBytes(rawBody);
   if (!bytes) return { parsed };
+
+  // Stitch Fiddle-style SVG exports carry an exact `<g id="Grid">` cell layer; parse it
+  // directly instead of rasterizing so margins, rulers and grid lines never interfere.
+  const head = new TextDecoder().decode(bytes.subarray(0, 8192));
+  if (looksLikeSvgText(head)) {
+    const text = new TextDecoder().decode(bytes);
+    const targetPalette = parsed.analyze.palette?.map((c) => ({
+      id: c.id,
+      name: c.name,
+      hex: c.hex,
+      symbol: c.symbol,
+    }));
+    const analysis = parseSvgGrid(text, {
+      maxColors: parsed.analyze.maxColors,
+      palette: targetPalette,
+    });
+    return { parsed, bytes, analysis };
+  }
+
   const image = await decodeImage(bytes);
   const analysis = analyzeImage(image, parsed.analyze);
   return { parsed, bytes, analysis, image };
@@ -341,7 +362,7 @@ export async function analyzeImportRequest(rawBody: unknown): Promise<{
 
 /** Small helper so API docs / tests can describe which fields are accepted. */
 export const IMPORT_FIELDS_DOC = [
-  'Image sources: multipart `file` (PNG/JPG/WebP/GIF/TIFF) or JSON `image` (base64 string or data URL).',
+  'Image sources: multipart `file` (PNG/JPG/WebP/GIF/TIFF or Stitch Fiddle SVG with a `<g id="Grid">` cell layer) or JSON `image` (base64 string or data URL). SVG grids are parsed directly for exact cells and colors.',
   'Grid controls: `offsetX`, `offsetY`, `cellWidth`, `cellHeight`, `cols`/`width`, `rows`/`height` (pixels unless noted; also accepted nested under `grid`). Omit them to auto-detect.',
   'Sampling: `sample: "majority"` (area, default) or `"center"` (nearest pixel at the cell centre).',
   'Colors: `maxColors` (default 12), or `palette: [{name, hex}]` to quantize into a fixed palette.',

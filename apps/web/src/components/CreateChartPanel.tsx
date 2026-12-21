@@ -112,7 +112,7 @@ export function CreateChartPanel({ crafts }: { crafts: CraftDef[] }) {
         <span className="ml-auto hidden items-center gap-1.5 pr-2 text-[11.5px] text-ink-soft xl:inline-flex">
           <Sparkles className="h-3.5 w-3.5 text-coral" />
           {mode === 'image'
-            ? 'Upload a PNG/JPG · adjustable grid overlay · palette preview before saving'
+            ? 'Upload a PNG/JPG or Stitch Fiddle SVG · adjustable grid overlay · palette preview before saving'
             : mode === 'project'
               ? 'Split a cap + cuff mockup into parts · review boxes, labels & grids · create one project'
               : mode === 'qr'
@@ -230,8 +230,6 @@ function QrPreview({ modules, quietZone, darkHex, lightHex }: { modules: boolean
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     canvas.width = px * dpr;
     canvas.height = px * dpr;
-    canvas.style.width = `${px}px`;
-    canvas.style.height = `${px}px`;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -246,7 +244,7 @@ function QrPreview({ modules, quietZone, darkHex, lightHex }: { modules: boolean
       }
     }
   }, [modules, quietZone, darkHex, lightHex]);
-  return <canvas ref={canvasRef} className="rounded-xl border border-line bg-white shadow-pop" aria-label="QR code preview" />;
+  return <canvas ref={canvasRef} className="h-auto w-full max-w-[264px] rounded-xl border border-line bg-white shadow-pop" aria-label="QR code preview" />;
 }
 
 function QrChartPanel({ crafts }: { crafts: CraftDef[] }) {
@@ -544,11 +542,11 @@ function BlankChartForm({ crafts }: { crafts: CraftDef[] }) {
                         <div className="text-sm font-semibold text-ink">{def.name}</div>
                         <div className="mt-0.5 text-[11px] leading-snug text-ink-soft">{def.tagline}</div>
                       </div>
-                      <div className="flex items-center gap-1">
+                      <div className="flex flex-wrap items-center gap-1">
                         {def.defaultPalette.slice(0, 7).map((c) => (
                           <span key={c.id} className="h-2.5 w-2.5 rounded-[3px] ring-1 ring-black/10" style={{ background: c.hex }} />
                         ))}
-                        <span className="ml-1 text-[10px] font-medium text-ink-soft/80">
+                        <span className="ml-0.5 text-[10px] font-medium text-ink-soft/80">
                           {def.defaultPalette.length} colors · {def.defaultSize.width}×{def.defaultSize.height}
                         </span>
                       </div>

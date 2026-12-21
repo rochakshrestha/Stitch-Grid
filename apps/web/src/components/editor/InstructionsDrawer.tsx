@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useHotkey } from '@tanstack/react-hotkeys';
 import { Check, Copy, Download, FileText, Loader2, Save, X } from 'lucide-react';
 import { usesStitchSemantics, type ChartRecord, type PatternMode } from '@stitchgrid/core';
 import { api, instructionsUrl, type Instructions } from '@/lib/api';
@@ -56,14 +57,7 @@ export function InstructionsDrawer({ open, onClose, doc, onDocChange }: Instruct
     }
   }
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  useHotkey('Escape', onClose, { enabled: open });
 
   if (!open) return null;
   const ins = query.data as Instructions | undefined;

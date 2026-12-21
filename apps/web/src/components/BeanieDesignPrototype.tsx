@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Link } from '@tanstack/react-router';
+import { useHotkeys } from '@tanstack/react-hotkeys';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -816,42 +817,39 @@ export function BeanieDesignPrototype() {
   );
 
   // Arrow keys nudge the selected placement one square (Shift = 5 squares).
-  useEffect(() => {
-    if (step !== 3) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') return;
-      const el = document.activeElement as HTMLElement | null;
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)) return;
-      if (!selectedResolved || !planInfo.ok || previewMove) return;
-      const dirs: Record<string, [number, number]> = {
-        ArrowLeft: [-1, 0],
-        ArrowRight: [1, 0],
-        ArrowUp: [0, -1],
-        ArrowDown: [0, 1],
-      };
-      const dir = dirs[e.key];
-      if (!dir) return;
-      e.preventDefault();
-      const amount = e.shiftKey ? 5 : 1;
-      const { plan } = planInfo;
-      const maxRow = Math.max(0, plan.rows - selectedResolved.height);
-      const nextCol = dir[0] !== 0 ? wrapIndex(selectedResolved.col + dir[0] * amount, plan.cols) : selectedResolved.col;
-      const nextRow = clamp(selectedResolved.row + dir[1] * amount, 0, maxRow);
-      const targetId = selectedResolved.id;
-      const groupId = selectedResolved.repeatGroupId;
-      setPlacements((prev) =>
-        prev.map((p) => {
-          if (p.id === targetId) {
-            return { ...p, col: nextCol, row: nextRow, repeatGroupId: undefined, repeatCount: undefined };
-          }
-          if (groupId && p.repeatGroupId === groupId) return { ...p, repeatGroupId: undefined, repeatCount: undefined };
-          return p;
-        }),
-      );
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [step, selectedResolved, planInfo, previewMove]);
+  const nudgeSelected = (dx: number, dy: number, amount: number) => {
+    if (!selectedResolved || !planInfo.ok) return;
+    const { plan } = planInfo;
+    const maxRow = Math.max(0, plan.rows - selectedResolved.height);
+    const nextCol = dx !== 0 ? wrapIndex(selectedResolved.col + dx * amount, plan.cols) : selectedResolved.col;
+    const nextRow = clamp(selectedResolved.row + dy * amount, 0, maxRow);
+    const targetId = selectedResolved.id;
+    const groupId = selectedResolved.repeatGroupId;
+    setPlacements((prev) =>
+      prev.map((p) => {
+        if (p.id === targetId) {
+          return { ...p, col: nextCol, row: nextRow, repeatGroupId: undefined, repeatCount: undefined };
+        }
+        if (groupId && p.repeatGroupId === groupId) return { ...p, repeatGroupId: undefined, repeatCount: undefined };
+        return p;
+      }),
+    );
+  };
+
+  const canNudge = step === 3 && !!selectedResolved && planInfo.ok && !previewMove;
+  useHotkeys(
+    [
+      { hotkey: 'ArrowLeft', callback: () => nudgeSelected(-1, 0, 1) },
+      { hotkey: 'ArrowRight', callback: () => nudgeSelected(1, 0, 1) },
+      { hotkey: 'ArrowUp', callback: () => nudgeSelected(0, -1, 1) },
+      { hotkey: 'ArrowDown', callback: () => nudgeSelected(0, 1, 1) },
+      { hotkey: 'Shift+ArrowLeft', callback: () => nudgeSelected(-1, 0, 5) },
+      { hotkey: 'Shift+ArrowRight', callback: () => nudgeSelected(1, 0, 5) },
+      { hotkey: 'Shift+ArrowUp', callback: () => nudgeSelected(0, -1, 5) },
+      { hotkey: 'Shift+ArrowDown', callback: () => nudgeSelected(0, 1, 5) },
+    ],
+    { enabled: canNudge, ignoreInputs: true, stopPropagation: false, conflictBehavior: 'allow' },
+  );
 
   /* ------------------------------ Step 2 handlers ------------------------------ */
 

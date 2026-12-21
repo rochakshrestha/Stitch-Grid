@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
+import { useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
 import {
   ArrowLeft,
   BookOpen,
@@ -10,6 +11,7 @@ import {
   Columns3,
   Eye,
   EyeOff,
+  Keyboard,
   Loader2,
   Maximize2,
   Minus,
@@ -33,7 +35,10 @@ import {
 import { api, offlineChartUrl } from '@/lib/api';
 import { cursorLabel, markedCount, maxCursorFor } from '@/lib/make';
 import { MakeCanvas } from '@/components/make/MakeCanvas';
+import { ShortcutsHelpDialog } from '@/components/ShortcutsHelpDialog';
+import { makeShortcutGroups } from '@/lib/shortcuts';
 import { CRAFT_META, cn, contrastText } from '@/lib/utils';
+import { wheelZoomFactor } from '@/lib/zoom';
 
 interface MakeModeProps {
   chartId: string;
@@ -92,8 +97,11 @@ export function MakeMode({ chartId }: MakeModeProps) {
   const [cellSize, setCellSize] = useState(26);
   const [showSymbols, setShowSymbols] = useState(true);
   const [instructionsOpen, setInstructionsOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'local'>('idle');
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const cellSizeRef = useRef(cellSize);
+  cellSizeRef.current = cellSize;
   const saveTimer = useRef<number | null>(null);
   const loadedChartRef = useRef<string | null>(null);
 
@@ -213,28 +221,52 @@ export function MakeMode({ chartId }: MakeModeProps) {
   }, [doc, fitToView]);
 
   // Keyboard navigation.
+  useHotkeys(
+    [
+      { hotkey: 'ArrowRight', callback: () => setCursor(progress.cursor + 1) },
+      { hotkey: 'ArrowDown', callback: () => setCursor(progress.cursor + 1) },
+      { hotkey: 'ArrowLeft', callback: () => setCursor(progress.cursor - 1) },
+      { hotkey: 'ArrowUp', callback: () => setCursor(progress.cursor - 1) },
+      { hotkey: 'Home', callback: () => setCursor(1) },
+      { hotkey: 'End', callback: () => setCursor(maxCursor) },
+    ],
+    { enabled: loaded && !helpOpen, ignoreInputs: true, stopPropagation: false, conflictBehavior: 'allow' },
+  );
+
+  useHotkey(
+    '?',
+    () => setHelpOpen(true),
+    { enabled: loaded && !helpOpen, ignoreInputs: true, conflictBehavior: 'allow' },
+  );
+
+  // Trackpad pinch / Ctrl(⌘)+scroll zoom, anchored at the pointer.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
-      if (!loaded) return;
-      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
-        e.preventDefault();
-        setCursor(progress.cursor + 1);
-      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        setCursor(progress.cursor - 1);
-      } else if (e.key === 'Home') {
-        e.preventDefault();
-        setCursor(1);
-      } else if (e.key === 'End') {
-        e.preventDefault();
-        setCursor(maxCursor);
-      }
+    const vp = scrollRef.current;
+    if (!vp) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const canvas = vp.querySelector<HTMLCanvasElement>('[data-make-canvas]');
+      const rect = canvas?.getBoundingClientRect();
+      const fx = rect && rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+      const fy = rect && rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+      const current = cellSizeRef.current;
+      const next = Math.max(4, Math.min(72, Math.round(current * wheelZoomFactor(e.deltaY, e.deltaMode) * 100) / 100));
+      if (next === current) return;
+      cellSizeRef.current = next;
+      setCellSize(next);
+      if (!canvas || !rect) return;
+      requestAnimationFrame(() => {
+        const updated = vp.querySelector<HTMLCanvasElement>('[data-make-canvas]');
+        if (!updated) return;
+        const nextRect = updated.getBoundingClientRect();
+        vp.scrollLeft += nextRect.left + fx * nextRect.width - e.clientX;
+        vp.scrollTop += nextRect.top + fy * nextRect.height - e.clientY;
+      });
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [loaded, progress.cursor, setCursor, maxCursor]);
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    return () => vp.removeEventListener('wheel', onWheel);
+  }, [loaded]);
 
   if (chartQuery.isLoading || (!doc && !chartQuery.isError)) {
     return (
@@ -316,7 +348,7 @@ export function MakeMode({ chartId }: MakeModeProps) {
     saveState === 'saving' ? 'Saving…' : saveState === 'saved' ? 'Saved' : saveState === 'local' ? 'Saved on this device' : 'Ready';
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-paper text-ink">
+    <div className="flex h-dvh flex-col overflow-hidden bg-paper text-ink">
       {/* Header */}
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-cream px-3 sm:px-4">
         <Link
@@ -333,8 +365,8 @@ export function MakeMode({ chartId }: MakeModeProps) {
             <h1 className="truncate font-display text-[17px] leading-tight font-semibold">{doc.title}</h1>
             <span className={cn('pill hidden sm:inline-flex', meta.chipClass)}>{meta.short}</span>
           </div>
-          <div className="flex items-center gap-2 text-[11px] text-ink-soft">
-            <span>
+          <div className="flex items-center gap-2 truncate text-[11px] text-ink-soft">
+            <span className="truncate">
               Make mode · {cursorLabel(progress.direction, progress.cursor, progress.start)}
             </span>
             <span className="hidden items-center gap-1 md:inline-flex">
@@ -356,6 +388,15 @@ export function MakeMode({ chartId }: MakeModeProps) {
         >
           {savedLabel}
         </span>
+        <button
+          type="button"
+          onClick={() => setHelpOpen(true)}
+          className="icon-btn qtip"
+          data-tip="Keyboard shortcuts · ?"
+          aria-label="Keyboard shortcuts"
+        >
+          <Keyboard className="h-4 w-4" />
+        </button>
         <a
           href={offlineChartUrl(chartId)}
           className="icon-btn qtip"
@@ -379,7 +420,7 @@ export function MakeMode({ chartId }: MakeModeProps) {
 
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
         {/* Controls */}
-        <aside className="thin-scroll flex max-h-[42vh] w-full shrink-0 flex-col gap-3.5 overflow-y-auto border-b border-line bg-cream p-4 lg:max-h-none lg:w-[292px] lg:border-r lg:border-b-0">
+        <aside className="thin-scroll flex max-h-[34dvh] w-full shrink-0 flex-col gap-3.5 overflow-y-auto border-b border-line bg-cream p-3 sm:p-4 lg:max-h-none lg:w-[292px] lg:border-r lg:border-b-0">
           <section className="rounded-2xl border border-line bg-white/70 p-3.5">
             <div className="flex items-center justify-between">
               <h2 className="text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">Follow along</h2>
@@ -593,8 +634,8 @@ export function MakeMode({ chartId }: MakeModeProps) {
               </button>
             </div>
           </div>
-          <div ref={scrollRef} className="editor-bg thin-scroll relative min-h-0 flex-1 overflow-auto">
-            <div className="flex min-h-full w-max min-w-full items-center justify-center p-6">
+          <div ref={scrollRef} className="editor-bg thin-scroll overscroll-contain relative min-h-0 flex-1 overflow-auto">
+            <div className="flex min-h-full w-max min-w-full items-center justify-center p-3 sm:p-6">
               {loaded ? (
                 <MakeCanvas
                   doc={doc}
@@ -756,6 +797,12 @@ export function MakeMode({ chartId }: MakeModeProps) {
           </div>
         </aside>
       </div>
+      <ShortcutsHelpDialog
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        groups={makeShortcutGroups}
+        subtitle="Make mode navigation and trackpad gestures."
+      />
     </div>
   );
 }

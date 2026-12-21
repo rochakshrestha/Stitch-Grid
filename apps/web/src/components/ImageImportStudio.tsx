@@ -17,6 +17,7 @@ import {
   analyzeImage,
   cropRgba,
   detectGrid,
+  parseSvgGrid,
   type AnalyzeImageOptions,
   type GaugeSpec,
   type GridSpec,
@@ -76,6 +77,35 @@ function clamp(n: number, min: number, max: number): number {
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+/** Build a clean per-cell raster so an imported SVG grid can reuse the live preview + palette controls. */
+function svgAnalysisToRaster(analysis: ImportAnalysis): { image: RgbaImage; cellPx: number } {
+  const cellPx = Math.max(1, Math.min(12, Math.floor(MAX_ANALYSIS_SIDE / Math.max(analysis.width, analysis.height))));
+  const width = analysis.width * cellPx;
+  const height = analysis.height * cellPx;
+  const data = new Uint8ClampedArray(width * height * 4);
+  const paletteRgb = analysis.palette.map((c) => {
+    const n = Number.parseInt(c.hex.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255] as const;
+  });
+  for (let r = 0; r < analysis.height; r++) {
+    for (let c = 0; c < analysis.width; c++) {
+      const v = analysis.cells[r]?.[c] ?? -1;
+      if (v < 0 || !paletteRgb[v]) continue;
+      const [pr, pg, pb] = paletteRgb[v]!;
+      for (let y = r * cellPx; y < (r + 1) * cellPx; y++) {
+        for (let x = c * cellPx; x < (c + 1) * cellPx; x++) {
+          const i = (y * width + x) * 4;
+          data[i] = pr;
+          data[i + 1] = pg;
+          data[i + 2] = pb;
+          data[i + 3] = 255;
+        }
+      }
+    }
+  }
+  return { image: { width, height, data }, cellPx };
 }
 
 async function fileToRgba(file: File): Promise<RgbaImage> {
@@ -265,13 +295,36 @@ export function ImageImportStudio({
 
   const loadFile = useCallback(
     async (file: File) => {
-      if (!file.type.startsWith('image/') && !/\.(png|jpe?g|webp|gif|bmp|tiff?)$/i.test(file.name)) {
-        setFileError('Please choose an image file (PNG, JPG or WebP).');
+      const isSvg = file.type === 'image/svg+xml' || /\.svg$/i.test(file.name);
+      if (
+        !isSvg &&
+        !file.type.startsWith('image/') &&
+        !/\.(png|jpe?g|webp|gif|bmp|tiff?)$/i.test(file.name)
+      ) {
+        setFileError('Please choose an image file (PNG, JPG, WebP) or a Stitch Fiddle SVG.');
         return;
       }
       setLoadingFile(true);
       setFileError(null);
       try {
+        if (isSvg) {
+          const parsed = parseSvgGrid(await file.text());
+          const { image: img, cellPx } = svgAnalysisToRaster(parsed);
+          const full: ImageCrop = { x: 0, y: 0, width: img.width, height: img.height };
+          cacheRef.current = null;
+          setSource(img);
+          setFileName(file.name);
+          setCrop(full);
+          updateDragRect(null);
+          setGrid({ offsetX: 0, offsetY: 0, cellWidth: cellPx, cellHeight: cellPx, cols: parsed.width, rows: parsed.height });
+          setSample('center');
+          // SVG cells are exact fills; transparent cells stay empty and filled border cells must not be removed.
+          setBackgroundMode('keep');
+          setPaletteMode('detect');
+          setMaxColors(Math.max(2, Math.min(64, Math.max(12, parsed.palette.length))));
+          setBgTolerance(36);
+          return;
+        }
         const img = await fileToRgba(file);
         const full: ImageCrop = { x: 0, y: 0, width: img.width, height: img.height };
         cacheRef.current = null;
@@ -663,7 +716,7 @@ export function ImageImportStudio({
             </button>
           )}
         </div>
-        <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/tiff" className="hidden" onChange={handleFileInput} />
+        <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/tiff,image/svg+xml,.svg" className="hidden" onChange={handleFileInput} />
 
         {!source ? (
           <div
@@ -688,14 +741,14 @@ export function ImageImportStudio({
                 <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-coral-soft text-coral-dark">
                   <Upload className="h-6 w-6" strokeWidth={2.2} />
                 </span>
-                <h3 className="mt-4 font-display text-xl font-semibold">Drop a mockup image here</h3>
+                <h3 className="mt-4 font-display text-xl font-semibold">Drop a mockup image or SVG here</h3>
                 <p className="mt-1 max-w-sm text-[13px] leading-relaxed text-ink-soft">
-                  PNG, JPG or WebP. StitchGrid detects the cell grid and colors, turns the background into empty cells, and lets you nudge
-                  or crop before saving — a live preview updates as you go.
+                  PNG, JPG, WebP, or a Stitch Fiddle SVG export. StitchGrid detects the cell grid and colors — or reads the SVG
+                  <span className="font-mono"> Grid </span> layer exactly — and lets you nudge or crop before saving.
                 </p>
                 <button type="button" onClick={() => fileInputRef.current?.click()} className="btn btn-primary mt-4 px-4 py-2.5 text-[13px]">
                   <ImageIcon className="h-4 w-4" />
-                  Choose image
+                  Choose image or SVG
                 </button>
                 <p className="mt-3 text-[11px] text-ink-soft/75">Stays on this machine · max ~30 MB</p>
               </>
@@ -803,6 +856,7 @@ export function ImageImportStudio({
             </p>
             <ul className="mt-3 space-y-2 text-[12.5px] text-ink-soft">
               {[
+                'Drop a Stitch Fiddle SVG export to import its Grid layer exactly (cells, palette and empty cells).',
                 'Drag on the source image to import only the cap body or cuff from a mixed mockup.',
                 'Auto-suggested columns, rows, cell size and offset — nudge any value or choose majority vs centre sampling.',
                 'Dominant palette detection (or quantize into this chart’s existing palette).',

@@ -22,6 +22,8 @@ export interface InstructionRow {
   used?: number;
   /** Stitches produced for the next row (stitch-aware charts). */
   produced?: number;
+  /** used − previous row's produced (null for the first row and non-stitch-aware charts). */
+  diff?: number | null;
   /** Human label, e.g. "Row 1", "Rnd 2", "Diagonal 3". */
   label?: string;
   /** Working direction for stitch-aware patterns. */
@@ -246,6 +248,13 @@ export function generateInstructions(doc: ChartDoc): Instructions {
     notes.push('Stitch keys, consumption and production are editable in the palette — use them to keep increases and decreases balanced.');
   }
   if (pattern.notes) notes.push(pattern.notes);
+
+  let previousProduced: number | null = null;
+  for (const row of rows) {
+    if (row.produced === undefined) continue;
+    row.diff = previousProduced === null ? null : (row.used ?? 0) - previousProduced;
+    previousProduced = row.produced;
+  }
 
   return {
     title: doc.title,

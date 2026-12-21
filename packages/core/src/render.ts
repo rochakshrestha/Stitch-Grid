@@ -42,6 +42,12 @@ export interface RenderOptions {
   slice?: RenderSlice;
   /** Optional caption drawn under the title (e.g. "Page 1 of 4 · Rows 1–15 · Cols 1–15"). */
   pageLabel?: string;
+  /**
+   * SVG layout. `standard` (default) is the styled chart sheet. `stitchfiddle` emits
+   * Stitch Fiddle-style layers (`Grid` rects, grid line highlights, ruler numbers)
+   * that can be re-imported losslessly by StitchGrid or opened in vector editors.
+   */
+  layout?: 'standard' | 'stitchfiddle';
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -66,6 +72,7 @@ const FONT = "'DM Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif";
 
 /** Render a chart as a standalone SVG string (chart image + numbered grid + legend). */
 export function renderChartSVG(doc: ChartDoc, opts: RenderOptions = {}): string {
+  if (opts.layout === 'stitchfiddle') return renderStitchFiddleSVG(doc, opts);
   const craft = CRAFTS[doc.craft];
   const cell = Math.max(8, Math.min(80, Math.round(opts.cellSize ?? 28)));
   const showCells = opts.showCells !== false;
@@ -246,6 +253,145 @@ export function renderChartSVG(doc: ChartDoc, opts: RenderOptions = {}): string 
 
   parts.push('</svg>');
   return parts.join('');
+}
+
+/**
+ * Render a chart in Stitch Fiddle's layered SVG layout: one `<rect>` per cell in
+ * `<g id="Grid">`, optional grid highlights and numbered rulers in separate groups.
+ * Empty cells are emitted with `fill="none"` so the full grid geometry round-trips.
+ */
+export function renderStitchFiddleSVG(doc: ChartDoc, opts: RenderOptions = {}): string {
+  const cell = clamp(Math.round(opts.cellSize ?? 32), 8, 80);
+  const showCells = opts.showCells !== false;
+  const showGrid = opts.showGrid !== false && showCells;
+  const showNumbers = opts.showNumbers !== false;
+  const showSymbols = opts.showSymbols ?? CRAFTS[doc.craft].showSymbols;
+  const startCol = Number.isFinite(opts.startCol) ? Math.trunc(opts.startCol!) : 1;
+  const startRow = Number.isFinite(opts.startRow) ? Math.trunc(opts.startRow!) : 1;
+  const majorEvery = opts.majorEvery === undefined ? 10 : Math.max(0, Math.trunc(opts.majorEvery));
+  const minorEvery = opts.minorEvery === undefined ? 5 : Math.max(0, Math.trunc(opts.minorEvery));
+  const gridOpacity = clamp(opts.gridOpacity ?? 1, 0, 2);
+
+  const slice = opts.slice;
+  const colStart = clamp(Math.floor(slice?.colStart ?? 1), 1, doc.width);
+  const colEnd = clamp(Math.floor(slice?.colEnd ?? doc.width), colStart, doc.width);
+  const rowStart = clamp(Math.floor(slice?.rowStart ?? 1), 1, doc.height);
+  const rowEnd = clamp(Math.floor(slice?.rowEnd ?? doc.height), rowStart, doc.height);
+  const cols = colEnd - colStart + 1;
+  const rows = rowEnd - rowStart + 1;
+
+  const pad = cell;
+  const originX = pad;
+  const originY = pad;
+  const gridW = cols * cell;
+  const gridH = rows * cell;
+  const totalW = gridW + pad * 2;
+  const totalH = gridH + pad * 2;
+  const strokeWidth = Math.max(0.5, Math.round((cell / 30) * 1000) / 1000);
+  const labelSize = Math.max(8, Math.round(cell * 0.4 * 100) / 100);
+  const title = esc(doc.title || 'StitchGrid chart');
+
+  const parts: string[] = [];
+  parts.push('<?xml version="1.0" encoding="utf-8" ?>');
+  parts.push('<!-- Created with StitchGrid -->');
+  parts.push(
+    `<svg version="1.1" xmlns="http://www.w3.org/2000/svg" width="${totalW}" height="${totalH}" viewBox="0 0 ${totalW} ${totalH}">`,
+  );
+  parts.push(`<title>${title}</title>`);
+  parts.push(`<desc>${title}</desc>`);
+
+  // Cell layer — one rect per cell, including empty cells with fill="none".
+  parts.push('<g id="Grid">');
+  for (let r = rowStart; r <= rowEnd; r++) {
+    for (let c = colStart; c <= colEnd; c++) {
+      const v = doc.cells[r - 1]![c - 1]!;
+      const fill = v >= 0 && v < doc.palette.length ? doc.palette[v]!.hex : 'none';
+      const x = originX + (c - colStart) * cell;
+      const y = originY + (r - rowStart) * cell;
+      const strokeAttrs = showGrid && gridOpacity > 0 ? ` stroke="#dddddd" stroke-width="${strokeWidth}"` : '';
+      parts.push(`<rect x="${x}" y="${y}" width="${cell}" height="${cell}" fill="${fill}"${strokeAttrs}/>`);
+    }
+  }
+  parts.push('</g>');
+
+  // Major/minor guide highlights, kept out of the Grid layer so importers ignore them.
+  if (showGrid && gridOpacity > 0 && (majorEvery > 0 || minorEvery > 0)) {
+    const lines: string[] = [];
+    const highlightWidth = Math.max(1, strokeWidth * 2);
+    const addLine = (x1: number, y1: number, x2: number, y2: number, index: number) => {
+      const major = majorEvery > 0 && index % majorEvery === 0;
+      const minor = minorEvery > 0 && index % minorEvery === 0;
+      if (!major && !minor) return;
+      const stroke = major ? '#000000' : '#aaaaaa';
+      const opacity = clamp((major ? 0.65 : 0.4) * gridOpacity, 0, 1);
+      lines.push(
+        `<line x1="${roundSvg(x1)}" y1="${roundSvg(y1)}" x2="${roundSvg(x2)}" y2="${roundSvg(y2)}" stroke-linecap="none" stroke="${stroke}" stroke-opacity="${roundSvg(opacity)}" stroke-width="${highlightWidth}"/>`,
+      );
+    };
+    for (let i = 1; i < cols; i++) {
+      const x = originX + i * cell;
+      addLine(x, originY, x, originY + gridH, i);
+    }
+    for (let i = 1; i < rows; i++) {
+      const y = originY + i * cell;
+      addLine(originX, y, originX + gridW, y, i);
+    }
+    if (lines.length > 0) {
+      parts.push('<g id="Grid_line_highlights">');
+      parts.push(...lines);
+      parts.push('</g>');
+    }
+  }
+
+  if (showCells && showSymbols && cell >= 10) {
+    const fs = Math.max(8, cell * 0.52);
+    const symbols: string[] = [];
+    for (let r = rowStart; r <= rowEnd; r++) {
+      for (let c = colStart; c <= colEnd; c++) {
+        const v = doc.cells[r - 1]![c - 1]!;
+        if (v < 0 || v >= doc.palette.length) continue;
+        const color = doc.palette[v]!;
+        const x = originX + (c - colStart) * cell + cell / 2;
+        const y = originY + (r - rowStart) * cell + cell / 2 + fs * 0.36;
+        symbols.push(
+          `<text x="${roundSvg(x)}" y="${roundSvg(y)}" font-family="Arial" font-size="${roundSvg(fs)}" font-weight="700" text-anchor="middle" fill="${luminance(color.hex) > 0.62 ? '#111827' : '#ffffff'}">${esc(color.symbol)}</text>`,
+        );
+      }
+    }
+    if (symbols.length > 0) {
+      parts.push('<g id="Symbols">');
+      parts.push(...symbols);
+      parts.push('</g>');
+    }
+  }
+
+  if (showNumbers) {
+    const numbers: string[] = [];
+    for (let c = colStart; c <= colEnd; c++) {
+      const x = originX + (c - colStart) * cell + cell / 2;
+      const label = gridColLabel(c, doc.width, startCol);
+      numbers.push(`<text x="${roundSvg(x)}" y="${roundSvg(originY - labelSize * 0.45)}" text-anchor="middle" fill="#000000" font-family="Arial" font-size="${labelSize}">${label}</text>`);
+      numbers.push(`<text x="${roundSvg(x)}" y="${roundSvg(totalH - pad + labelSize)}" text-anchor="middle" fill="#000000" font-family="Arial" font-size="${labelSize}">${label}</text>`);
+    }
+    for (let r = rowStart; r <= rowEnd; r++) {
+      const y = originY + (r - rowStart) * cell + cell / 2 + labelSize * 0.36;
+      const label = gridRowLabel(r, doc.height, startRow);
+      numbers.push(`<text x="${roundSvg(originX / 2)}" y="${roundSvg(y)}" text-anchor="middle" fill="#000000" font-family="Arial" font-size="${labelSize}">${label}</text>`);
+      numbers.push(`<text x="${roundSvg(totalW - pad / 2)}" y="${roundSvg(y)}" text-anchor="middle" fill="#000000" font-family="Arial" font-size="${labelSize}">${label}</text>`);
+    }
+    if (numbers.length > 0) {
+      parts.push('<g id="Ruler_numbers">');
+      parts.push(...numbers);
+      parts.push('</g>');
+    }
+  }
+
+  parts.push('</svg>');
+  return parts.join('\n');
+}
+
+function roundSvg(n: number): number {
+  return Math.round(n * 1000) / 1000;
 }
 
 /** Rasterize a chart to PNG bytes. */

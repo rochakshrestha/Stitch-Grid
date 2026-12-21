@@ -15,11 +15,16 @@ export function BrandMark({ className }: { className?: string }) {
   );
 }
 
-export function Brand({ to = '/' }: { to?: string }) {
+export function Brand({ to = '/', hideWordmarkOnTiny = false }: { to?: string; hideWordmarkOnTiny?: boolean }) {
   return (
-    <Link to={to} className="group inline-flex items-center gap-2.5" aria-label="StitchGrid home">
-      <BrandMark className="h-9 w-9 transition-transform duration-200 group-hover:-rotate-6" />
-      <span className="font-display text-[23px] leading-none font-semibold tracking-tight text-ink">
+    <Link to={to} className="group inline-flex shrink-0 items-center gap-2.5" aria-label="StitchGrid home">
+      <BrandMark className="h-8 w-8 transition-transform duration-200 group-hover:-rotate-6 sm:h-9 sm:w-9" />
+      <span
+        className={cn(
+          'font-display text-[21px] leading-none font-semibold tracking-tight text-ink sm:text-[23px]',
+          hideWordmarkOnTiny && 'max-[359px]:hidden',
+        )}
+      >
         Stitch<span className="text-coral">Grid</span>
       </span>
     </Link>

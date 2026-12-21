@@ -128,7 +128,7 @@ export function EditorViewMenu({
         type="button"
         onClick={() => onOpenChange(!open)}
         className={cn(
-          'inline-flex h-9 items-center gap-1 rounded-xl px-2.5 text-[12px] font-semibold transition cursor-pointer',
+          'inline-flex h-9 shrink-0 items-center gap-1 rounded-xl px-2.5 text-[12px] font-semibold transition cursor-pointer',
           open ? 'bg-ink text-cream' : 'text-ink-soft hover:bg-ink/5 hover:text-ink',
         )}
         aria-haspopup="menu"
@@ -144,7 +144,7 @@ export function EditorViewMenu({
       {open && (
         <>
           <div className="fixed inset-0 z-30" onClick={() => onOpenChange(false)} />
-          <div className="animate-pop absolute right-0 z-40 mt-2 max-h-[calc(100vh-72px)] w-[302px] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop">
+          <div className="animate-pop fixed inset-x-2 top-16 z-40 mt-0 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:max-h-[calc(100dvh-72px)] sm:w-[302px]">
             <div className="flex items-center justify-between px-2.5 pt-1.5 pb-1">
               <span className="text-[10px] font-semibold tracking-[0.1em] text-ink-soft uppercase">View options</span>
               <button

@@ -9,6 +9,7 @@ This is the technical companion to the [main README](../README.md): the REST API
 - [Data model](#data-model)
 - [Auth & ownership](#auth--ownership)
 - [Tests](#tests)
+- [Feature branches & PRs](#feature-branches--prs)
 - [Task playbooks](PLAYBOOKS.md)
 
 ## REST API
@@ -24,8 +25,8 @@ AI-agent quickstart: **http://localhost:3001/llms.txt** (alias `/agent.md`) — 
 | `GET /api/charts` | List charts (newest first) |
 | `POST /api/charts` | Create `{ title?, craft, width?, height?, palette?, cells?, rows?, mapping?, note?, gauge?, pattern? }` — blank, cells matrix, or symbol-grid rows |
 | `POST /api/charts/qr` | Create a chart from a QR code (`text`, `contentType?`, `errorCorrection?`, `moduleSize?`, `quietZone?`, `craft?`, `leaveLightEmpty?`, `darkHex?`, `lightHex?`) |
-| `POST /api/charts/import` | One-shot create from an image (multipart `file` or JSON base64 `image`) or from `rows`/`cells` → finished chart (v1 includes artwork) |
-| `POST /api/import/image` | Preview an image → pattern conversion without saving: returns `{ width, height, grid, palette, cells, symbolRows, background, stats, previewPng? }` |
+| `POST /api/charts/import` | One-shot create from an image / Stitch Fiddle SVG (multipart `file` or JSON base64 `image`) or from `rows`/`cells` → finished chart (v1 includes artwork) |
+| `POST /api/import/image` | Preview an image / Stitch Fiddle SVG → pattern conversion without saving: returns `{ width, height, grid, palette, cells, symbolRows, background, stats, previewPng? }` |
 | `GET /api/charts/:id` | Full chart: palette + `cells` matrix + version |
 | `PATCH /api/charts/:id` | Update metadata (`{ title?, gauge?, pattern? }`) |
 | `DELETE /api/charts/:id` | Delete chart + history |
@@ -93,7 +94,7 @@ curl -s -X POST http://localhost:3001/api/charts/import -H 'content-type: applic
 
 ### Image import
 
-Both `POST /api/import/image` (dry-run preview) and `POST /api/charts/import` (one-shot create) accept either `multipart/form-data` with a `file` field (PNG/JPG/WebP/GIF/TIFF) or a JSON body with `image` (base64 string or `data:image/...;base64,...` URL).
+Both `POST /api/import/image` (dry-run preview) and `POST /api/charts/import` (one-shot create) accept either `multipart/form-data` with a `file` field (PNG/JPG/WebP/GIF/TIFF or Stitch Fiddle SVG) or a JSON body with `image` (base64 string or `data:image/...;base64,...` URL). Stitch Fiddle SVGs with a `<g id="Grid">` cell-rect layer are parsed directly by `parseSvgGrid` in `packages/core/src/svg-import.ts` — no rasterization, so margins, rulers and grid highlights never interfere; near-identical fills are merged by RGB tolerance and missing/`fill="none"` cells stay empty. `GET /api/charts/:id/render?format=svg&layout=stitchfiddle` emits the same layered layout (`Grid` rects + highlights + ruler numbers) for lossless round-tripping, alongside the standard styled SVG sheet.
 
 | Field | Meaning |
 | --- | --- |
@@ -110,7 +111,7 @@ Both `POST /api/import/image` (dry-run preview) and `POST /api/charts/import` (o
 | `includePreview` | On `/api/import/image` only: adds `previewPng` (`data:image/png;base64,...`) to the JSON response. |
 | `title`, `craft`, `note` | Used by `/api/charts/import` when creating the chart. |
 
-Core logic lives in `packages/core/src/import.ts` (`detectGrid`, `analyzeImage`, `cropRgba`, `describeColor`, `gridFromInput`) and is shared by the web UI (browser canvas decode), REST API (`apps/api/src/image-import.ts`, `sharp` decode) and MCP. Grid detection estimates pitch via edge-profile autocorrelation, refines it with a comb score and aligns phase so fractional pitches stay locked across the whole image.
+Core logic lives in `packages/core/src/import.ts` (`detectGrid`, `analyzeImage`, `cropRgba`, `describeColor`, `gridFromInput`) plus `packages/core/src/svg-import.ts` (`parseSvgGrid`, `looksLikeSvgText`) and is shared by the web UI (browser canvas decode + direct SVG parse), REST API (`apps/api/src/image-import.ts`, `sharp` decode) and MCP. Grid detection estimates pitch via edge-profile autocorrelation, refines it with a comb score and aligns phase so fractional pitches stay locked across the whole image.
 
 The web dashboard has a **Draw from scratch / Import from image** tab on the New chart card, and the editor's **Arrange → Import from image…** dialog can replace an existing chart (versioned + undoable, with an option to quantize into the chart's existing palette).
 
@@ -200,3 +201,12 @@ bun test
 - `apps/api/test/auth.test.ts` — auth gating, register/login/logout, cookie flags, session invalidation, per-user chart/project isolation, API key create/use/revoke and login rate limiting.
 - `apps/mcp/test/mcp.test.ts` — spawns the real MCP server over stdio against a test API and exercises tools (including `transform_region` copy/mirror/rotate/fill/delete, `import_grid`, `import_image` dry-run + create), image content, prompts and error paths.
 - `apps/web/src/lib/selection.test.ts` — unit tests for duplicate placement (adjacent below/right/above/left, overlap fallback, no-room), similar-color distance, connected shape, pattern matching and pixel-mask transforms.
+
+## Feature branches & PRs
+
+Work on features in short-lived branches off `main` — `feat/<short-name>`, `fix/<short-name>`, `docs/<short-name>` — and merge through a PR so each change is reviewable and traceable.
+
+- Track each feature with an issue (use the "Feature" issue template) and link it from the PR (`Closes #N`).
+- Fill in the PR template (`.github/pull_request_template.md`): summary, layers touched, verification commands actually run, and docs/agent-surface updates.
+- Follow the matching checklist in [Task playbooks](PLAYBOOKS.md) and meet its "Done means" bar before requesting review.
+- Keep unrelated changes on separate branches; split broad work into focused PRs.

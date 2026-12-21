@@ -8,6 +8,7 @@ import {
   findPatternMatches,
   insertLineOps,
   mapCellKeys,
+  removeLineOps,
   shiftSelectionForInsert,
   similarColorIds,
   transformCellsKeys,
@@ -138,5 +139,61 @@ describe('insert row / column', () => {
 
     expect(shiftSelectionForInsert({ row1: 1, col1: 2, row2: 2, col2: 2 }, 'col')).toMatchObject({ row1: 1, col1: 3, row2: 2, col2: 3 });
     expect(shiftSelectionForInsert({ kind: 'cells', mode: 'color', cells: ['1,2', '2,2'] }, 'row')).toMatchObject({ cells: ['2,2', '3,2'] });
+  });
+});
+
+describe('remove row / column', () => {
+  test('removes a middle row, shifts lower rows up and shrinks the height', () => {
+    const base = doc(['RB', 'GR', 'BB']);
+    const removed = applyOps(base, removeLineOps('row', base.width, base.height, 2));
+    expect(removed.width).toBe(2);
+    expect(removed.height).toBe(2);
+    expect(removed.cells).toEqual([base.cells[0], base.cells[2]]);
+  });
+
+  test('removes top, bottom and multiple rows', () => {
+    const base = doc(['RB', 'GR', 'BB', 'RG']);
+    const top = applyOps(base, removeLineOps('row', base.width, base.height, 1));
+    expect(top.height).toBe(3);
+    expect(top.cells).toEqual(base.cells.slice(1));
+
+    const bottom = applyOps(base, removeLineOps('row', base.width, base.height, 4));
+    expect(bottom.height).toBe(3);
+    expect(bottom.cells).toEqual(base.cells.slice(0, 3));
+
+    const middleTwo = applyOps(base, removeLineOps('row', base.width, base.height, 2, 3));
+    expect(middleTwo.height).toBe(2);
+    expect(middleTwo.cells).toEqual([base.cells[0], base.cells[3]]);
+  });
+
+  test('removes columns and shrinks the width', () => {
+    const base = doc(['RBG', 'GRB']);
+    const middle = applyOps(base, removeLineOps('col', base.width, base.height, 2));
+    expect(middle.width).toBe(2);
+    expect(middle.height).toBe(2);
+    expect(middle.cells).toEqual([
+      [0, 3],
+      [3, 2],
+    ]);
+
+    const firstTwo = applyOps(base, removeLineOps('col', base.width, base.height, 1, 2));
+    expect(firstTwo.width).toBe(1);
+    expect(firstTwo.cells).toEqual([[3], [2]]);
+
+    const last = applyOps(base, removeLineOps('col', base.width, base.height, 3));
+    expect(last.width).toBe(2);
+    expect(last.cells).toEqual([
+      [0, 2],
+      [3, 0],
+    ]);
+  });
+
+  test('keeps a new line blank round-trip with insertLineOps', () => {
+    const base = doc(['RB', 'GR']);
+    const inserted = applyOps(base, insertLineOps('row', base.width, base.height, 2));
+    const removed = applyOps(inserted, removeLineOps('row', inserted.width, inserted.height, 2));
+    expect(removed.width).toBe(base.width);
+    expect(removed.height).toBe(base.height);
+    expect(removed.cells).toEqual(base.cells);
   });
 });

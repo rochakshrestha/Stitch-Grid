@@ -147,11 +147,11 @@ describe('stitch-aware written instructions', () => {
     expect(ins.pattern.mode).toBe('flat');
     expect(ins.rows).toHaveLength(3);
     // Row 1 is the bottom row: K K K . -> k3 (worked left->right, RS)
-    expect(ins.rows[0]).toMatchObject({ side: 'RS', direction: 'ltr', used: 3, produced: 3, text: 'k3' });
+    expect(ins.rows[0]).toMatchObject({ side: 'RS', direction: 'ltr', used: 3, produced: 3, diff: null, text: 'k3' });
     // Row 2: K O / . -> worked right->left on WS: k2tog, yo, k => used 3, produced 3
-    expect(ins.rows[1]).toMatchObject({ side: 'WS', direction: 'rtl', used: 3, produced: 3, text: 'k2tog, yo, k' });
+    expect(ins.rows[1]).toMatchObject({ side: 'WS', direction: 'rtl', used: 3, produced: 3, diff: 0, text: 'k2tog, yo, k' });
     // Row 3 is the top row: K K P . -> k2, p (worked left->right, RS)
-    expect(ins.rows[2]).toMatchObject({ side: 'RS', direction: 'ltr', used: 3, produced: 3, text: 'k2, p' });
+    expect(ins.rows[2]).toMatchObject({ side: 'RS', direction: 'ltr', used: 3, produced: 3, diff: 0, text: 'k2, p' });
     const md = instructionsToMarkdown(ins);
     expect(md).toContain('## Stitch key');
     expect(md).toContain('Row 1 (RS, →): k3 (3 used → 3 sts)');
@@ -220,6 +220,8 @@ describe('checkPattern', () => {
     const issue = res.issues.find((i) => i.code === 'stitch-mismatch' && i.row === 2);
     expect(issue?.message).toContain('Row 2 uses 4 stitches, but row 1 produced 3 (+1)');
     expect(res.rows[1]).toMatchObject({ used: 4, expected: 3, diff: 1 });
+    const badIns = generateInstructions(bad);
+    expect(badIns.rows[1]).toMatchObject({ used: 4, produced: 4, diff: 1 });
   });
 
   test('non-stitch craft reports stats and warnings without stitch errors', () => {

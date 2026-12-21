@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useRef } from 'react';
+import { useHotkey } from '@tanstack/react-hotkeys';
 import { Download, Shirt, X } from 'lucide-react';
 import type { ChartRecord } from '@stitchgrid/core';
 import { cn } from '@/lib/utils';
@@ -17,14 +18,7 @@ interface KnitPreviewModalProps {
 export function KnitPreviewModal({ open, onClose, doc, garment, onGarmentChange }: KnitPreviewModalProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  useHotkey('Escape', onClose, { enabled: open });
 
   if (!open) return null;
 
