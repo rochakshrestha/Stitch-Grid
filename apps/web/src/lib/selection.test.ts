@@ -147,6 +147,33 @@ describe('insert row / column', () => {
     expect(atBottom.cells[2]).toEqual(base.cells[1]);
   });
 
+  test('inserts as many blank lines as requested and shifts the selection by that count', () => {
+    const base = doc(['RB', 'GR']);
+    const rows = applyOps(base, insertLineOps('row', base.width, base.height, 2, 2));
+    expect(rows.height).toBe(4);
+    expect(rows.cells.slice(0, 1)).toEqual([base.cells[0]]);
+    expect(rows.cells.slice(1, 3)).toEqual([
+      [-1, -1],
+      [-1, -1],
+    ]);
+    expect(rows.cells[3]).toEqual(base.cells[1]);
+
+    const cols = applyOps(base, insertLineOps('col', base.width, base.height, 1, 3));
+    expect(cols.width).toBe(5);
+    expect(cols.cells[0]).toEqual([-1, -1, -1, 0, 2]);
+    expect(cols.cells[1]).toEqual([-1, -1, -1, 3, 0]);
+
+    expect(shiftSelectionForInsert({ row1: 2, col1: 1, row2: 4, col2: 2 }, 'row', 3)).toMatchObject({
+      row1: 5,
+      row2: 7,
+      col1: 1,
+      col2: 2,
+    });
+    expect(shiftSelectionForInsert({ kind: 'cells', mode: 'color', cells: ['1,2'] }, 'col', 2)).toMatchObject({
+      cells: ['1,4'],
+    });
+  });
+
   test('inserts a blank column left of the chosen line and shifts cells right', () => {
     const base = doc(['RB', 'GR']);
     const inserted = applyOps(base, insertLineOps('col', base.width, base.height, 2));
@@ -203,6 +230,21 @@ describe('remove row / column', () => {
       [0, 2],
       [3, 0],
     ]);
+  });
+
+  test('insertLineOps appends at the end when at is past the last line', () => {
+    const base = doc(['RB', 'GR']);
+    // at = col2 + 1 for a selection ending on the last column, and explicit past-the-end inserts.
+    const cols = applyOps(base, insertLineOps('col', base.width, base.height, base.width + 1, 2));
+    expect(cols.width).toBe(4);
+    expect(cols.cells).toEqual([
+      [0, 2, -1, -1],
+      [3, 0, -1, -1],
+    ]);
+
+    const rows = applyOps(base, insertLineOps('row', base.width, base.height, base.height + 1, 2));
+    expect(rows.height).toBe(4);
+    expect(rows.cells).toEqual([base.cells[0], base.cells[1], [-1, -1], [-1, -1]]);
   });
 
   test('keeps a new line blank round-trip with insertLineOps', () => {

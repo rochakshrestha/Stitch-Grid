@@ -5,6 +5,7 @@ import { useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
 import {
   ArrowLeft,
   BetweenHorizontalStart,
+  BetweenVerticalEnd,
   BetweenVerticalStart,
   Braces,
   CheckCircle2,
@@ -58,12 +59,18 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import {
+  BASE_LAYER_ID,
   CRAFTS,
   applyOps,
+  baseLayer,
   computeStats,
   finishedSizeForGrid,
+  flattenLayers,
+  generateLayerId,
   gridColLabel,
   gridRowLabel,
+  resolveChartLayers,
+  type ChartLayer,
   type ChartOp,
   type ChartRecord,
   type GaugeSpec,
@@ -72,6 +79,7 @@ import {
 import { api, instructionsUrl, offlineChartUrl, renderUrl } from '@/lib/api';
 import { EditorCanvas, type ClipboardData, type Tool } from '@/components/editor/EditorCanvas';
 import { PaletteRail } from '@/components/editor/PaletteRail';
+import { LayersPanel } from '@/components/editor/LayersPanel';
 import { InspectorPanel } from '@/components/editor/InspectorPanel';
 import { InstructionsDrawer } from '@/components/editor/InstructionsDrawer';
 import { PatternCheckDrawer } from '@/components/editor/PatternCheckDrawer';
@@ -125,29 +133,66 @@ interface Snapshot {
   height: number;
   palette: PaletteColor[];
   cells: number[][];
+  layers?: ChartLayer[];
+  activeLayerId?: string;
+}
+
+function cloneLayers(layers: ChartLayer[]): ChartLayer[] {
+  return layers.map((layer) => ({
+    ...layer,
+    cells: layer.cells.map((row) => row.slice()),
+  }));
 }
 
 function snapshotOf(d: ChartRecord): Snapshot {
+  const resolved = resolveChartLayers(d);
   return {
     width: d.width,
     height: d.height,
     palette: d.palette.map((c) => ({ ...c })),
     cells: d.cells.map((row) => row.slice()),
+    layers: cloneLayers(resolved.layers),
+    activeLayerId: resolved.activeLayerId,
   };
 }
 
+/** Cells of the active layer (falls back to the flattened grid for old charts). */
+function activeCellsOf(doc: ChartRecord, activeLayerId: string): number[][] {
+  const layer = (doc.layers ?? []).find((l) => l.id === activeLayerId);
+  return layer ? layer.cells : doc.cells;
+}
+
+const LAYER_SCOPED_OPS = new Set<string>([
+  'set',
+  'clear',
+  'rect',
+  'fill',
+  'line',
+  'stamp',
+  'replaceColor',
+  'swapColors',
+  'moveRegion',
+  'flipRegion',
+  'rotateRegion',
+  'tileRegion',
+]);
+
+const ACTIVE_LAYER_CHANGING_OPS = new Set<string>(['layerAdd', 'layerDuplicate', 'layerRemove', 'layerActivate']);
+
 /** Snapshot a rectangular section as palette color ids (null = empty cell). */
-function extractRegion(doc: ChartRecord, sel: RectSelection): ClipboardData {
-  const cells: Array<Array<string | null>> = [];
+function extractRegion(doc: ChartRecord, sel: RectSelection, cells = doc.cells): ClipboardData {
+  const out: Array<Array<string | null>> = [];
   for (let r = sel.row1; r <= sel.row2; r++) {
     const row: Array<string | null> = [];
     for (let c = sel.col1; c <= sel.col2; c++) {
-      const idx = doc.cells[r - 1]?.[c - 1] ?? -1;
+      const idx = cells[r - 1]?.[c - 1] ?? -1;
       row.push(idx >= 0 ? (doc.palette[idx]?.id ?? null) : null);
     }
-    cells.push(row);
+    out.push(row);
   }
-  return { width: sel.col2 - sel.col1 + 1, height: sel.row2 - sel.row1 + 1, cells };
+  const width = sel.col2 - sel.col1 + 1;
+  const height = sel.row2 - sel.row1 + 1;
+  return { width, height, cells: out };
 }
 
 const TOOLS: Array<{ id: Tool; icon: typeof Pencil; label: string; key: string }> = [
@@ -177,6 +222,7 @@ function EditorPage() {
 
   const [doc, setDoc] = useState<ChartRecord | null>(null);
   const docRef = useRef<ChartRecord | null>(null);
+  const [activeLayerId, setActiveLayerId] = useState('');
   const [selectedColorId, setSelectedColorId] = useState('');
   const [showSymbols, setShowSymbols] = useState(false);
   const [viewOptions, setViewOptions] = useState<EditorViewOptions>(() => loadEditorViewOptions());
@@ -243,6 +289,7 @@ function EditorPage() {
   const [selection, setSelection] = useState<Selection | null>(null);
   const [clipboard, setClipboard] = useState<ClipboardData | null>(null);
   const [pasteMode, setPasteMode] = useState(false);
+  const [pasteNewLayer, setPasteNewLayer] = useState(false);
   const [hoverCell, setHoverCell] = useState<{ row: number; col: number } | null>(null);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -252,6 +299,9 @@ function EditorPage() {
   selectionRef.current = selection;
   const clipboardRef = useRef<ClipboardData | null>(null);
   clipboardRef.current = clipboard;
+  const activeLayerIdRef = useRef('');
+  const pasteNewLayerRef = useRef(false);
+  pasteNewLayerRef.current = pasteNewLayer;
 
   const undoRef = useRef<Snapshot[]>([]);
   const redoRef = useRef<Snapshot[]>([]);
@@ -305,8 +355,11 @@ function EditorPage() {
     const data = chartQuery.data;
     if (!data) return;
     if (docRef.current?.id === data.id) return;
+    const resolvedLayers = resolveChartLayers(data);
     docRef.current = data;
     setDoc(data);
+    setActiveLayerId(resolvedLayers.activeLayerId);
+    activeLayerIdRef.current = resolvedLayers.activeLayerId;
     setTitleInput(data.title);
     setSelectedColorId((cur) => (data.palette.some((c) => c.id === cur) ? cur : (data.palette[0]?.id ?? '')));
     setShowSymbols(CRAFTS[data.craft].showSymbols);
@@ -314,6 +367,7 @@ function EditorPage() {
     setSelection(null);
     setClipboard(null);
     setPasteMode(false);
+    setPasteNewLayer(false);
     setLiveStroke(null);
     setHoverCell(null);
     undoRef.current = [];
@@ -334,24 +388,48 @@ function EditorPage() {
     (ops: ChartOp[], label: string) => {
       const cur = docRef.current;
       if (!cur) return;
+      const targetLayerId = activeLayerIdRef.current || resolveChartLayers(cur).activeLayerId;
+      const opsToApply: ChartOp[] = ops.map((op) => {
+        if (!LAYER_SCOPED_OPS.has(op.type)) return op;
+        const targeted = op as ChartOp & { layerId?: string; allLayers?: boolean };
+        if (targeted.layerId || targeted.allLayers) return op;
+        return { ...op, layerId: targetLayerId } as ChartOp;
+      });
       let next: ChartRecord;
+      let nextActive = targetLayerId;
       try {
-        const applied = applyOps(cur, ops);
+        const applied = applyOps(cur, opsToApply);
         next = { ...cur, ...applied };
+        if (opsToApply.some((op) => ACTIVE_LAYER_CHANGING_OPS.has(op.type))) {
+          const resolved = resolveChartLayers(next);
+          nextActive = resolved.activeLayerId;
+          next = { ...next, activeLayerId: nextActive };
+        }
       } catch (err) {
         notify(err instanceof Error ? err.message : 'That edit is not valid.', 'error');
         return;
       }
+      const previousActive = activeLayerIdRef.current;
       pushUndo(snapshotOf(cur));
       applyDoc(next); // optimistic
+      if (nextActive !== previousActive) {
+        activeLayerIdRef.current = nextActive;
+        setActiveLayerId(nextActive);
+      }
       setSaving(true);
       pendingRef.current++;
       const task = async () => {
         try {
-          const res = await api.ops(cur.id, ops, label);
+          const res = await api.ops(cur.id, opsToApply, label);
           pendingRef.current--;
           if (pendingRef.current === 0) {
-            applyDoc(res.chart);
+            const resolved = resolveChartLayers(res.chart);
+            const kept = resolved.layers.some((l) => l.id === activeLayerIdRef.current)
+              ? activeLayerIdRef.current
+              : resolved.activeLayerId;
+            activeLayerIdRef.current = kept;
+            setActiveLayerId(kept);
+            applyDoc({ ...res.chart, activeLayerId: kept });
             setSaving(false);
           }
           queryClient.invalidateQueries({ queryKey: ['charts'] });
@@ -360,6 +438,8 @@ function EditorPage() {
           pendingRef.current--;
           if (pendingRef.current === 0) {
             applyDoc(cur);
+            activeLayerIdRef.current = previousActive;
+            setActiveLayerId(previousActive);
             setSaving(false);
           }
           notify(err instanceof Error ? err.message : 'Could not save your changes.', 'error');
@@ -372,12 +452,21 @@ function EditorPage() {
 
   const replaceStateAndSave = useCallback(
     (snap: Snapshot, cur: ChartRecord, note: string, gauge?: GaugeSpec | null) => {
+      const snapLayers = snap.layers && snap.layers.length > 0 ? cloneLayers(snap.layers) : [baseLayer(snap.cells)];
+      const snapActive =
+        snap.activeLayerId && snapLayers.some((l) => l.id === snap.activeLayerId)
+          ? snap.activeLayerId
+          : snapLayers[snapLayers.length - 1]!.id;
+      activeLayerIdRef.current = snapActive;
+      setActiveLayerId(snapActive);
       applyDoc({
         ...cur,
         width: snap.width,
         height: snap.height,
         palette: snap.palette,
         cells: snap.cells,
+        layers: snapLayers,
+        activeLayerId: snapActive,
         ...(gauge !== undefined ? { gauge } : {}),
       });
       // Undo/redo can restore different colors or grid dimensions, so drop pixel-set selections
@@ -396,6 +485,8 @@ function EditorPage() {
             height: snap.height,
             cells: snap.cells,
             palette: snap.palette,
+            layers: snapLayers,
+            activeLayerId: snapActive,
             note,
             ...(gauge !== undefined ? { gauge } : {}),
           });
@@ -723,6 +814,7 @@ function EditorPage() {
     if (t !== 'select') {
       setSelection(null);
       setPasteMode(false);
+      setPasteNewLayer(false);
     }
   }, []);
 
@@ -733,7 +825,7 @@ function EditorPage() {
       const cur = docRef.current;
       const sel = selectionRef.current;
       if (!cur || !sel || isCellsSelection(sel)) return false;
-      const data = extractRegion(cur, sel);
+      const data = extractRegion(cur, sel, activeCellsOf(cur, activeLayerIdRef.current));
       clipboardRef.current = data;
       setClipboard(data);
       if (!silent) notify(`Copied ${data.width}×${data.height} section — press ⌘V or Paste to place it.`);
@@ -751,17 +843,22 @@ function EditorPage() {
     notify('Cut section to the clipboard — press ⌘V to paste it.');
   }, [applyOpsAndSave, copySelection, notify]);
 
-  const enterPasteMode = useCallback(() => {
-    if (!clipboardRef.current) {
-      notify('Nothing to paste yet — select a section and copy it first.', 'error');
-      return;
-    }
-    setTool('select');
-    setSelection(null);
-    setPasteMode(true);
-    setExportOpen(false);
-    setArrangeOpen(false);
-  }, [notify]);
+  const enterPasteMode = useCallback(
+    (newLayer = false) => {
+      if (!clipboardRef.current) {
+        notify('Nothing to paste yet — select a section and copy it first.', 'error');
+        return;
+      }
+      setTool('select');
+      setSelection(null);
+      setPasteNewLayer(newLayer);
+      pasteNewLayerRef.current = newLayer;
+      setPasteMode(true);
+      setExportOpen(false);
+      setArrangeOpen(false);
+    },
+    [notify],
+  );
 
   const handlePasteAt = useCallback(
     (row: number, col: number) => {
@@ -789,10 +886,26 @@ function EditorPage() {
         row2: Math.min(cur.height, row + clip.height - 1),
         col2: Math.min(cur.width, col + clip.width - 1),
       };
+      const toNewLayer = pasteNewLayerRef.current;
       setPasteMode(false);
-      applyOpsAndSave([{ type: 'set', cells }], 'Paste section');
+      setPasteNewLayer(false);
+      pasteNewLayerRef.current = false;
+      if (toNewLayer) {
+        const resolved = resolveChartLayers(cur);
+        const newId = generateLayerId(resolved.layers.map((l) => l.id));
+        applyOpsAndSave(
+          [
+            { type: 'layerAdd', id: newId, name: 'Pasted' },
+            { type: 'set', layerId: newId, cells },
+          ],
+          'Paste to new layer',
+        );
+        notify(`Pasted ${clip.width}×${clip.height} section onto a new layer — drag it to reposition.`, 'success');
+      } else {
+        applyOpsAndSave([{ type: 'set', cells }], 'Paste section');
+        notify(`Pasted ${clip.width}×${clip.height} section — drag it to reposition.`, 'success');
+      }
       setSelection(sel);
-      notify(`Pasted ${clip.width}×${clip.height} section — drag it to reposition.`, 'success');
     },
     [applyOpsAndSave, notify],
   );
@@ -900,7 +1013,8 @@ function EditorPage() {
     const color = cur.palette.find((c) => c.id === colorId);
     if (!color) return null;
     const colorIds = similar ? similarColorIds(cur.palette, colorId) : [colorId];
-    const cells = cellsOfColorIds(cur, colorIds);
+    const scoped = { ...cur, cells: activeCellsOf(cur, activeLayerIdRef.current) };
+    const cells = cellsOfColorIds(scoped, colorIds);
     const label = colorIds.length > 1 ? `${color.name} + ${colorIds.length - 1} similar` : color.name;
     return { kind: 'cells', cells, mode: similar ? 'similar' : 'color', colorId, colorIds, label };
   }, []);
@@ -910,14 +1024,15 @@ function EditorPage() {
     (row: number, col: number) => {
       const cur = docRef.current;
       if (!cur) return;
-      const idx = cur.cells[row - 1]?.[col - 1] ?? -1;
+      const scoped = { ...cur, cells: activeCellsOf(cur, activeLayerIdRef.current) };
+      const idx = scoped.cells[row - 1]?.[col - 1] ?? -1;
       if (idx < 0 || idx >= cur.palette.length) {
-        notify('Click a colored cell to select its stitches.', 'info');
+        notify('Click a colored cell to select its stitches on the active layer.', 'info');
         return;
       }
       const color = cur.palette[idx]!;
       if (wandMode === 'connected') {
-        const res = findConnectedCells(cur, row, col);
+        const res = findConnectedCells(scoped, row, col);
         if (!res || res.cells.length === 0) return;
         startSelectionTool();
         setSelection({ kind: 'cells', cells: res.cells, mode: 'connected', colorId: color.id, colorIds: [color.id], label: `Connected · ${color.name}` });
@@ -972,7 +1087,8 @@ function EditorPage() {
     if (!cur || !sel || isCellsSelection(sel)) return;
     const w = sel.col2 - sel.col1 + 1;
     const h = sel.row2 - sel.row1 + 1;
-    const res = findPatternMatches(cur, sel);
+    const scoped = { ...cur, cells: activeCellsOf(cur, activeLayerIdRef.current) };
+    const res = findPatternMatches(scoped, sel);
     if (res.matches <= 1) {
       notify(
         res.matches === 0
@@ -1028,19 +1144,20 @@ function EditorPage() {
       for (const p of pairs) changes.set(p.from, null);
       const newKeys: string[] = [];
       let dropped = 0;
+      const activeCells = activeCellsOf(cur, activeLayerIdRef.current);
       for (const p of pairs) {
         if (!p.to) {
           dropped++;
           continue;
         }
         const [r, c] = parseKey(p.from);
-        const idx = cur.cells[r - 1]?.[c - 1] ?? -1;
+        const idx = activeCells[r - 1]?.[c - 1] ?? -1;
         if (idx < 0) continue;
         changes.set(p.to, cur.palette[idx]!.id);
         newKeys.push(p.to);
       }
       if (newKeys.length === 0) {
-        notify('The selection would leave the grid.', 'error');
+        notify('The selection has no stitches on the active layer (or would leave the grid).', 'error');
         return;
       }
       const label = action === 'mirror-h' ? 'Mirror horizontal' : action === 'mirror-v' ? 'Mirror vertical' : action === 'rotate-cw' ? 'Rotate right' : 'Rotate left';
@@ -1216,23 +1333,30 @@ function EditorPage() {
   }, [applyOpsAndSave, fitToScreen, notify]);
 
   const moveSelection = useCallback(
-    (dRow: number, dCol: number) => {
+    (dRow: number, dCol: number, allowOutside = false) => {
       const cur = docRef.current;
       const sel = selectionRef.current;
       if (!cur || !sel) return;
-      // Clamp to the grid so moving a selection into an edge stops there instead of clipping stitches.
-      const { dRow: clampedRow, dCol: clampedCol } = clampMoveOffset(sel, cur.width, cur.height, dRow, dCol);
-      if (clampedRow === 0 && clampedCol === 0) return;
+      let rowDelta = dRow;
+      let colDelta = dCol;
+      if (!allowOutside) {
+        // Keyboard nudges stop at the edge instead of clipping stitches.
+        const clamped = clampMoveOffset(sel, cur.width, cur.height, rowDelta, colDelta);
+        rowDelta = clamped.dRow;
+        colDelta = clamped.dCol;
+      }
+      if (rowDelta === 0 && colDelta === 0) return;
       if (isCellsSelection(sel)) {
         if (sel.cells.length === 0) return;
-        const pairs = mapCellKeys(sel.cells, 'move', cur.width, cur.height, clampedRow, clampedCol);
+        const pairs = mapCellKeys(sel.cells, 'move', cur.width, cur.height, rowDelta, colDelta);
         const changes = new Map<string, string | null>();
         for (const p of pairs) changes.set(p.from, null);
         const newKeys: string[] = [];
+        const activeCells = activeCellsOf(cur, activeLayerIdRef.current);
         for (const p of pairs) {
           if (!p.to) continue;
           const [r, c] = parseKey(p.from);
-          const idx = cur.cells[r - 1]?.[c - 1] ?? -1;
+          const idx = activeCells[r - 1]?.[c - 1] ?? -1;
           if (idx < 0) continue;
           changes.set(p.to, cur.palette[idx]!.id);
           newKeys.push(p.to);
@@ -1241,14 +1365,31 @@ function EditorPage() {
         setSelection({ ...sel, cells: newKeys });
         return;
       }
-      const clamped: Selection = {
-        row1: sel.row1 + clampedRow,
-        col1: sel.col1 + clampedCol,
-        row2: sel.row2 + clampedRow,
-        col2: sel.col2 + clampedCol,
+      const bounds = selectionBounds(sel);
+      if (!bounds) return;
+      // Dragged selections may travel past an edge without losing cells; on drop, cells still
+      // outside the grid are clipped and the selection snaps to the remaining bounds.
+      const moved: Selection = {
+        row1: bounds.row1 + rowDelta,
+        col1: bounds.col1 + colDelta,
+        row2: bounds.row2 + rowDelta,
+        col2: bounds.col2 + colDelta,
       };
-      applyOpsAndSave([{ type: 'moveRegion', ...sel, dRow: clampedRow, dCol: clampedCol }], 'Move section');
-      setSelection(clamped);
+      const clipped: Selection = {
+        row1: Math.max(1, moved.row1),
+        col1: Math.max(1, moved.col1),
+        row2: Math.min(cur.height, moved.row2),
+        col2: Math.min(cur.width, moved.col2),
+      };
+      if (clipped.row1 > clipped.row2 || clipped.col1 > clipped.col2) {
+        // Dropped completely outside the grid — cancel instead of wiping the artwork.
+        return;
+      }
+      applyOpsAndSave(
+        [{ type: 'moveRegion', row1: bounds.row1, col1: bounds.col1, row2: bounds.row2, col2: bounds.col2, dRow: rowDelta, dCol: colDelta }],
+        'Move section',
+      );
+      setSelection(clipped);
     },
     [applyCellSet, applyOpsAndSave],
   );
@@ -1256,7 +1397,82 @@ function EditorPage() {
   const clearSelection = useCallback(() => {
     setSelection(null);
     setPasteMode(false);
+    setPasteNewLayer(false);
   }, []);
+
+  /** Switch the active editing layer and remember it on the chart (no version snapshot). */
+  const selectLayer = useCallback(
+    (id: string) => {
+      const cur = docRef.current;
+      if (!cur) return;
+      const resolved = resolveChartLayers(cur);
+      if (!resolved.layers.some((l) => l.id === id)) return;
+      activeLayerIdRef.current = id;
+      setActiveLayerId(id);
+      setPasteMode(false);
+      setPasteNewLayer(false);
+      applyDoc({ ...cur, activeLayerId: id });
+      void api.patchChart(cur.id, { activeLayerId: id }).catch(() => {
+        /* non-critical persisted preference */
+      });
+    },
+    [applyDoc],
+  );
+
+  /** Move the selected stitches from the active layer onto a brand-new layer above it. */
+  const moveSelectionToNewLayer = useCallback(() => {
+    const cur = docRef.current;
+    const sel = selectionRef.current;
+    if (!cur || !sel) return;
+    const resolved = resolveChartLayers(cur);
+    const sourceId = activeLayerIdRef.current || resolved.activeLayerId;
+    const sourceLayer = resolved.layers.find((l) => l.id === sourceId);
+    if (sourceLayer?.locked) {
+      notify(`Layer "${sourceLayer.name}" is locked — unlock it before moving its stitches.`, 'error');
+      return;
+    }
+    if (sourceLayer && !sourceLayer.visible) {
+      notify(`Layer "${sourceLayer.name}" is hidden — show it before moving its stitches.`, 'error');
+      return;
+    }
+    const sourceCells = activeCellsOf(cur, sourceId);
+    const moved: Array<[number, number, string]> = [];
+    const cleared: Array<[number, number, string | null]> = [];
+    const collect = (r: number, c: number) => {
+      const idx = sourceCells[r - 1]?.[c - 1] ?? -1;
+      if (idx < 0) return;
+      const colorId = cur.palette[idx]?.id;
+      if (!colorId) return;
+      moved.push([r, c, colorId]);
+      cleared.push([r, c, null]);
+    };
+    if (isCellsSelection(sel)) {
+      for (const k of sel.cells) {
+        const [r, c] = parseKey(k);
+        collect(r, c);
+      }
+    } else {
+      const bounds = selectionBounds(sel);
+      if (!bounds) return;
+      for (let r = bounds.row1; r <= bounds.row2; r++) {
+        for (let c = bounds.col1; c <= bounds.col2; c++) collect(r, c);
+      }
+    }
+    if (moved.length === 0) {
+      notify('No stitches from the active layer in this selection.', 'info');
+      return;
+    }
+    const newId = generateLayerId(resolved.layers.map((l) => l.id));
+    applyOpsAndSave(
+      [
+        { type: 'layerAdd', id: newId, name: 'Moved' },
+        { type: 'set', layerId: newId, cells: moved },
+        { type: 'set', layerId: sourceId, cells: cleared },
+      ],
+      'Move to new layer',
+    );
+    notify(`Moved ${moved.length} ${moved.length === 1 ? 'stitch' : 'stitches'} to a new layer.`, 'success');
+  }, [applyOpsAndSave, notify]);
 
   /** Show / hide the docked live knit preview and remember the choice. */
   const setLivePreview = useCallback((open: boolean) => {
@@ -1297,34 +1513,46 @@ function EditorPage() {
     }
   }, [selectionBarLabels]);
 
-  /** Insert one blank row above / column left of the active selection. */
+  /** Insert as many blank rows above / columns left or right of the selection as it spans. */
   const addRowOrColumn = useCallback(
-    (axis: 'row' | 'col') => {
+    (axis: 'row' | 'col', side: 'before' | 'after' = 'before') => {
       const cur = docRef.current;
       const sel = selectionRef.current;
       if (!cur || !sel) return;
       const bounds = selectionBounds(sel);
       if (!bounds) return;
+      const count = axis === 'row' ? bounds.row2 - bounds.row1 + 1 : bounds.col2 - bounds.col1 + 1;
       if (axis === 'row') {
-        if (cur.height >= 200) {
-          notify('Canvas height is already at the 200-row limit.', 'error');
+        if (cur.height + count > 200) {
+          notify(`Canvas height can be at most 200 rows — only ${Math.max(0, 200 - cur.height)} more can be added.`, 'error');
           return;
         }
-        applyOpsAndSave(insertLineOps('row', cur.width, cur.height, bounds.row1), 'Add row');
+        applyOpsAndSave(
+          insertLineOps('row', cur.width, cur.height, bounds.row1, count),
+          count === 1 ? 'Add row' : `Add ${count} rows`,
+        );
+        setSelection(shiftSelectionForInsert(sel, axis, count));
       } else {
-        if (cur.width >= 200) {
-          notify('Canvas width is already at the 200-column limit.', 'error');
+        if (cur.width + count > 200) {
+          notify(`Canvas width can be at most 200 columns — only ${Math.max(0, 200 - cur.width)} more can be added.`, 'error');
           return;
         }
-        applyOpsAndSave(insertLineOps('col', cur.width, cur.height, bounds.col1), 'Add column');
+        const at = side === 'before' ? bounds.col1 : bounds.col2 + 1;
+        const where = side === 'before' ? 'left' : 'right';
+        applyOpsAndSave(
+          insertLineOps('col', cur.width, cur.height, at, count),
+          count === 1 ? `Add column ${where}` : `Add ${count} columns ${where}`,
+        );
+        // Columns added to the right leave the selected artwork at the same coordinates.
+        if (side === 'before') setSelection(shiftSelectionForInsert(sel, axis, count));
       }
-      setSelection(shiftSelectionForInsert(sel, axis));
     },
     [applyOpsAndSave, notify],
   );
 
   const handleSelectionChange = useCallback((sel: Selection | null) => {
     setPasteMode(false);
+    setPasteNewLayer(false);
     if (sel) {
       // Selecting from the row / column numbers works from any tool — switch to Select so the
       // selection overlay and its action bar are shown.
@@ -1348,11 +1576,15 @@ function EditorPage() {
 
   const handleRestored = useCallback(
     (chart: ChartRecord, version: number) => {
+      const resolved = resolveChartLayers(chart);
+      activeLayerIdRef.current = resolved.activeLayerId;
+      setActiveLayerId(resolved.activeLayerId);
       applyDoc(chart);
       setTitleInput(chart.title);
       setSelectedColorId((cur) => (chart.palette.some((c) => c.id === cur) ? cur : (chart.palette[0]?.id ?? '')));
       setSelection(null);
       setPasteMode(false);
+      setPasteNewLayer(false);
       setClipboard(null);
       clipboardRef.current = null;
       undoRef.current = [];
@@ -1442,8 +1674,10 @@ function EditorPage() {
       {
         hotkey: 'Escape',
         callback: () => {
-          if (pasteMode) setPasteMode(false);
-          else if (selectionRef.current) setSelection(null);
+          if (pasteMode) {
+            setPasteMode(false);
+            setPasteNewLayer(false);
+          } else if (selectionRef.current) setSelection(null);
           setExportOpen(false);
           setArrangeOpen(false);
         },
@@ -1717,6 +1951,12 @@ function EditorPage() {
 
   const rectSel = selection && !isCellsSelection(selection) ? selection : null;
   const cellsSel = selection && isCellsSelection(selection) ? selection : null;
+  const resolvedLayers = resolveChartLayers(doc);
+  const visibleActiveLayerId = resolvedLayers.layers.some((l) => l.id === activeLayerId)
+    ? activeLayerId
+    : resolvedLayers.activeLayerId;
+  activeLayerIdRef.current = visibleActiveLayerId;
+  const activeLayer = resolvedLayers.layers.find((l) => l.id === visibleActiveLayerId) ?? resolvedLayers.layers[resolvedLayers.layers.length - 1]!;
 
   const toolHint: Record<Tool, string> = {
     draw: 'Click or drag to paint cells',
@@ -1740,15 +1980,16 @@ function EditorPage() {
   const selW = rectSel ? rectSel.col2 - rectSel.col1 + 1 : 0;
   const selH = rectSel ? rectSel.row2 - rectSel.row1 + 1 : 0;
 
-  // Live knit preview document: includes the in-progress stroke / shape while dragging.
+  // Live knit preview document: includes the in-progress stroke / shape on the active layer while dragging.
   let previewDoc: ChartRecord = doc;
   if (liveStroke && liveStroke.length > 0) {
-    const cells = doc.cells.map((row) => row.slice());
+    const layers = cloneLayers(resolvedLayers.layers);
+    const target = layers.find((l) => l.id === visibleActiveLayerId) ?? layers[layers.length - 1]!;
     for (const ch of liveStroke) {
       if (ch.row < 1 || ch.row > doc.height || ch.col < 1 || ch.col > doc.width) continue;
-      cells[ch.row - 1]![ch.col - 1] = ch.colorId ? doc.palette.findIndex((p) => p.id === ch.colorId) : -1;
+      target.cells[ch.row - 1]![ch.col - 1] = ch.colorId ? doc.palette.findIndex((p) => p.id === ch.colorId) : -1;
     }
-    previewDoc = { ...doc, cells };
+    previewDoc = { ...doc, cells: flattenLayers(layers, doc.width, doc.height), layers };
   }
 
   const selectionBarWrapCls = cn(
@@ -1782,7 +2023,9 @@ function EditorPage() {
     <div className={selectionBarCardCls} role="toolbar" aria-label="Selection actions" aria-orientation={selectionBarVertical ? 'vertical' : 'horizontal'}>
       <SelectionAction icon={Copy} label="Copy" hint="⌘C" showLabel={selectionBarLabels} onClick={() => copySelection()} />
       <SelectionAction icon={Scissors} label="Cut" hint="⌘X" showLabel={selectionBarLabels} onClick={cutSelection} />
-      <SelectionAction icon={ClipboardPaste} label="Paste" hint="⌘V" showLabel={selectionBarLabels} disabled={!clipboard} onClick={enterPasteMode} />
+      <SelectionAction icon={ClipboardPaste} label="Paste" hint="⌘V · paste onto the active layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode()} />
+      <SelectionAction icon={Layers} label="Paste new" hint="paste onto a new layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode(true)} />
+      <SelectionAction icon={Layers} label="New layer" hint="move selected stitches to a new layer" showLabel={selectionBarLabels} onClick={moveSelectionToNewLayer} />
       <SelectionAction icon={CopyPlus} label="Duplicate" hint="⌘D" showLabel={selectionBarLabels} onClick={() => duplicateSelection()} />
       <SelectionAction icon={LayoutGrid} label="Repeat" hint="tile this section across & down" showLabel={selectionBarLabels} onClick={() => setRepeatOpen(true)} />
       <SelectionAction
@@ -1822,13 +2065,22 @@ function EditorPage() {
             />
           )}
           {showAddColumn && (
-            <SelectionAction
-              icon={BetweenVerticalStart}
-              label="Add column"
-              hint="insert a blank column left of the selection"
-              showLabel={selectionBarLabels}
-              onClick={() => addRowOrColumn('col')}
-            />
+            <>
+              <SelectionAction
+                icon={BetweenVerticalStart}
+                label="Add col left"
+                hint="insert blank column(s) left of the selection"
+                showLabel={selectionBarLabels}
+                onClick={() => addRowOrColumn('col', 'before')}
+              />
+              <SelectionAction
+                icon={BetweenVerticalEnd}
+                label="Add col right"
+                hint="insert blank column(s) right of the selection"
+                showLabel={selectionBarLabels}
+                onClick={() => addRowOrColumn('col', 'after')}
+              />
+            </>
           )}
         </>
       )}
@@ -1863,6 +2115,7 @@ function EditorPage() {
         </>
       )}
       <SelectionAction icon={PaintBucket} label="Fill" hint={`with ${currentColor.name}`} showLabel={selectionBarLabels} onClick={fillCellsSelection} />
+      <SelectionAction icon={Layers} label="New layer" hint="move selected stitches to a new layer" showLabel={selectionBarLabels} onClick={moveSelectionToNewLayer} />
       <SelectionAction icon={Crop} label="Crop" hint="crop the chart to these cells" showLabel={selectionBarLabels} onClick={cropCellsSelection} />
       <SelectionAction icon={Trash2} label="Delete" hint="⌫" danger showLabel={selectionBarLabels} onClick={deleteCellsSelection} />
       <ToolbarSep vertical={selectionBarVertical} />
@@ -1905,6 +2158,14 @@ function EditorPage() {
         <span className={cn('pill hidden md:inline-flex', meta.chipClass)}>{meta.short}</span>
         <span className="hidden rounded-full bg-ink/6 px-2.5 py-1 text-[11px] font-semibold text-ink-soft lg:inline-flex">
           {doc.width}×{doc.height}
+        </span>
+        <span
+          className="hidden max-w-[180px] truncate rounded-full bg-ink/6 px-2.5 py-1 text-[11px] font-semibold text-ink-soft md:inline-flex"
+          title={`Active layer: ${activeLayer.name}`}
+        >
+          Layer: {activeLayer.name}
+          {activeLayer.locked ? ' · locked' : ''}
+          {!activeLayer.visible ? ' · hidden' : ''}
         </span>
         {finishedSize && (
           <span
@@ -2068,7 +2329,7 @@ function EditorPage() {
                     onClick={() => {
                       setArrangeOpen(false);
                       setSelection(null);
-                      applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'ccw' }], 'Rotate left');
+                      applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'ccw', allLayers: true }], 'Rotate left');
                     }}
                   />
                   <ArrangeItem
@@ -2077,7 +2338,7 @@ function EditorPage() {
                     onClick={() => {
                       setArrangeOpen(false);
                       setSelection(null);
-                      applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'cw' }], 'Rotate right');
+                      applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'cw', allLayers: true }], 'Rotate right');
                     }}
                   />
                   <ArrangeItem
@@ -2425,6 +2686,7 @@ function EditorPage() {
               selection={selection}
               paste={pasteMode ? clipboard : null}
               wandMode={wandMode}
+              activeLayerId={visibleActiveLayerId}
               onOps={applyOpsAndSave}
               onPickColor={handlePickColor}
               onHover={setHoverCell}
@@ -2523,6 +2785,14 @@ function EditorPage() {
         {showPanel && (
           <aside className="thin-scroll absolute top-0 right-0 bottom-0 z-20 w-[min(300px,88vw)] shrink-0 overflow-y-auto border-l border-line bg-cream shadow-pop lg:static lg:z-auto lg:w-[300px] lg:shadow-none">
             <div className="border-b border-line p-3">
+              <LayersPanel
+                doc={doc}
+                activeLayerId={visibleActiveLayerId}
+                onSelectLayer={selectLayer}
+                onOps={applyOpsAndSave}
+              />
+            </div>
+            <div className="border-b border-line p-3">
               <GaugeSettingCard
                 value={doc.gauge ?? null}
                 cols={doc.width}
@@ -2554,6 +2824,8 @@ function EditorPage() {
           <span className="hidden text-ink-soft/60 md:inline"> · {toolHint[tool]}</span>
         </span>
         <span className="hidden shrink-0 items-center gap-2.5 sm:flex">
+          <span title="Active layer">layer {activeLayer.name}</span>
+          <span className="text-ink-soft/40">·</span>
           <span>
             {doc.width}×{doc.height}
           </span>

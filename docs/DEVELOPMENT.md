@@ -30,8 +30,8 @@ AI-agent quickstart: **http://localhost:3001/llms.txt** (alias `/agent.md`) — 
 | `GET /api/charts/:id` | Full chart: palette + `cells` matrix + version |
 | `PATCH /api/charts/:id` | Update metadata (`{ title?, gauge?, pattern? }`) |
 | `DELETE /api/charts/:id` | Delete chart + history |
-| `POST /api/charts/:id/ops` | Apply a batch of ops atomically `{ ops, note? }` → new version |
-| `PUT /api/charts/:id/state` | Replace `cells` or symbol-grid `rows` (+ optional `palette`, `width`, `height`, `note`) — used by undo/redo and bulk import |
+| `POST /api/charts/:id/ops` | Apply a batch of ops atomically `{ ops, note? }` → new version (see Ops; includes layer ops) |
+| `PUT /api/charts/:id/state` | Replace `cells`, symbol-grid `rows`, or full `layers` (+ `activeLayerId`; optional `palette`, `width`, `height`, `note`) — used by undo/redo and bulk import |
 | `GET /api/charts/:id/render` | PNG, SVG, vector PDF, XLSX or DOCX (`format=png|svg|pdf|xlsx|docx`, `cellSize`, `cells=0` legend-only, `grid`, `symbols`, `numbers`, `legend`, `title`, `borderOpacity`/`borderWidth`/`gridOpacity`, `startCol`/`startRow`, `majorEvery`/`minorEvery`, `row1`/`row2`/`col1`/`col2` slice, `pageCols`/`pageRows`/`page`/`pageSize`/`orientation`, `download`). Printed numbers match Stitch Fiddle: columns right→left, rows bottom→top; `startCol`/`startRow` anchor at the rightmost column / bottom row. Op coordinates stay top-left based. |
 | `GET /api/charts/:id/offline` | Self-contained offline HTML export: full chart, legend/stitch key, written rows and interactive Make mode whose progress saves in browser `localStorage` (no network requests; `download=1` sends it as an attachment). Includes the owner's current make progress as the initial state. |
 | `GET /api/charts/:id/instructions` | Written instructions (`format=markdown\|text\|json`) — stitch-aware for knitting/crochet and flat/round/c2c patterns |
@@ -67,12 +67,21 @@ All coordinates are **1-based**; rectangles clamp to the grid, `set` cells must 
     { "type": "resize", "width": 30, "height": 30, "offsetRow": 0, "offsetCol": 0 },
     { "type": "paletteAdd", "color": { "name": "Teal", "hex": "#0d9488", "stitch": { "code": "k", "consumes": 1, "produces": 1 } } },
     { "type": "paletteUpdate", "id": "teal", "hex": "#00bcd4", "stitch": { "code": "k2tog", "consumes": 2, "produces": 1 } },
-    { "type": "paletteRemove", "id": "teal" }
+    { "type": "paletteRemove", "id": "teal" },
+    { "type": "layerAdd", "name": "Details" },
+    { "type": "layerDuplicate", "id": "base" },
+    { "type": "layerRename", "id": "base", "name": "Background" },
+    { "type": "layerUpdate", "id": "base", "visible": false, "locked": true },
+    { "type": "layerRemove", "id": "layer-2" },
+    { "type": "layerReorder", "id": "layer-2", "toIndex": 0 },
+    { "type": "layerActivate", "id": "base" }
   ]
 }
 ```
 
 `stamp`: `.` and space are transparent; other chars resolve from `mapping` first, then palette symbol/id/hex. Patterns are clipped at grid edges. `tileRegion` copies a section `repeatCols` × `repeatRows` times (including the original) with optional gaps, clipped at the grid edge. Knitting/crochet palette entries carry optional `stitch: { code, label?, consumes?, produces?, noStitch? }`; charts carry optional `pattern: { mode?: flat|round|c2c, start?, rowWord?, notes? }`.
+
+**Layers:** charts carry `layers: [{ id, name, visible, locked, cells }]` bottom-to-top and `activeLayerId`; `cells` is always the flattened visible composite (topmost non-empty cell wins, `-1` is transparent). Drawing ops target the active layer by default, or pass `layerId` / `allLayers: true`. `shift`, `flip`, `resize` and row/column edits affect every layer; palette changes remap every layer. Locked/hidden layers reject single-layer edits. Old charts without `layers` resolve as one `base` layer. `PATCH /api/charts/:id` accepts `activeLayerId` without creating a version; `PUT /api/charts/:id/state` accepts `layers` + `activeLayerId` for undo/redo snapshots.
 
 ## Bulk import & image → pattern
 
@@ -174,7 +183,7 @@ stitchgrid/
 
 ## Data model
 
-A chart is `{ id, title, craft, width, height, palette[{id,name,hex,symbol}], cells[rows][cols] }` where each cell is `-1` (empty) or an index into `palette`; `version` increments on every mutation, and `chart_versions` stores a full JSON snapshot per version. Tables are created automatically on first start.
+A chart is `{ id, title, craft, width, height, palette[{id,name,hex,symbol}], cells[rows][cols], layers?, activeLayerId? }` where each cell is `-1` (empty/transparent) or an index into `palette`, `layers` stores editable layers bottom-to-top, and `cells` is the cached flattened composite of visible layers. `version` increments on every mutation, and `chart_versions` stores a full JSON snapshot per version (including layers). Tables are created automatically on first start, with lightweight `ALTER TABLE` additions for `layers` / `active_layer_id` on existing databases.
 
 **Why one core library?** The editor applies ops optimistically with `@stitchgrid/core`’s `applyOps`, the API validates and applies the exact same `applyOps` inside a SQLite transaction, and MCP goes through the API. One source of truth for behavior, error messages and rendering.
 

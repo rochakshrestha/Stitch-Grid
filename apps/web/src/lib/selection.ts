@@ -46,23 +46,29 @@ export function parseKey(key: string): [number, number] {
   return [Number(key.slice(0, comma)), Number(key.slice(comma + 1))];
 }
 
-/** Ops that insert one blank row above / column left of the 1-based internal line `at`. */
+/**
+ * Ops that insert `count` blank rows above / columns left of the 1-based internal line `at`.
+ * Passing `at = height + 1` (rows) or `at = width + 1` (cols) appends the new lines at the end.
+ */
 export function insertLineOps(
   axis: 'row' | 'col',
   width: number,
   height: number,
   at: number,
+  count: number = 1,
 ): ChartOp[] {
   if (axis === 'row') {
-    return [
-      { type: 'resize', width, height: height + 1 },
-      { type: 'moveRegion', row1: at, col1: 1, row2: height, col2: width, dRow: 1, dCol: 0 },
-    ];
+    const ops: ChartOp[] = [{ type: 'resize', width, height: height + count }];
+    if (at <= height) {
+      ops.push({ type: 'moveRegion', row1: at, col1: 1, row2: height, col2: width, dRow: count, dCol: 0, allLayers: true });
+    }
+    return ops;
   }
-  return [
-    { type: 'resize', width: width + 1, height },
-    { type: 'moveRegion', row1: 1, col1: at, row2: height, col2: width, dRow: 0, dCol: 1 },
-  ];
+  const ops: ChartOp[] = [{ type: 'resize', width: width + count, height }];
+  if (at <= width) {
+    ops.push({ type: 'moveRegion', row1: 1, col1: at, row2: height, col2: width, dRow: 0, dCol: count, allLayers: true });
+  }
+  return ops;
 }
 
 /**
@@ -83,23 +89,23 @@ export function removeLineOps(
   if (axis === 'row') {
     const ops: ChartOp[] = [];
     if (to < height) {
-      ops.push({ type: 'moveRegion', row1: to + 1, col1: 1, row2: height, col2: width, dRow: -count, dCol: 0 });
+      ops.push({ type: 'moveRegion', row1: to + 1, col1: 1, row2: height, col2: width, dRow: -count, dCol: 0, allLayers: true });
     }
     ops.push({ type: 'resize', width, height: height - count });
     return ops;
   }
   const ops: ChartOp[] = [];
   if (to < width) {
-    ops.push({ type: 'moveRegion', row1: 1, col1: to + 1, row2: height, col2: width, dRow: 0, dCol: -count });
+    ops.push({ type: 'moveRegion', row1: 1, col1: to + 1, row2: height, col2: width, dRow: 0, dCol: -count, allLayers: true });
   }
   ops.push({ type: 'resize', width: width - count, height });
   return ops;
 }
 
-/** Keep the same artwork selected after inserting a row above / column left of it. */
-export function shiftSelectionForInsert(sel: Selection, axis: 'row' | 'col'): Selection {
-  const dRow = axis === 'row' ? 1 : 0;
-  const dCol = axis === 'col' ? 1 : 0;
+/** Keep the same artwork selected after inserting rows above / columns left of it. */
+export function shiftSelectionForInsert(sel: Selection, axis: 'row' | 'col', count: number = 1): Selection {
+  const dRow = axis === 'row' ? count : 0;
+  const dCol = axis === 'col' ? count : 0;
   if (isCellsSelection(sel)) {
     return {
       ...sel,
