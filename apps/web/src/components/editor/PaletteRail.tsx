@@ -125,10 +125,10 @@ export function PaletteRail({
         aria-label={`Select ${color.name}`}
         aria-pressed={selected}
         className={cn(
-          'flex shrink-0 items-center justify-center font-bold ring-1 ring-black/10 transition-all cursor-pointer',
+          'flex items-center justify-center font-bold ring-1 ring-black/10 transition-all cursor-pointer',
           vertical
-            ? 'h-9 w-9 rounded-xl text-[11px] hover:scale-105'
-            : 'h-7 w-7 rounded-lg text-[10px]',
+            ? 'h-9 w-9 shrink-0 rounded-xl text-[11px] hover:scale-105'
+            : 'h-7 min-w-0 max-w-7 flex-1 basis-0 rounded-lg text-[10px]',
           selected && (vertical ? 'scale-105 shadow-soft ring-2 ring-ink ring-offset-2 ring-offset-cream' : 'shadow-soft ring-2 ring-ink ring-offset-1 ring-offset-cream'),
         )}
         style={{ background: color.hex, color: contrastText(color.hex) }}
@@ -154,7 +154,7 @@ export function PaletteRail({
         </div>
       </div>
     ) : (
-      <div className="thin-scroll flex min-w-0 items-center gap-1.5 overflow-x-auto">
+      <div className="flex w-full min-w-0 items-center gap-1 overflow-hidden">
         {swatches}
         <span className="mx-0.5 h-5 w-px shrink-0 bg-line" />
         <button type="button" onClick={() => setAddingOpen(true)} title="Add a color" aria-label="Add a color" className={addButtonCls}>

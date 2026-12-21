@@ -143,6 +143,22 @@ export function selectionBounds(sel: Selection): RectSelection | null {
   };
 }
 
+/** Clamp a move offset so every selected cell stays inside the chart instead of clipping at an edge. */
+export function clampMoveOffset(
+  sel: Selection,
+  docWidth: number,
+  docHeight: number,
+  dRow: number,
+  dCol: number,
+): { dRow: number; dCol: number } {
+  const bounds = selectionBounds(sel);
+  if (!bounds) return { dRow: 0, dCol: 0 };
+  return {
+    dRow: Math.max(1 - bounds.row1, Math.min(docHeight - bounds.row2, dRow)),
+    dCol: Math.max(1 - bounds.col1, Math.min(docWidth - bounds.col2, dCol)),
+  };
+}
+
 function rgbOfHex(hex: string): [number, number, number] {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex);
   if (!m) return [0, 0, 0];
