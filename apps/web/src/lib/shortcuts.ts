@@ -56,6 +56,7 @@ export const editorShortcutGroups: ShortcutGroup[] = [
       { label: 'Zoom in', keys: ['+', '='] },
       { label: 'Zoom out', keys: ['-', '_'] },
       { label: 'Fit to screen', keys: ['0'] },
+      { label: 'Zoom in / out / fit (browser keys)', keys: ['Mod+=', 'Mod+-', 'Mod+0'] },
       { label: 'Show this shortcuts panel', keys: ['?'] },
     ],
   },
@@ -86,6 +87,7 @@ export const makeShortcutGroups: ShortcutGroup[] = [
     title: 'View & help',
     items: [
       { label: 'Zoom at the pointer', text: 'Pinch or Ctrl/⌘ + scroll' },
+      { label: 'Zoom in / out / fit', keys: ['Mod+=', 'Mod+-', 'Mod+0'] },
       { label: 'Show shortcuts', keys: ['?'] },
       { label: 'Close dialogs', keys: ['Escape'] },
     ],
@@ -112,6 +114,7 @@ export const projectShortcutGroups: ShortcutGroup[] = [
     title: 'View & help',
     items: [
       { label: 'Zoom at the pointer', text: 'Pinch or Ctrl/⌘ + scroll' },
+      { label: 'Zoom in / out / fit', keys: ['Mod+=', 'Mod+-', 'Mod+0'] },
       { label: 'Show shortcuts', keys: ['?'] },
     ],
   },

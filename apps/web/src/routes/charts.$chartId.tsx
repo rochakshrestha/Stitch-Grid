@@ -33,6 +33,7 @@ import {
   Maximize2,
   Minus,
   MousePointer2,
+  Move,
   PaintBucket,
   PanelRight,
   Pencil,
@@ -76,6 +77,7 @@ import { InstructionsDrawer } from '@/components/editor/InstructionsDrawer';
 import { PatternCheckDrawer } from '@/components/editor/PatternCheckDrawer';
 import { HistoryDrawer } from '@/components/editor/HistoryDrawer';
 import { ResizeDialog } from '@/components/editor/ResizeDialog';
+import { ShiftChartDialog } from '@/components/editor/ShiftChartDialog';
 import { ImportImageDialog } from '@/components/editor/ImportImageDialog';
 import type { ImportedImagePayload } from '@/components/ImageImportStudio';
 import { ExportDialog } from '@/components/editor/ExportDialog';
@@ -196,6 +198,7 @@ function EditorPage() {
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [arrangeOpen, setArrangeOpen] = useState(false);
   const [resizeOpen, setResizeOpen] = useState(false);
+  const [shiftOpen, setShiftOpen] = useState(false);
   const [repeatOpen, setRepeatOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -1502,9 +1505,49 @@ function EditorPage() {
       },
       { hotkey: '[', callback: () => cycleColor(-1) },
       { hotkey: ']', callback: () => cycleColor(1) },
+      {
+        hotkey: { key: '=', mod: true },
+        callback: (e) => {
+          if (pasteMode) return;
+          e.preventDefault();
+          zoom(1);
+        },
+      },
+      {
+        hotkey: { key: '+', mod: true },
+        callback: (e) => {
+          if (pasteMode) return;
+          e.preventDefault();
+          zoom(1);
+        },
+      },
+      {
+        hotkey: { key: '-', mod: true },
+        callback: (e) => {
+          if (pasteMode) return;
+          e.preventDefault();
+          zoom(-1);
+        },
+      },
+      {
+        hotkey: { key: '_', mod: true },
+        callback: (e) => {
+          if (pasteMode) return;
+          e.preventDefault();
+          zoom(-1);
+        },
+      },
+      {
+        hotkey: { key: '0', mod: true },
+        callback: (e) => {
+          if (pasteMode) return;
+          e.preventDefault();
+          fitToScreen();
+        },
+      },
     ],
     {
-      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen),
+      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen || shiftOpen),
       ignoreInputs: true,
       preventDefault: false,
       stopPropagation: false,
@@ -1521,7 +1564,7 @@ function EditorPage() {
       setHelpOpen(true);
     },
     {
-      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen),
+      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen || shiftOpen),
       ignoreInputs: true,
       conflictBehavior: 'allow',
     },
@@ -1945,6 +1988,14 @@ function EditorPage() {
                       applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'cw' }], 'Rotate right');
                     }}
                   />
+                  <ArrangeItem
+                    icon={Move}
+                    label="Move whole chart…"
+                    onClick={() => {
+                      setArrangeOpen(false);
+                      setShiftOpen(true);
+                    }}
+                  />
                   <div className="my-1 h-px bg-line" />
                   <ArrangeItem
                     icon={Scaling}
@@ -1965,7 +2016,7 @@ function EditorPage() {
                     }}
                   />
                   <div className="px-3 pt-1.5 pb-1 text-[10.5px] leading-relaxed text-ink-soft">
-                    Chart rotation is anchored top-left — on non-square grids the overflow is clipped.
+                    Rotation is anchored top-left and cell moves clip at the canvas edge — use Rows, columns &amp; canvas size… to make room.
                   </div>
                 </div>
               </>
@@ -2446,6 +2497,17 @@ function EditorPage() {
         onError={(m) => notify(m, 'error')}
       />
       <ResizeDialog open={resizeOpen} onClose={() => setResizeOpen(false)} doc={doc} onApply={resizeAndSave} />
+      <ShiftChartDialog
+        open={shiftOpen}
+        onClose={() => setShiftOpen(false)}
+        width={doc.width}
+        height={doc.height}
+        onApply={(dRow, dCol, label) => {
+          setSelection(null);
+          setPasteMode(false);
+          applyOpsAndSave([{ type: 'shift', dRow, dCol }], label);
+        }}
+      />
       <RepeatDialog
         open={repeatOpen}
         onClose={() => setRepeatOpen(false)}

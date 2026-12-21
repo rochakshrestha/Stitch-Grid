@@ -43,7 +43,7 @@ StitchGrid is a cozy, local-first **pattern studio for pixel art, cross-stitch, 
 - **Canvas & tools** — Pan, zoom and fit a numbered grid with a quick color strip, draggable palette, title rename, undo/redo, autosave, export menu (PNG, high-res PNG, SVG, PDF, XLSX, DOCX, offline HTML, Markdown, JSON, share link) with a **Customize & split export** studio (toggle grid/numbers/symbols/legend/title, tune border darkness/thickness and grid line darkness, choose cell size, and split large charts into printable pages with per-page captions and global coordinates — multi-page downloads arrive as a ZIP), written-instructions drawer, version timeline drawer with restore, and an “agent-ready chart” card with a copyable agent prompt.
 - **Import into an existing chart** — **Arrange → Import from image…** replaces the grid and palette as a new version (undoable with ⌘Z). Choose *Detect colors from image* or *Use chart’s colors* to quantize a reference into your existing palette.
 - **Row & column numbers with header selection** — Numbered gutters surround the grid on all four sides with multiples of 5 and 10 emphasized, thinning to every 5th label when zoomed far out. Numbering matches Stitch Fiddle: columns count right to left and rows bottom to top (row 1 and column 1 are at the bottom-right working edge). **Click a column or row number to select that whole column/row, drag across numbers to select several, or click a corner square to select the whole chart.** It switches to Select automatically, highlights headers like a spreadsheet, and the selection supports every action in the selection bar.
-- **Arrange menu** — Whole-chart mirror horizontally/vertically, rotate left/right, a **Canvas size & borders dialog** (set an exact width/height — crops or pads with empty squares — or add/remove space on any side while existing art shifts instead of being cropped; undo/redo works across size changes), and **Import from image…** to replace the chart with an image-derived grid.
+- **Arrange menu** — Whole-chart mirror horizontally/vertically, rotate left/right, **Move whole chart…** (shift every cell by rows/columns in any direction, undoable), a **Canvas size & borders dialog** (set an exact width/height — crops or pads with empty squares — or add/remove space on any side while existing art shifts instead of being cropped; undo/redo works across size changes), and **Import from image…** to replace the chart with an image-derived grid.
 - **Palette tools** — Add colors, edit colors & symbols (customize the glyph each color uses on charts), swap colors, and remove unused colors in one undoable step. Each palette row has a pointer button to select all stitches of that color (disabled at 0 stitches).
 
 ### ✂️ Sections, patterns and selections
@@ -203,7 +203,7 @@ import_image { file_path: "mockups/cap.png", craft: "pixel", title: "Cap", width
 | --- | --- |
 | Draw · Erase · Select · Wand · Fill · Line · Rect · Pick color | `B` · `E` · `S` · `W` · `G` · `L` · `R` · `I` (Alt-click also picks color) |
 | Previous / next palette color | `[` / `]` |
-| Zoom in / out / Fit to screen | `+` / `-` / `0` |
+| Zoom in / out / Fit to screen | `+` / `-` / `0` (also Ctrl/⌘ + `+` / `-` / `0`, like browser zoom) |
 | Undo / Redo | `⌘Z` / `⇧⌘Z` |
 | Rectangular selection: Copy · Cut · Paste · Duplicate | `⌘C` · `⌘X` · `⌘V` · `⌘D` |
 | Rectangular selection: Delete · Move · Mirror | `⌫` · arrows (Shift = 5 cells) · `H` / `V` |
