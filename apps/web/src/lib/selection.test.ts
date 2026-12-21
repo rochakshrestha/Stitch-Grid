@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { createChartDoc, applyOps, type ChartRecord } from '@stitchgrid/core';
 import {
   cellsOfColorIds,
+  clampMoveOffset,
   colorDistance,
   findConnectedCells,
   findDuplicateOffset,
@@ -111,6 +112,22 @@ describe('color & pattern helpers', () => {
     ]);
     // move off the grid → to: null
     expect(mapCellKeys(['1,4'], 'move', 4, 4, 0, 1)).toEqual([{ from: '1,4', to: null }]);
+  });
+});
+
+describe('clamp move offset', () => {
+  test('keeps a rectangular selection inside the grid edges', () => {
+    const rect = { row1: 2, col1: 2, row2: 3, col2: 4 };
+    expect(clampMoveOffset(rect, 5, 5, -9, 0)).toEqual({ dRow: -1, dCol: 0 });
+    expect(clampMoveOffset(rect, 5, 5, 9, 9)).toEqual({ dRow: 2, dCol: 1 });
+    expect(clampMoveOffset(rect, 5, 5, 1, -1)).toEqual({ dRow: 1, dCol: -1 });
+  });
+
+  test('uses the bounding box of a pixel-set selection', () => {
+    const cells = { kind: 'cells' as const, cells: ['1,1', '2,4'], mode: 'color' as const };
+    expect(clampMoveOffset(cells, 4, 4, -1, 0)).toEqual({ dRow: 0, dCol: 0 });
+    expect(clampMoveOffset(cells, 4, 4, 1, 1)).toEqual({ dRow: 1, dCol: 0 });
+    expect(clampMoveOffset(cells, 4, 4, 5, 5)).toEqual({ dRow: 2, dCol: 0 });
   });
 });
 

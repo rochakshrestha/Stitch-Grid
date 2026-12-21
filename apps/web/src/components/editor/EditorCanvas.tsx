@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { gridColLabel, gridRowLabel, type ChartOp, type ChartRecord } from '@stitchgrid/core';
 import { cn, contrastText, linePoints } from '@/lib/utils';
 import { GRID_CONTRAST_STYLES, numberIndexesForMode, type EditorViewOptions } from '@/lib/editor-view';
-import { isCellsSelection, parseKey, selectionBounds, type RectSelection, type Selection, type WandMode } from '@/lib/selection';
+import { clampMoveOffset, isCellsSelection, parseKey, selectionBounds, type RectSelection, type Selection, type WandMode } from '@/lib/selection';
 
 export type { Selection } from '@/lib/selection';
 
@@ -43,6 +43,8 @@ interface EditorCanvasProps {
   /** Non-null while the editor is in “click to place” paste mode. */
   paste: ClipboardData | null;
   wandMode: WandMode;
+  /** True during a two-finger pinch/pan gesture; cancels in-progress drawing. */
+  gestureActive?: boolean;
   onOps: (ops: ChartOp[], label: string) => void;
   onPickColor: (paletteIndex: number) => void;
   onHover: (cell: Cell | null) => void;
@@ -70,7 +72,7 @@ function insideSel(cell: Cell, sel: RectSelection): boolean {
 }
 
 export function EditorCanvas(props: EditorCanvasProps) {
-  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke } = props;
+  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, gestureActive = false, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke } = props;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hover, setHover] = useState<Cell | null>(null);
   const [, bump] = useState(0);
@@ -85,8 +87,8 @@ export function EditorCanvas(props: EditorCanvasProps) {
   const colDragRef = useRef<{ anchor: number; last: number } | null>(null);
   const rowDragRef = useRef<{ anchor: number; last: number } | null>(null);
   const hoverRef = useRef<Cell | null>(null);
-  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke });
-  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke };
+  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke });
+  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke };
 
   useEffect(
     () => () => {
@@ -462,8 +464,17 @@ export function EditorCanvas(props: EditorCanvasProps) {
     setMoveOffset(null);
   };
 
+  // Drop any partially drawn stroke / draft / selection drag when a two-finger gesture begins.
+  useEffect(() => {
+    if (!gestureActive) return;
+    clearTransient();
+    bump((v) => v + 1);
+    redraw();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gestureActive, redraw]);
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || propsRef.current.gestureActive) return;
     const cell = cellFromEvent(e, false);
     if (!cell) return;
     const p = propsRef.current;
@@ -567,8 +578,8 @@ export function EditorCanvas(props: EditorCanvasProps) {
     }
     if (moveRef.current && clamped) {
       const m = moveRef.current;
-      const dRow = clamped.row - m.start.row;
-      const dCol = clamped.col - m.start.col;
+      const curDoc = propsRef.current.doc;
+      const { dRow, dCol } = clampMoveOffset(m.sel, curDoc.width, curDoc.height, clamped.row - m.start.row, clamped.col - m.start.col);
       const prev = moveOffsetRef.current;
       if (!prev || prev.dRow !== dRow || prev.dCol !== dCol) {
         moveOffsetRef.current = { dRow, dCol };
