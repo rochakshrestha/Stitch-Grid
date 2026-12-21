@@ -6,7 +6,9 @@ import {
   findConnectedCells,
   findDuplicateOffset,
   findPatternMatches,
+  insertLineOps,
   mapCellKeys,
+  shiftSelectionForInsert,
   similarColorIds,
   transformCellsKeys,
 } from './selection.ts';
@@ -108,5 +110,33 @@ describe('color & pattern helpers', () => {
     ]);
     // move off the grid → to: null
     expect(mapCellKeys(['1,4'], 'move', 4, 4, 0, 1)).toEqual([{ from: '1,4', to: null }]);
+  });
+});
+
+describe('insert row / column', () => {
+  test('inserts a blank row above the chosen line and shifts existing cells down', () => {
+    const base = doc(['RB', 'GR']);
+    const inserted = applyOps(base, insertLineOps('row', base.width, base.height, 1));
+    expect(inserted.height).toBe(3);
+    // New blank line at internal row 1; old row 1 becomes row 2, old row 2 becomes row 3.
+    expect(inserted.cells[0]).toEqual([-1, -1]);
+    expect(inserted.cells[1]).toEqual(base.cells[0]);
+    expect(inserted.cells[2]).toEqual(base.cells[1]);
+
+    const atBottom = applyOps(base, insertLineOps('row', base.width, base.height, 2));
+    expect(atBottom.cells[0]).toEqual(base.cells[0]);
+    expect(atBottom.cells[1]).toEqual([-1, -1]);
+    expect(atBottom.cells[2]).toEqual(base.cells[1]);
+  });
+
+  test('inserts a blank column left of the chosen line and shifts cells right', () => {
+    const base = doc(['RB', 'GR']);
+    const inserted = applyOps(base, insertLineOps('col', base.width, base.height, 2));
+    expect(inserted.width).toBe(3);
+    expect(inserted.cells[0]).toEqual([0, -1, 2]);
+    expect(inserted.cells[1]).toEqual([3, -1, 0]);
+
+    expect(shiftSelectionForInsert({ row1: 1, col1: 2, row2: 2, col2: 2 }, 'col')).toMatchObject({ row1: 1, col1: 3, row2: 2, col2: 3 });
+    expect(shiftSelectionForInsert({ kind: 'cells', mode: 'color', cells: ['1,2', '2,2'] }, 'row')).toMatchObject({ cells: ['2,2', '3,2'] });
   });
 });

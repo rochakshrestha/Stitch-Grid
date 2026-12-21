@@ -13,7 +13,7 @@ export function agentGuide(baseUrl: string): string {
 
   return `# StitchGrid — agent quickstart
 
-> StitchGrid is an agent-native pattern studio for pixel art, cross-stitch, fuse beads and diamond painting.
+> StitchGrid is an agent-native pattern studio for pixel art, cross-stitch, fuse beads, diamond painting, knitting and crochet.
 > Charts are plain grids editable through a REST API and a stdio MCP server. Every mutation is atomic and versioned.
 
 - **Base URL:** ${base}
@@ -22,6 +22,7 @@ export function agentGuide(baseUrl: string): string {
 - **API reference (Scalar):** ${base}/docs
 - **OpenAPI JSON:** ${base}/docs/json
 - **Health check:** ${base}/api/health
+- **Auth:** data routes require a session cookie from \`POST /api/auth/login\` (or \`POST /api/auth/register\` for a new account) or an API key via \`Authorization: Bearer <key>\`. Create a key with \`POST /api/auth/api-keys\` while authenticated; \`GET /api/auth/me\` returns the current user.
 
 ## Quick start (REST)
 
@@ -43,9 +44,12 @@ ${crafts}
 4. Look at the result:
    - PNG: \`GET ${base}/api/charts/{id}/render?cellSize=28&title=1\`
    - SVG: \`GET ${base}/api/charts/{id}/render?format=svg\`
+   - PDF: \`GET ${base}/api/charts/{id}/render?format=pdf&title=1\` (vector; multi-page with \`pageCols\`/\`pageRows\`)
    - ASCII map: \`GET ${base}/api/charts/{id}/ascii\`
 5. Export the pattern sheet:
    \`GET ${base}/api/charts/{id}/instructions?format=markdown\` (\`text\` or \`json\` also work)
+6. Take the chart offline:
+   \`GET ${base}/api/charts/{id}/offline?download=1\` returns a single self-contained HTML file with the chart, legend, written rows and an interactive Make mode. It makes no network requests and works from \`file://\`; progress is saved in the browser's \`localStorage\`.
 
 ## Bulk import: symbol grids, cells matrices & images
 
@@ -93,11 +97,14 @@ Mockups sometimes stack bands with **different stitch gauges** (e.g. a 50-column
 
 ## Conventions
 
-- Coordinates are **1-based**: row 1, col 1 is the top-left cell. Rows go down, columns go right.
+- API/op coordinates are **1-based**: row 1, col 1 is the top-left cell. Rows go down, columns go right.
+- **Printed chart numbering** (editor gutter, PNG/SVG/PDF renders, written rows) follows Stitch Fiddle: columns count right→left (column 1 is the rightmost column) and rows count bottom→top (row 1 is the bottom row). \`startCol\`/\`startRow\` set the number at that working edge.
 - Colors can be referenced by palette \`id\` (e.g. \`"blue"\`), palette symbol (e.g. \`"B"\`) or hex (e.g. \`"#1e88e5"\`).
 - In \`stamp\` patterns, \`.\` and spaces are transparent; other characters resolve from \`mapping\` first, then palette symbol/id/hex. Patterns are clipped at grid edges.
 - A batch of ops is applied atomically: if any op fails, nothing changes. Every successful mutation increments \`version\` and stores a snapshot.
 - Erase a cell with \`null\` in a \`set\` cell, or use \`clear\`.
+- Knitting/crochet palette entries can carry \`stitch: { code, label?, consumes?, produces?, noStitch? }\` (e.g. \`k\` 1→1, \`yo\` 0→1, \`k2tog\` 2→1). Written instructions and \`GET /api/charts/{id}/check\` use this metadata.
+- Charts accept optional \`pattern: { mode?: "flat"|"round"|"c2c", start?: "left"|"right", rowWord?: string, notes?: string }\` for written-instruction direction and C2C mode.
 
 ## Ops (\`POST /api/charts/{id}/ops\` body: \`{ "ops": [...], "note"?: string }\`)
 
@@ -114,26 +121,33 @@ Mockups sometimes stack bands with **different stitch gauges** (e.g. a 50-column
 - \`{"type":"moveRegion","row1":8,"col1":5,"row2":13,"col2":9,"dRow":0,"dCol":4,"copy":false}\`
 - \`{"type":"flipRegion","row1":8,"col1":5,"row2":13,"col2":9,"axis":"horizontal"}\`
 - \`{"type":"rotateRegion","row1":8,"col1":5,"row2":13,"col2":9,"direction":"cw"}\` (or \`"ccw"\`)
+- \`{"type":"tileRegion","row1":1,"col1":1,"row2":4,"col2":4,"repeatCols":3,"repeatRows":2,"gapCols":0,"gapRows":0}\` — tile a section across/down (clipped at edges)
 - \`{"type":"resize","width":30,"height":30,"offsetRow":0,"offsetCol":0}\`
-- \`{"type":"paletteAdd","color":{"name":"Teal","hex":"#0d9488"}}\`
-- \`{"type":"paletteUpdate","id":"teal","hex":"#00bcd4"}\`
+- \`{"type":"paletteAdd","color":{"name":"Teal","hex":"#0d9488","stitch":{"code":"k","consumes":1,"produces":1}}}\`
+- \`{"type":"paletteUpdate","id":"teal","hex":"#00bcd4","stitch":{"code":"k2tog","consumes":2,"produces":1}}\` (send \`"stitch": null\` to clear stitch metadata)
 - \`{"type":"paletteRemove","id":"teal"}\`
 
 ## REST endpoints
 
+- \`POST /api/auth/register\` / \`POST /api/auth/login\` / \`POST /api/auth/logout\` / \`GET /api/auth/me\` — accounts and session cookie
+- \`GET /api/auth/api-keys\` / \`POST /api/auth/api-keys\` / \`DELETE /api/auth/api-keys/{id}\` — create (returns the key once), list and revoke MCP/API bearer keys
 - \`GET /api/health\` — health check
 - \`GET /api/crafts\` — crafts, default sizes, default palettes
 - \`GET /api/charts\` — list charts (newest first)
-- \`POST /api/charts\` — create \`{ title?, craft, width?, height?, palette?, cells?, rows?, mapping?, note?, gauge? }\` (blank, cells matrix, or symbol-grid rows; \`gauge\` gives finished cm sizes)
+- \`POST /api/charts\` — create \`{ title?, craft, width?, height?, palette?, cells?, rows?, mapping?, note?, gauge?, pattern? }\` (blank, cells matrix, or symbol-grid rows; \`gauge\` gives finished cm sizes; \`pattern\` sets flat/round/c2c written-instruction mode)
+- \`POST /api/charts/qr\` — create a QR chart from \`{ text, contentType?, title?, craft?, errorCorrection?, moduleSize?, quietZone?, leaveLightEmpty?, darkHex?, lightHex? }\`; returns the chart plus \`qr\` metadata
 - \`POST /api/charts/import\` — one-shot create from an image (multipart \`file\` or JSON base64 \`image\`) or from \`rows\`/\`cells\`; returns a finished chart
 - \`POST /api/import/image\` — preview an image → pattern conversion without saving (grid, sampling, palette, background, crop options; \`includePreview\` adds \`previewPng\`)
 - \`GET /api/charts/{id}\` — full chart (palette + cells matrix + version)
-- \`PATCH /api/charts/{id}\` — rename and/or set swatch gauge: \`{ title?, gauge? }\` (send \`gauge: null\` to clear)
+- \`PATCH /api/charts/{id}\` — rename and/or set swatch gauge / pattern settings: \`{ title?, gauge?, pattern? }\` (send \`null\` to clear)
 - \`DELETE /api/charts/{id}\` — delete chart + history
 - \`POST /api/charts/{id}/ops\` — apply an atomic batch of ops
-- \`PUT /api/charts/{id}/state\` — replace whole grid state (undo/redo, bulk import with \`cells\` or symbol-grid \`rows\`)
-- \`GET /api/charts/{id}/render\` — PNG or SVG (\`format\`, \`cellSize\`, \`grid\`, \`symbols\`, \`numbers\`, \`legend\`, \`title\`, \`download\`, \`borderOpacity\` 0–1, \`borderWidth\` 0–8, \`gridOpacity\` 0–2). Add \`pageCols\`/\`pageRows\` to split printable pages; omit \`page\` to get a ZIP of all pages, or pass \`page=N\` for one page image (page captions keep global row/column numbers).
-- \`GET /api/charts/{id}/instructions\` — written instructions (\`format=markdown|text|json\`)
+- \`PUT /api/charts/{id}/state\` — replace whole grid state (undo/redo, bulk import with \`cells\` or symbol-grid \`rows\`; optional \`palette\`, \`gauge\`, \`pattern\`)
+- \`GET /api/charts/{id}/render\` — PNG, SVG, vector PDF, XLSX or DOCX (\`format=png|svg|pdf|xlsx|docx\`, \`cellSize\`, \`cells=0\` for a legend-only key sheet, \`grid\`, \`symbols\`, \`numbers\`, \`legend\`, \`title\`, \`download\`, \`borderOpacity\` 0–1, \`borderWidth\` 0–8, \`gridOpacity\` 0–2, \`startCol\`/\`startRow\` printed starting numbers (at the right column / bottom row), \`majorEvery\`/\`minorEvery\` grid highlight intervals, \`row1\`/\`row2\`/\`col1\`/\`col2\` to export a selected area, PDF \`pageSize=a4|letter\`, \`orientation=auto|portrait|landscape\`). Add \`pageCols\`/\`pageRows\` to split printable pages; PNG/SVG omit \`page\` to get a ZIP of pages (or pass \`page=N\` for one image); PDF returns one multi-page document (or \`page=N\` for one page). \`format=xlsx\` returns a colored Chart + Legend workbook; \`format=docx\` returns a Word pattern document with chart image, legend and written rows. Page captions keep global row/column numbers.
+- \`GET /api/charts/{id}/offline\` — self-contained offline HTML export (chart + legend + written rows + interactive Make mode with \`localStorage\` progress; add \`download=1\` for an attachment); opens from \`file://\` with no server, account or network
+- \`GET /api/charts/{id}/instructions\` — written instructions (\`format=markdown|text|json\`); stitch-aware for knitting/crochet, respecting \`pattern\` flat/round/c2c settings
+- \`GET /api/charts/{id}/check\` — pattern check: per-row consumed/produced stitch counts, mismatches, warnings and color counts
+- \`GET /api/charts/{id}/progress\` / \`PUT /api/charts/{id}/progress\` — personal make-mode follow-along state (direction, cursor, start edge, dimming, marked cells)
 - \`GET /api/charts/{id}/ascii\` — token-friendly ASCII map + legend
 - \`GET /api/charts/{id}/versions\` — version snapshots
 - \`POST /api/charts/{id}/restore/{version}\` — restore a snapshot as a new version
@@ -161,14 +175,16 @@ The MCP server is a thin client over this REST API. Point it at this instance:
 }
 \`\`\`
 
+Auth is required: create a key with \`POST /api/auth/api-keys\` (using a session cookie from login/register) and add \`"STITCHGRID_API_KEY": "sg_..."\` to the MCP \`env\` block — the server sends it as a Bearer token.
+
 Claude Code one-liner:
 
 \`\`\`bash
 claude mcp add stitchgrid -e STITCHGRID_API_URL=${base} -- bun run /absolute/path/to/stitch-grid/apps/mcp/src/index.ts
 \`\`\`
 
-The server ships 22 tools: \`list_crafts\`, \`create_chart\`, \`list_charts\`, \`get_chart\`, \`draw_cells\`, \`fill_region\`, \`draw_rect\`, \`draw_line\`, \`stamp_pattern\`, \`edit_chart\`, \`transform_region\`, \`import_grid\`, \`import_image\`, \`import_project\`, \`list_projects\`, \`get_project\`, \`edit_project\`, \`render_chart\`, \`get_instructions\`, \`list_versions\`, \`restore_version\`, \`delete_chart\`, plus a \`design-chart\` prompt.
+The server ships 24 tools: \`list_crafts\`, \`create_chart\`, \`list_charts\`, \`get_chart\`, \`draw_cells\`, \`fill_region\`, \`draw_rect\`, \`draw_line\`, \`stamp_pattern\`, \`edit_chart\`, \`transform_region\`, \`import_grid\`, \`import_image\`, \`import_project\`, \`list_projects\`, \`get_project\`, \`edit_project\`, \`render_chart\`, \`get_instructions\`, \`check_chart\`, \`create_qr_chart\`, \`list_versions\`, \`restore_version\`, \`delete_chart\`, plus a \`design-chart\` prompt.
 
-Recommended agent loop: create chart (or \`import_grid\` / \`import_image\` from existing artwork) → stamp/draw → \`render_chart\` (returns the PNG so the agent can see it) → inspect and fix → \`get_instructions\` → export.
+Recommended agent loop: create chart (or \`import_grid\` / \`import_image\` from existing artwork) → stamp/draw → \`render_chart\` (returns the PNG so the agent can see it) → inspect and fix → \`check_chart\` (knitting/crochet) → \`get_instructions\` → export.
 `;
 }

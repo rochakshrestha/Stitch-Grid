@@ -1,14 +1,18 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import sharp from 'sharp';
 import { createApi, type Api } from '../src/app.ts';
+import { cookieForNewUser } from './auth-helper.ts';
 
 let api: Api;
+let authCookie = '';
 
 async function call(method: string, path: string, body?: unknown) {
+  const headers: Record<string, string> = { cookie: authCookie };
+  if (body !== undefined) headers['content-type'] = 'application/json';
   const res = await api.app.handle(
     new Request(`http://localhost${path}`, {
       method,
-      headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+      headers,
       body: body === undefined ? undefined : JSON.stringify(body),
     }),
   );
@@ -22,8 +26,9 @@ async function call(method: string, path: string, body?: unknown) {
   return { status: res.status, headers: res.headers, text, json };
 }
 
-beforeAll(() => {
+beforeAll(async () => {
   api = createApi({ dbPath: ':memory:', serveWeb: false });
+  authCookie = await cookieForNewUser(api);
 });
 afterAll(() => {
   api.sqlite.close();
@@ -35,7 +40,7 @@ describe('meta', () => {
     expect(health.status).toBe(200);
     expect(health.json.ok).toBe(true);
     const crafts = await call('GET', '/api/crafts');
-    expect(crafts.json.crafts.map((c: any) => c.id)).toEqual(['pixel', 'cross-stitch', 'fuse-beads', 'diamond-painting']);
+    expect(crafts.json.crafts.map((c: any) => c.id)).toEqual(['pixel', 'cross-stitch', 'fuse-beads', 'diamond-painting', 'knitting', 'crochet']);
 
     const guide = await call('GET', '/llms.txt');
     expect(guide.status).toBe(200);
@@ -69,7 +74,7 @@ describe('charts lifecycle', () => {
   });
 
   test('bad create requests are rejected', async () => {
-    expect((await call('POST', '/api/charts', { craft: 'knitting' })).status).toBe(400);
+    expect((await call('POST', '/api/charts', { craft: 'macrame' })).status).toBe(400);
     expect((await call('POST', '/api/charts', { craft: 'pixel', width: 3.5 })).status).toBe(422);
     expect((await call('POST', '/api/charts', { craft: 'pixel', width: 500 })).status).toBe(422);
     expect((await call('POST', '/api/charts', '{oops' as never)).status).toBe(422);
@@ -95,21 +100,39 @@ describe('charts lifecycle', () => {
     const chart = await call('GET', `/api/charts/${id}`);
     expect(chart.json.version).toBe(2); // failed batch did not change anything
 
-    const png = await api.app.handle(new Request(`http://localhost/api/charts/${id}/render?cellSize=16`));
+    const png = await api.app.handle(new Request(`http://localhost/api/charts/${id}/render?cellSize=16`, { headers: { cookie: authCookie } }));
     expect(png.status).toBe(200);
     expect(png.headers.get('content-type')).toBe('image/png');
     const bytes = new Uint8Array(await png.arrayBuffer());
     expect(Array.from(bytes.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
 
-    const svg = await api.app.handle(new Request(`http://localhost/api/charts/${id}/render?format=svg`));
+    const svg = await api.app.handle(new Request(`http://localhost/api/charts/${id}/render?format=svg`, { headers: { cookie: authCookie } }));
     expect(await svg.text()).toContain('<svg');
 
     const ins = await call('GET', `/api/charts/${id}/instructions?format=json`);
     expect(ins.json.totalStitches).toBe(9);
-    expect(ins.json.rows[1].text).toBe('1 empty, 3 Blue (B), 4 empty');
+    // Internal row 2 is printed row 7 on an 8-row chart (row 1 is the bottom).
+    expect(ins.json.rows[6].text).toBe('1 empty, 3 Blue (B), 4 empty');
 
     const ascii = await call('GET', `/api/charts/${id}/ascii`);
     expect(ascii.text).toContain('BBB');
+
+    // Self-contained offline HTML export (attachment by default, inline without download)
+    const offline = await call('GET', `/api/charts/${id}/offline?download=1`);
+    expect(offline.status).toBe(200);
+    expect(offline.headers.get('content-type')).toContain('text/html');
+    expect(offline.headers.get('content-disposition')).toContain('api-test-offline.html');
+    expect(offline.text).toContain('<!doctype html>');
+    expect(offline.text).not.toContain('fetch(');
+    expect(offline.text).not.toContain('https://');
+    const payloadMatch = /<script type="application\/json" id="stitchgrid-data">([\s\S]*?)<\/script>/.exec(offline.text)!;
+    const offlinePayload = JSON.parse(payloadMatch[1]!);
+    expect(offlinePayload.chart.id).toBe(id);
+    expect(offlinePayload.instructions.totalStitches).toBe(9);
+    expect(offlinePayload.chart.cells[1][1]).toBe(4);
+    const offlineInline = await call('GET', `/api/charts/${id}/offline`);
+    expect(offlineInline.status).toBe(200);
+    expect(offlineInline.headers.get('content-disposition')).toBeNull();
 
     // Export customization: border/grid options + page splitting
     const styled = await call('GET', `/api/charts/${id}/render?format=svg&borderOpacity=1&borderWidth=4&gridOpacity=0`);
@@ -118,15 +141,16 @@ describe('charts lifecycle', () => {
     expect(styled.text).not.toContain('<line');
 
     const pageOneRes = await api.app.handle(
-      new Request(`http://localhost/api/charts/${id}/render?format=svg&pageCols=4&pageRows=4&page=1`),
+      new Request(`http://localhost/api/charts/${id}/render?format=svg&pageCols=4&pageRows=4&page=1`, { headers: { cookie: authCookie } }),
     );
     expect(pageOneRes.status).toBe(200);
     expect(pageOneRes.headers.get('content-type')).toContain('image/svg+xml');
     const pageOne = await pageOneRes.text();
-    expect(pageOne).toContain('Page 1 of 4 · Rows 1–4 · Cols 1–4');
+    // Top-left page covers internal rows/cols 1-4, which print as rows/cols 5-8 on an 8x8 chart.
+    expect(pageOne).toContain('Page 1 of 4 · Rows 5–8 · Cols 5–8');
 
     const zipRes = await api.app.handle(
-      new Request(`http://localhost/api/charts/${id}/render?format=svg&pageCols=4&pageRows=4`),
+      new Request(`http://localhost/api/charts/${id}/render?format=svg&pageCols=4&pageRows=4`, { headers: { cookie: authCookie } }),
     );
     expect(zipRes.status).toBe(200);
     expect(zipRes.headers.get('content-type')).toBe('application/zip');
@@ -389,7 +413,7 @@ describe('image & grid import', () => {
     form.set('maxColors', '6');
     form.set('backgroundTolerance', '40');
     form.set('includePreview', 'true');
-    const res = await api.app.handle(new Request('http://localhost/api/import/image', { method: 'POST', body: form }));
+    const res = await api.app.handle(new Request('http://localhost/api/import/image', { method: 'POST', headers: { cookie: authCookie }, body: form }));
     expect(res.status).toBe(200);
     const data: any = await res.json();
     expect(data.width).toBe(8);
@@ -411,7 +435,7 @@ describe('image & grid import', () => {
     form2.set('title', 'Multipart cap');
     form2.set('craft', 'cross-stitch');
     form2.set('maxColors', '6');
-    const created = await api.app.handle(new Request('http://localhost/api/charts/import', { method: 'POST', body: form2 }));
+    const created = await api.app.handle(new Request('http://localhost/api/charts/import', { method: 'POST', headers: { cookie: authCookie }, body: form2 }));
     expect(created.status).toBe(201);
     const chart: any = await created.json();
     expect(chart.title).toBe('Multipart cap');

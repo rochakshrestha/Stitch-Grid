@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { applyOps, createChartDoc } from '@stitchgrid/core';
 import { renderChartPNG } from '@stitchgrid/core/render';
 import { createApi, type Api } from '../../api/src/app.ts';
+import { apiKeyForNewUser } from '../../api/test/auth-helper.ts';
 
 let api: Api;
 let client: Client;
@@ -86,12 +87,13 @@ function makeTwoBandPng(): Buffer {
 beforeAll(async () => {
   mkdirSync(outDir, { recursive: true });
   api = createApi({ dbPath: ':memory:', serveWeb: false });
+  const apiKey = await apiKeyForNewUser(api);
   api.app.listen(0);
   const port = (api.app.server as { port: number }).port;
   transport = new StdioClientTransport({
     command: process.execPath,
     args: ['run', resolve(import.meta.dir, '../src/index.ts')],
-    env: { ...process.env, STITCHGRID_API_URL: `http://localhost:${port}` },
+    env: { ...process.env, STITCHGRID_API_URL: `http://localhost:${port}`, STITCHGRID_API_KEY: apiKey },
     stderr: 'pipe',
   });
   client = new Client({ name: 'stitchgrid-test-client', version: '1.0.0' });
@@ -111,6 +113,7 @@ describe('mcp server', () => {
     for (const expected of [
       'list_crafts',
       'create_chart',
+      'create_qr_chart',
       'list_charts',
       'get_chart',
       'draw_cells',
@@ -122,6 +125,7 @@ describe('mcp server', () => {
       'transform_region',
       'render_chart',
       'get_instructions',
+      'check_chart',
       'list_versions',
       'restore_version',
       'delete_chart',
@@ -213,6 +217,9 @@ describe('mcp server', () => {
 
     const ins = await client.callTool({ name: 'get_instructions', arguments: { id: chartId, format: 'markdown' } });
     expect(textOf(ins as any)).toContain('## Row-by-row instructions');
+
+    const check = await client.callTool({ name: 'check_chart', arguments: { id: chartId } });
+    expect(textOf(check as any)).toContain('Chart check for');
 
     const versions = await client.callTool({ name: 'list_versions', arguments: { id: chartId } });
     expect(textOf(versions as any)).toContain('v5');

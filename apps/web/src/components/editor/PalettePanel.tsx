@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeftRight, Check, Copy, Eraser, MousePointer2, Pencil, Plus, Sparkles, Trash2, X } from 'lucide-react';
-import { normalizeHex, type ChartOp, type ChartRecord, type ChartStats } from '@stitchgrid/core';
+import { normalizeHex, usesStitchSemantics, type ChartOp, type ChartRecord, type ChartStats, type StitchSpec } from '@stitchgrid/core';
 import { cn, contrastText, copyText } from '@/lib/utils';
 
 interface PalettePanelProps {
@@ -31,11 +31,19 @@ export function PalettePanel({
   const [editName, setEditName] = useState('');
   const [editHex, setEditHex] = useState('#000000');
   const [editSymbol, setEditSymbol] = useState('');
+  const [editCode, setEditCode] = useState('');
+  const [editConsumes, setEditConsumes] = useState('1');
+  const [editProduces, setEditProduces] = useState('1');
+  const [editNoStitch, setEditNoStitch] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
 
   const [newName, setNewName] = useState('');
   const [newHex, setNewHex] = useState('#22736c');
   const [newSymbol, setNewSymbol] = useState('');
+  const [newCode, setNewCode] = useState('');
+  const [newConsumes, setNewConsumes] = useState('1');
+  const [newProduces, setNewProduces] = useState('1');
+  const [newNoStitch, setNewNoStitch] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
 
   const [swapping, setSwapping] = useState(false);
@@ -45,6 +53,7 @@ export function PalettePanel({
 
   const [copiedId, setCopiedId] = useState(false);
   const prevPaletteLen = useRef(doc.palette.length);
+  const supportsStitches = usesStitchSemantics(doc.craft) || doc.palette.some((c) => c.stitch !== undefined);
 
   const unusedIds = doc.palette.filter((c) => (stats.palette.find((p) => p.id === c.id)?.count ?? 0) === 0).map((c) => c.id);
   const swapAValue = doc.palette.some((c) => c.id === swapA) ? swapA : (doc.palette[0]?.id ?? '');
@@ -71,6 +80,10 @@ export function PalettePanel({
     setEditName(c.name);
     setEditHex(c.hex);
     setEditSymbol(c.symbol);
+    setEditCode(c.stitch?.code ?? '');
+    setEditConsumes(String(c.stitch?.consumes ?? 1));
+    setEditProduces(String(c.stitch?.produces ?? 1));
+    setEditNoStitch(Boolean(c.stitch?.noStitch));
     setEditError(null);
   }
 
@@ -88,8 +101,21 @@ export function PalettePanel({
       return;
     }
     const symbol = editSymbol.trim();
-    const patch: { type: 'paletteUpdate'; id: string; name: string; hex: string; symbol?: string } = { type: 'paletteUpdate', id, name, hex };
+    const patch: { type: 'paletteUpdate'; id: string; name: string; hex: string; symbol?: string; stitch?: StitchSpec | null } = {
+      type: 'paletteUpdate',
+      id,
+      name,
+      hex,
+    };
     if (symbol) patch.symbol = symbol;
+    if (supportsStitches) {
+      try {
+        patch.stitch = stitchFromFields(editCode, editConsumes, editProduces, editNoStitch);
+      } catch (err) {
+        setEditError(err instanceof Error ? err.message : 'Invalid stitch settings.');
+        return;
+      }
+    }
     onOps([patch], 'Edit color');
     setEditingId(null);
   }
@@ -108,10 +134,26 @@ export function PalettePanel({
       return;
     }
     const symbol = newSymbol.trim();
-    onOps([{ type: 'paletteAdd', color: { name, hex, ...(symbol ? { symbol } : {}) } }], 'Add color');
+    let stitch: StitchSpec | null = null;
+    if (supportsStitches) {
+      try {
+        stitch = stitchFromFields(newCode, newConsumes, newProduces, newNoStitch);
+      } catch (err) {
+        setAddError(err instanceof Error ? err.message : 'Invalid stitch settings.');
+        return;
+      }
+    }
+    onOps(
+      [{ type: 'paletteAdd', color: { name, hex, ...(symbol ? { symbol } : {}), ...(stitch ? { stitch } : {}) } }],
+      'Add color',
+    );
     setNewName('');
     setNewSymbol('');
     setNewHex('#22736c');
+    setNewCode('');
+    setNewConsumes('1');
+    setNewProduces('1');
+    setNewNoStitch(false);
     setAddError(null);
     onAddingColorChange(false);
   }
@@ -236,6 +278,51 @@ export function PalettePanel({
                       <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
+                  {supportsStitches && (
+                    <div className="mt-2 rounded-lg bg-paper/70 p-2">
+                      <div className="mb-1.5 text-[10px] font-semibold tracking-wide text-ink-soft uppercase">Stitch settings</div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          className="input w-20 px-1.5 py-1.5 text-center font-mono text-xs"
+                          value={editCode}
+                          onChange={(e) => setEditCode(e.target.value)}
+                          placeholder="code e.g. k"
+                          aria-label="Stitch code"
+                          maxLength={16}
+                        />
+                        <label className="flex items-center gap-1 text-[10px] text-ink-soft">
+                          uses
+                          <input
+                            className="input w-12 px-1 py-1.5 text-center text-xs"
+                            value={editConsumes}
+                            onChange={(e) => setEditConsumes(e.target.value)}
+                            inputMode="decimal"
+                            aria-label="Stitches consumed"
+                          />
+                        </label>
+                        <label className="flex items-center gap-1 text-[10px] text-ink-soft">
+                          makes
+                          <input
+                            className="input w-12 px-1 py-1.5 text-center text-xs"
+                            value={editProduces}
+                            onChange={(e) => setEditProduces(e.target.value)}
+                            inputMode="decimal"
+                            aria-label="Stitches produced"
+                          />
+                        </label>
+                        <label className="ml-auto flex items-center gap-1 text-[10px] font-medium text-ink-soft">
+                          <input
+                            type="checkbox"
+                            checked={editNoStitch}
+                            onChange={(e) => setEditNoStitch(e.target.checked)}
+                            className="h-3.5 w-3.5 accent-[#0f766e]"
+                          />
+                          no stitch
+                        </label>
+                      </div>
+                      <p className="mt-1.5 text-[10px] leading-snug text-ink-soft">Leave code blank for a plain color. “Uses” and “makes” power the pattern check.</p>
+                    </div>
+                  )}
                   {editError && <p className="mt-1.5 text-[11px] font-medium text-coral-dark">{editError}</p>}
                 </div>
               );
@@ -257,7 +344,10 @@ export function PalettePanel({
                   </span>
                   <span className="min-w-0">
                     <span className="block truncate text-[13px] leading-tight font-semibold text-ink">{color.name}</span>
-                    <span className="block font-mono text-[10px] leading-tight text-ink-soft">{color.hex}</span>
+                    <span className="block font-mono text-[10px] leading-tight text-ink-soft">
+                      {color.hex}
+                      {color.stitch ? ` · ${color.stitch.code}${color.stitch.noStitch ? ' (no stitch)' : color.stitch.consumes !== undefined || color.stitch.produces !== undefined ? ` ${color.stitch.consumes ?? 1}→${color.stitch.produces ?? 1}` : ''}` : ''}
+                    </span>
                   </span>
                 </button>
                 <span className="w-8 text-right text-[11px] font-semibold tabular-nums text-ink-soft" title={`${count} stitches`}>
@@ -415,6 +505,42 @@ export function PalettePanel({
                 aria-label="New color symbol"
               />
             </div>
+            {supportsStitches && (
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-lg bg-paper/70 p-2">
+                <input
+                  className="input w-20 px-1.5 py-1.5 text-center font-mono text-xs"
+                  value={newCode}
+                  onChange={(e) => setNewCode(e.target.value)}
+                  placeholder="stitch code"
+                  aria-label="New stitch code"
+                  maxLength={16}
+                />
+                <label className="flex items-center gap-1 text-[10px] text-ink-soft">
+                  uses
+                  <input
+                    className="input w-11 px-1 py-1.5 text-center text-xs"
+                    value={newConsumes}
+                    onChange={(e) => setNewConsumes(e.target.value)}
+                    inputMode="decimal"
+                    aria-label="New stitches consumed"
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-[10px] text-ink-soft">
+                  makes
+                  <input
+                    className="input w-11 px-1 py-1.5 text-center text-xs"
+                    value={newProduces}
+                    onChange={(e) => setNewProduces(e.target.value)}
+                    inputMode="decimal"
+                    aria-label="New stitches produced"
+                  />
+                </label>
+                <label className="flex items-center gap-1 text-[10px] font-medium text-ink-soft">
+                  <input type="checkbox" checked={newNoStitch} onChange={(e) => setNewNoStitch(e.target.checked)} className="h-3.5 w-3.5 accent-[#0f766e]" />
+                  no stitch
+                </label>
+              </div>
+            )}
             {addError && <p className="mt-1.5 text-[11px] font-medium text-coral-dark">{addError}</p>}
             <div className="mt-2.5 flex items-center justify-end gap-1.5">
               <button
@@ -491,4 +617,21 @@ function normalizeHexSafe(input: string): string | null {
   } catch {
     return null;
   }
+}
+
+function stitchFromFields(code: string, consumes: string, produces: string, noStitch: boolean): StitchSpec | null {
+  const trimmed = code.trim();
+  if (!trimmed) return null;
+  const parseCount = (value: string, label: string): number => {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < 0) throw new Error(`${label} must be zero or a positive number.`);
+    return Math.round(n * 100) / 100;
+  };
+  const st: StitchSpec = { code: trimmed };
+  const c = parseCount(consumes, 'Uses');
+  const p = parseCount(produces, 'Makes');
+  if (c !== 1) st.consumes = c;
+  if (p !== 1) st.produces = p;
+  if (noStitch) st.noStitch = true;
+  return st;
 }

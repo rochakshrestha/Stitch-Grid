@@ -3,6 +3,8 @@ import { createFileRoute, Link } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeft,
+  BetweenHorizontalStart,
+  BetweenVerticalStart,
   Braces,
   CheckCircle2,
   ChevronDown,
@@ -18,10 +20,13 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   Frame,
+  Hand,
   History,
   Image as ImageIcon,
   Layers,
+  LayoutGrid,
   Link2,
+  ListChecks,
   Loader2,
   Maximize2,
   Minus,
@@ -45,6 +50,7 @@ import {
   Type,
   Undo2,
   Wand2,
+  WifiOff,
   X,
   ZoomIn,
   ZoomOut,
@@ -54,20 +60,24 @@ import {
   applyOps,
   computeStats,
   finishedSizeForGrid,
+  gridColLabel,
+  gridRowLabel,
   type ChartOp,
   type ChartRecord,
   type GaugeSpec,
   type PaletteColor,
 } from '@stitchgrid/core';
-import { api, instructionsUrl, renderUrl } from '@/lib/api';
+import { api, instructionsUrl, offlineChartUrl, renderUrl } from '@/lib/api';
 import { EditorCanvas, type ClipboardData, type Tool } from '@/components/editor/EditorCanvas';
 import { PalettePanel } from '@/components/editor/PalettePanel';
 import { InstructionsDrawer } from '@/components/editor/InstructionsDrawer';
+import { PatternCheckDrawer } from '@/components/editor/PatternCheckDrawer';
 import { HistoryDrawer } from '@/components/editor/HistoryDrawer';
 import { ResizeDialog } from '@/components/editor/ResizeDialog';
 import { ImportImageDialog } from '@/components/editor/ImportImageDialog';
 import type { ImportedImagePayload } from '@/components/ImageImportStudio';
 import { ExportDialog } from '@/components/editor/ExportDialog';
+import { RepeatDialog } from '@/components/editor/RepeatDialog';
 import { GaugeSettingCard } from '@/components/GaugeForm';
 import { EditorViewMenu } from '@/components/editor/EditorViewMenu';
 import { loadEditorViewOptions, saveEditorViewOptions, type EditorViewOptions } from '@/lib/editor-view';
@@ -83,7 +93,10 @@ import {
   isCellsSelection,
   keyOf,
   mapCellKeys,
+  insertLineOps,
   parseKey,
+  selectionBounds,
+  shiftSelectionForInsert,
   similarColorIds,
   transformCellsKeys,
   type CellsSelection,
@@ -173,11 +186,13 @@ function EditorPage() {
   const [showPanel, setShowPanel] = useState(true);
   const [addingColor, setAddingColor] = useState(false);
   const [instructionsOpen, setInstructionsOpen] = useState(false);
+  const [checkOpen, setCheckOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [arrangeOpen, setArrangeOpen] = useState(false);
   const [resizeOpen, setResizeOpen] = useState(false);
+  const [repeatOpen, setRepeatOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [importPending, setImportPending] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
@@ -197,6 +212,20 @@ function EditorPage() {
       return window.localStorage.getItem('stitchgrid:selection-bar-vertical') === '1';
     } catch {
       return false;
+    }
+  });
+  const [selectionBarPinned, setSelectionBarPinned] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('stitchgrid:selection-bar-pinned') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [selectionBarLabels, setSelectionBarLabels] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('stitchgrid:selection-bar-labels') !== '0';
+    } catch {
+      return true;
     }
   });
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -569,6 +598,23 @@ function EditorPage() {
       adjacent ? 'success' : 'info',
     );
   }, [applyOpsAndSave, notify]);
+
+  const repeatSelection = useCallback(
+    (opts: { repeatCols: number; repeatRows: number; gapCols: number; gapRows: number }) => {
+      const cur = docRef.current;
+      const sel = selectionRef.current;
+      if (!cur || !sel || isCellsSelection(sel)) return;
+      applyOpsAndSave([{ type: 'tileRegion', ...sel, ...opts }], 'Repeat section');
+      const w = sel.col2 - sel.col1 + 1;
+      const h = sel.row2 - sel.row1 + 1;
+      const row2 = Math.min(cur.height, sel.row1 + h * opts.repeatRows + opts.gapRows * (opts.repeatRows - 1) - 1);
+      const col2 = Math.min(cur.width, sel.col1 + w * opts.repeatCols + opts.gapCols * (opts.repeatCols - 1) - 1);
+      setSelection({ ...sel, row2, col2 });
+      setRepeatOpen(false);
+      notify(`Tiled ${opts.repeatCols}×${opts.repeatRows} copies — selected the repeated block.`, 'success');
+    },
+    [applyOpsAndSave, notify],
+  );
 
   /* ------------------ Pixel-set selections (color / pattern) ------------------ */
 
@@ -995,6 +1041,48 @@ function EditorPage() {
     });
   }, []);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('stitchgrid:selection-bar-pinned', selectionBarPinned ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+  }, [selectionBarPinned]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('stitchgrid:selection-bar-labels', selectionBarLabels ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+  }, [selectionBarLabels]);
+
+  /** Insert one blank row above / column left of the active selection. */
+  const addRowOrColumn = useCallback(
+    (axis: 'row' | 'col') => {
+      const cur = docRef.current;
+      const sel = selectionRef.current;
+      if (!cur || !sel) return;
+      const bounds = selectionBounds(sel);
+      if (!bounds) return;
+      if (axis === 'row') {
+        if (cur.height >= 200) {
+          notify('Canvas height is already at the 200-row limit.', 'error');
+          return;
+        }
+        applyOpsAndSave(insertLineOps('row', cur.width, cur.height, bounds.row1), 'Add row');
+      } else {
+        if (cur.width >= 200) {
+          notify('Canvas width is already at the 200-column limit.', 'error');
+          return;
+        }
+        applyOpsAndSave(insertLineOps('col', cur.width, cur.height, bounds.col1), 'Add column');
+      }
+      setSelection(shiftSelectionForInsert(sel, axis));
+    },
+    [applyOpsAndSave, notify],
+  );
+
   const handleSelectionChange = useCallback((sel: Selection | null) => {
     setPasteMode(false);
     if (sel) {
@@ -1252,7 +1340,9 @@ function EditorPage() {
     ? (() => {
         const idx = doc.cells[hoverCell.row - 1]?.[hoverCell.col - 1] ?? -1;
         const color = idx >= 0 ? doc.palette[idx] : null;
-        return `Row ${hoverCell.row} · Col ${hoverCell.col} — ${color ? `${color.name} (${color.symbol}) ${color.hex}` : 'empty'}`;
+        const rowLabel = gridRowLabel(hoverCell.row, doc.height, viewOptions.startRow);
+        const colLabel = gridColLabel(hoverCell.col, doc.width, viewOptions.startCol);
+        return `Row ${rowLabel} · Col ${colLabel} — ${color ? `${color.name} (${color.symbol}) ${color.hex}` : 'empty'}`;
       })()
     : 'Hover a cell to inspect it · Alt-click picks a color';
 
@@ -1297,14 +1387,126 @@ function EditorPage() {
     selectionBarVertical ? 'justify-end' : 'justify-center',
   );
   const selectionBarCardCls = cn(
-    'card pointer-events-auto flex max-w-full items-center gap-0.5 rounded-2xl bg-cream/95 p-1.5 shadow-pop backdrop-blur',
-    selectionBarVertical ? 'flex-col overflow-visible' : 'flex-row overflow-visible',
+    selectionBarPinned
+      ? 'card pointer-events-auto flex max-w-full gap-0.5 rounded-xl border-line bg-paper/70 p-1'
+      : 'card pointer-events-auto flex max-w-full gap-0.5 rounded-2xl bg-cream/95 p-1.5 shadow-pop backdrop-blur',
+    selectionBarVertical
+      ? selectionBarPinned
+        ? selectionBarLabels
+          ? 'max-h-[calc(100vh-9rem)] flex-col items-stretch overflow-y-auto'
+          : 'flex-col items-stretch overflow-visible'
+        : 'flex-col items-center overflow-visible'
+      : selectionBarPinned
+        ? 'flex-row flex-wrap items-center overflow-visible'
+        : 'flex-row items-center overflow-visible',
   );
+
+  const rectCoversAllCols = rectSel ? rectSel.col1 === 1 && rectSel.col2 === doc.width : false;
+  const rectCoversAllRows = rectSel ? rectSel.row1 === 1 && rectSel.row2 === doc.height : false;
+  const isRowSelection = rectCoversAllCols && !rectCoversAllRows;
+  const isColumnSelection = rectCoversAllRows && !rectCoversAllCols;
+  const showAddRow = !isColumnSelection;
+  const showAddColumn = !isRowSelection;
+  const showRotate = !isRowSelection && !isColumnSelection;
+
+  const selectionToolbar = rectSel ? (
+    <div className={selectionBarCardCls} role="toolbar" aria-label="Selection actions" aria-orientation={selectionBarVertical ? 'vertical' : 'horizontal'}>
+      <SelectionAction icon={Copy} label="Copy" hint="⌘C" showLabel={selectionBarLabels} onClick={() => copySelection()} />
+      <SelectionAction icon={Scissors} label="Cut" hint="⌘X" showLabel={selectionBarLabels} onClick={cutSelection} />
+      <SelectionAction icon={ClipboardPaste} label="Paste" hint="⌘V" showLabel={selectionBarLabels} disabled={!clipboard} onClick={enterPasteMode} />
+      <SelectionAction icon={CopyPlus} label="Duplicate" hint="⌘D" showLabel={selectionBarLabels} onClick={() => duplicateSelection()} />
+      <SelectionAction icon={LayoutGrid} label="Repeat" hint="tile this section across & down" showLabel={selectionBarLabels} onClick={() => setRepeatOpen(true)} />
+      <SelectionAction icon={Trash2} label="Delete" hint="⌫" danger showLabel={selectionBarLabels} onClick={deleteSelection} />
+      <ToolbarSep vertical={selectionBarVertical} />
+      <SelectionAction icon={FlipHorizontal2} label="Mirror H" hint="H" showLabel={selectionBarLabels} onClick={() => mirrorSelection('horizontal')} />
+      <SelectionAction icon={FlipVertical2} label="Mirror V" hint="V" showLabel={selectionBarLabels} onClick={() => mirrorSelection('vertical')} />
+      {showRotate && (
+        <>
+          <SelectionAction icon={RotateCcw} label="Rotate L" showLabel={selectionBarLabels} onClick={() => rotateSelection('ccw')} />
+          <SelectionAction icon={RotateCw} label="Rotate R" showLabel={selectionBarLabels} onClick={() => rotateSelection('cw')} />
+        </>
+      )}
+      <ToolbarSep vertical={selectionBarVertical} />
+      <SelectionAction icon={PaintBucket} label="Fill" hint={`with ${currentColor.name}`} showLabel={selectionBarLabels} onClick={fillSelection} />
+      <SelectionAction icon={Frame} label="Border" hint={`1-cell outline in ${currentColor.name}`} showLabel={selectionBarLabels} onClick={addBorder} />
+      <SelectionAction icon={Crop} label="Crop" hint="crop the chart to this section" showLabel={selectionBarLabels} onClick={cropToSelection} />
+      <SelectionAction icon={ScanSearch} label="Matches" hint="select every copy of this pattern in the chart" showLabel={selectionBarLabels} onClick={patternSelectMatches} />
+      <ToolbarSep vertical={selectionBarVertical} />
+      <SelectionAction icon={X} label="Deselect" hint="Esc" showLabel={selectionBarLabels} onClick={clearSelection} />
+      {(showAddRow || showAddColumn) && (
+        <>
+          <ToolbarSep vertical={selectionBarVertical} />
+          {showAddRow && (
+            <SelectionAction
+              icon={BetweenHorizontalStart}
+              label="Add row"
+              hint="insert a blank row above the selection"
+              showLabel={selectionBarLabels}
+              onClick={() => addRowOrColumn('row')}
+            />
+          )}
+          {showAddColumn && (
+            <SelectionAction
+              icon={BetweenVerticalStart}
+              label="Add column"
+              hint="insert a blank column left of the selection"
+              showLabel={selectionBarLabels}
+              onClick={() => addRowOrColumn('col')}
+            />
+          )}
+        </>
+      )}
+      <ToolbarSep vertical={selectionBarVertical} />
+      <SelectionAction
+        icon={selectionBarVertical ? Rows3 : Columns3}
+        label={selectionBarVertical ? 'Horizontal layout' : 'Vertical layout'}
+        hint="switch toolbar orientation"
+        showLabel={selectionBarLabels}
+        onClick={toggleSelectionBarLayout}
+      />
+    </div>
+  ) : cellsSel ? (
+    <div className={selectionBarCardCls} role="toolbar" aria-label="Selection actions" aria-orientation={selectionBarVertical ? 'vertical' : 'horizontal'}>
+      {(cellsSel.mode === 'color' || cellsSel.mode === 'similar') && (
+        <SelectionAction
+          icon={Wand2}
+          label={cellsSel.mode === 'similar' ? 'Exact only' : 'Add similar'}
+          hint="also select palette colors close to this one"
+          active={cellsSel.mode === 'similar'}
+          showLabel={selectionBarLabels}
+          onClick={toggleSimilarCells}
+        />
+      )}
+      {cellsSel.mode !== 'pattern' && (
+        <>
+          <SelectionAction icon={FlipHorizontal2} label="Mirror H" hint="H" showLabel={selectionBarLabels} onClick={() => mirrorSelection('horizontal')} />
+          <SelectionAction icon={FlipVertical2} label="Mirror V" hint="V" showLabel={selectionBarLabels} onClick={() => mirrorSelection('vertical')} />
+          <SelectionAction icon={RotateCcw} label="Rotate L" showLabel={selectionBarLabels} onClick={() => transformCellsSelection('rotate-ccw')} />
+          <SelectionAction icon={RotateCw} label="Rotate R" showLabel={selectionBarLabels} onClick={() => transformCellsSelection('rotate-cw')} />
+          <ToolbarSep vertical={selectionBarVertical} />
+        </>
+      )}
+      <SelectionAction icon={PaintBucket} label="Fill" hint={`with ${currentColor.name}`} showLabel={selectionBarLabels} onClick={fillCellsSelection} />
+      <SelectionAction icon={Crop} label="Crop" hint="crop the chart to these cells" showLabel={selectionBarLabels} onClick={cropCellsSelection} />
+      <SelectionAction icon={Trash2} label="Delete" hint="⌫" danger showLabel={selectionBarLabels} onClick={deleteCellsSelection} />
+      <ToolbarSep vertical={selectionBarVertical} />
+      <SelectionAction icon={X} label="Deselect" hint="Esc" showLabel={selectionBarLabels} onClick={clearSelection} />
+      <ToolbarSep vertical={selectionBarVertical} />
+      <SelectionAction
+        icon={selectionBarVertical ? Rows3 : Columns3}
+        label={selectionBarVertical ? 'Horizontal layout' : 'Vertical layout'}
+        hint="switch toolbar orientation"
+        showLabel={selectionBarLabels}
+        onClick={toggleSelectionBarLayout}
+      />
+    </div>
+  ) : null;
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-paper text-ink">
       {/* Header */}
-      <header className="flex h-14 shrink-0 items-center gap-1.5 border-b border-line bg-cream px-2.5 sm:gap-2 sm:px-3">
+      <header className="flex shrink-0 flex-col border-b border-line bg-cream">
+        <div className="flex h-14 items-center gap-1.5 px-2.5 sm:gap-2 sm:px-3">
         <Link to="/" className="icon-btn qtip" aria-label="Back to all charts" data-tip="Back to all charts">
           <ArrowLeft className="h-4 w-4" />
         </Link>
@@ -1359,6 +1561,18 @@ function EditorPage() {
           <button type="button" onClick={() => setInstructionsOpen(true)} className="icon-btn qtip" data-tip="Written instructions" aria-label="Written instructions">
             <FileText className="h-4 w-4" />
           </button>
+          <button type="button" onClick={() => setCheckOpen(true)} className="icon-btn qtip" data-tip="Pattern check" aria-label="Pattern check">
+            <ListChecks className="h-4 w-4" />
+          </button>
+          <Link
+            to="/make/$chartId"
+            params={{ chartId: doc.id }}
+            className="btn btn-outline hidden h-9 px-2.5 py-2 text-[12px] md:inline-flex"
+            title="Open make mode — follow the chart row by row"
+          >
+            <Hand className="h-3.5 w-3.5" />
+            <span className="hidden lg:inline">Make</span>
+          </Link>
           <button type="button" onClick={() => setHistoryOpen(true)} className="icon-btn qtip relative" data-tip="Version history" aria-label="Version history">
             <History className="h-4 w-4" />
             <span className="absolute -top-0.5 -right-0.5 rounded-full bg-ink px-1 text-[9px] leading-4 font-bold text-cream">{doc.version}</span>
@@ -1414,6 +1628,10 @@ function EditorPage() {
             onChange={updateViewOptions}
             showSymbols={showSymbols}
             onShowSymbolsChange={setShowSymbols}
+            selectionBarPinned={selectionBarPinned}
+            onSelectionBarPinnedChange={setSelectionBarPinned}
+            selectionBarLabels={selectionBarLabels}
+            onSelectionBarLabelsChange={setSelectionBarLabels}
           />
 
           {/* Arrange menu — whole-chart transforms */}
@@ -1480,7 +1698,7 @@ function EditorPage() {
                   <div className="my-1 h-px bg-line" />
                   <ArrangeItem
                     icon={Scaling}
-                    label="Canvas size & borders…"
+                    label="Rows, columns & canvas size…"
                     onClick={() => {
                       setArrangeOpen(false);
                       setResizeOpen(true);
@@ -1573,7 +1791,52 @@ function EditorPage() {
                       <span className="block text-[11px] text-ink-soft">Scales to any size</span>
                     </span>
                   </a>
+                  <a
+                    href={renderUrl(doc.id, { download: true, format: 'pdf', cellSize: 32, title: true })}
+                    onClick={() => setExportOpen(false)}
+                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
+                  >
+                    <FileText className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
+                    <span>
+                      <span className="block text-[13px] font-semibold">Printable pattern sheet · PDF</span>
+                      <span className="block text-[11px] text-ink-soft">Vector chart + legend, ready for A4 / Letter</span>
+                    </span>
+                  </a>
+                  <a
+                    href={renderUrl(doc.id, { download: true, format: 'xlsx', symbols: true })}
+                    onClick={() => setExportOpen(false)}
+                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
+                  >
+                    <FileText className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
+                    <span>
+                      <span className="block text-[13px] font-semibold">Colored spreadsheet · XLSX</span>
+                      <span className="block text-[11px] text-ink-soft">Chart + legend sheets for Excel / Numbers / Sheets</span>
+                    </span>
+                  </a>
+                  <a
+                    href={renderUrl(doc.id, { download: true, format: 'docx', title: true })}
+                    onClick={() => setExportOpen(false)}
+                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
+                  >
+                    <FileText className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
+                    <span>
+                      <span className="block text-[13px] font-semibold">Pattern document · DOCX</span>
+                      <span className="block text-[11px] text-ink-soft">Chart image, legend and written rows in Word</span>
+                    </span>
+                  </a>
                   <div className="my-1 h-px bg-line" />
+                  <a
+                    href={offlineChartUrl(doc.id)}
+                    download={`${slug}-offline.html`}
+                    onClick={() => setExportOpen(false)}
+                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
+                  >
+                    <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
+                    <span>
+                      <span className="block text-[13px] font-semibold">Offline chart · HTML</span>
+                      <span className="block text-[11px] text-ink-soft">Interactive Make mode + pattern sheet, no internet needed</span>
+                    </span>
+                  </a>
                   <a
                     href={instructionsUrl(doc.id, 'markdown')}
                     download={`${slug}-instructions.md`}
@@ -1615,6 +1878,12 @@ function EditorPage() {
             )}
           </div>
         </div>
+        </div>
+        {selectionToolbar && selectionBarPinned && (
+          <div className="flex items-start justify-center border-t border-line/70 bg-cream px-3 py-1.5">
+            {selectionToolbar}
+          </div>
+        )}
       </header>
 
       {/* Editor body */}
@@ -1694,74 +1963,11 @@ function EditorPage() {
         </div>
 
         {/* Canvas viewport */}
-        <div ref={viewportRef} className="editor-bg relative min-w-0 flex-1 overflow-auto">
-          {/* Contextual toolbar — rectangular selection (icon-only; horizontal or vertical) */}
-          {rectSel && (
+        <div className="relative flex min-w-0 flex-1 flex-col">
+          <div ref={viewportRef} className="editor-bg relative min-h-0 flex-1 overflow-auto">
+          {selectionToolbar && !selectionBarPinned && (
             <div className={selectionBarWrapCls} style={{ height: 0 }}>
-              <div className={selectionBarCardCls} role="toolbar" aria-label="Selection actions" aria-orientation={selectionBarVertical ? 'vertical' : 'horizontal'}>
-                <SelectionAction icon={Copy} label="Copy" hint="⌘C" onClick={() => copySelection()} />
-                <SelectionAction icon={Scissors} label="Cut" hint="⌘X" onClick={cutSelection} />
-                <SelectionAction icon={ClipboardPaste} label="Paste" hint="⌘V" disabled={!clipboard} onClick={enterPasteMode} />
-                <SelectionAction icon={CopyPlus} label="Duplicate" hint="⌘D" onClick={duplicateSelection} />
-                <SelectionAction icon={Trash2} label="Delete" hint="⌫" danger onClick={deleteSelection} />
-                <ToolbarSep vertical={selectionBarVertical} />
-                <SelectionAction icon={FlipHorizontal2} label="Mirror H" hint="H" onClick={() => mirrorSelection('horizontal')} />
-                <SelectionAction icon={FlipVertical2} label="Mirror V" hint="V" onClick={() => mirrorSelection('vertical')} />
-                <SelectionAction icon={RotateCcw} label="Rotate L" onClick={() => rotateSelection('ccw')} />
-                <SelectionAction icon={RotateCw} label="Rotate R" onClick={() => rotateSelection('cw')} />
-                <ToolbarSep vertical={selectionBarVertical} />
-                <SelectionAction icon={PaintBucket} label="Fill" hint={`with ${currentColor.name}`} onClick={fillSelection} />
-                <SelectionAction icon={Frame} label="Border" hint={`1-cell outline in ${currentColor.name}`} onClick={addBorder} />
-                <SelectionAction icon={Crop} label="Crop" hint="crop the chart to this section" onClick={cropToSelection} />
-                <SelectionAction icon={ScanSearch} label="Matches" hint="select every copy of this pattern in the chart" onClick={patternSelectMatches} />
-                <ToolbarSep vertical={selectionBarVertical} />
-                <SelectionAction icon={X} label="Deselect" hint="Esc" onClick={clearSelection} />
-                <ToolbarSep vertical={selectionBarVertical} />
-                <SelectionAction
-                  icon={selectionBarVertical ? Rows3 : Columns3}
-                  label={selectionBarVertical ? 'Horizontal layout' : 'Vertical layout'}
-                  hint="switch toolbar orientation"
-                  onClick={toggleSelectionBarLayout}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Contextual toolbar — pixel-set selection (color / similar shades / connected shape / pattern matches) */}
-          {cellsSel && (
-            <div className={selectionBarWrapCls} style={{ height: 0 }}>
-              <div className={selectionBarCardCls} role="toolbar" aria-label="Selection actions" aria-orientation={selectionBarVertical ? 'vertical' : 'horizontal'}>
-                {(cellsSel.mode === 'color' || cellsSel.mode === 'similar') && (
-                  <SelectionAction
-                    icon={Wand2}
-                    label={cellsSel.mode === 'similar' ? 'Exact only' : 'Add similar'}
-                    hint="also select palette colors close to this one"
-                    active={cellsSel.mode === 'similar'}
-                    onClick={toggleSimilarCells}
-                  />
-                )}
-                {cellsSel.mode !== 'pattern' && (
-                  <>
-                    <SelectionAction icon={FlipHorizontal2} label="Mirror H" hint="H" onClick={() => mirrorSelection('horizontal')} />
-                    <SelectionAction icon={FlipVertical2} label="Mirror V" hint="V" onClick={() => mirrorSelection('vertical')} />
-                    <SelectionAction icon={RotateCcw} label="Rotate L" onClick={() => transformCellsSelection('rotate-ccw')} />
-                    <SelectionAction icon={RotateCw} label="Rotate R" onClick={() => transformCellsSelection('rotate-cw')} />
-                    <ToolbarSep vertical={selectionBarVertical} />
-                  </>
-                )}
-                <SelectionAction icon={PaintBucket} label="Fill" hint={`with ${currentColor.name}`} onClick={fillCellsSelection} />
-                <SelectionAction icon={Crop} label="Crop" hint="crop the chart to these cells" onClick={cropCellsSelection} />
-                <SelectionAction icon={Trash2} label="Delete" hint="⌫" danger onClick={deleteCellsSelection} />
-                <ToolbarSep vertical={selectionBarVertical} />
-                <SelectionAction icon={X} label="Deselect" hint="Esc" onClick={clearSelection} />
-                <ToolbarSep vertical={selectionBarVertical} />
-                <SelectionAction
-                  icon={selectionBarVertical ? Rows3 : Columns3}
-                  label={selectionBarVertical ? 'Horizontal layout' : 'Vertical layout'}
-                  hint="switch toolbar orientation"
-                  onClick={toggleSelectionBarLayout}
-                />
-              </div>
+              {selectionToolbar}
             </div>
           )}
 
@@ -1855,6 +2061,7 @@ function EditorPage() {
               </div>
             </div>
           )}
+          </div>
         </div>
 
         {/* Docked live knit preview — updates as you draw */}
@@ -1907,7 +2114,7 @@ function EditorPage() {
         <span className="truncate">
           {rectSel ? (
             <span>
-              <span className="font-semibold text-ink">Selection</span> · {selW} × {selH} · r{rectSel.row1} c{rectSel.col1} → r{rectSel.row2} c{rectSel.col2}
+              <span className="font-semibold text-ink">Selection</span> · {selW} × {selH} · r{gridRowLabel(rectSel.row1, doc.height, viewOptions.startRow)} c{gridColLabel(rectSel.col1, doc.width, viewOptions.startCol)} → r{gridRowLabel(rectSel.row2, doc.height, viewOptions.startRow)} c{gridColLabel(rectSel.col2, doc.width, viewOptions.startCol)}
             </span>
           ) : cellsSel ? (
             <span>
@@ -1942,6 +2149,12 @@ function EditorPage() {
       <InstructionsDrawer
         open={instructionsOpen}
         onClose={() => setInstructionsOpen(false)}
+        doc={doc}
+        onDocChange={applyDoc}
+      />
+      <PatternCheckDrawer
+        open={checkOpen}
+        onClose={() => setCheckOpen(false)}
         chartId={doc.id}
         title={doc.title}
         version={doc.version}
@@ -1955,6 +2168,14 @@ function EditorPage() {
         onError={(m) => notify(m, 'error')}
       />
       <ResizeDialog open={resizeOpen} onClose={() => setResizeOpen(false)} doc={doc} onApply={resizeAndSave} />
+      <RepeatDialog
+        open={repeatOpen}
+        onClose={() => setRepeatOpen(false)}
+        selection={rectSel}
+        chartWidth={doc.width}
+        chartHeight={doc.height}
+        onApply={repeatSelection}
+      />
       <ImportImageDialog
         open={importOpen}
         onClose={() => {
@@ -1969,7 +2190,7 @@ function EditorPage() {
         error={importError}
         onApply={importImageIntoChart}
       />
-      <ExportDialog open={exportDialogOpen} onClose={() => setExportDialogOpen(false)} doc={doc} />
+      <ExportDialog open={exportDialogOpen} onClose={() => setExportDialogOpen(false)} doc={doc} selection={rectSel} />
       <KnitPreviewModal
         open={knitOpen}
         onClose={() => setKnitOpen(false)}
@@ -2001,6 +2222,7 @@ function SelectionAction({
   disabled,
   danger,
   active,
+  showLabel,
 }: {
   icon: typeof Copy;
   label: string;
@@ -2009,17 +2231,21 @@ function SelectionAction({
   disabled?: boolean;
   danger?: boolean;
   active?: boolean;
+  showLabel?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled}
-      data-tip={hint ? `${label} · ${hint}` : label}
+      data-tip={showLabel ? undefined : hint ? `${label} · ${hint}` : label}
+      title={showLabel ? (hint ? `${label} · ${hint}` : label) : undefined}
       aria-label={label}
       aria-pressed={active}
       className={cn(
-        'qtip inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed',
+        showLabel
+          ? 'inline-flex h-8 shrink-0 items-center justify-start gap-1.5 rounded-lg px-2 text-[11.5px] font-semibold whitespace-nowrap transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed'
+          : 'qtip qtip-immediate inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed',
         danger
           ? 'text-coral-dark hover:bg-coral-soft'
           : active
@@ -2027,7 +2253,8 @@ function SelectionAction({
             : 'text-ink-soft hover:bg-white hover:text-ink',
       )}
     >
-      <Icon className="h-[17px] w-[17px]" strokeWidth={2.1} />
+      <Icon className="h-[17px] w-[17px] shrink-0" strokeWidth={2.1} />
+      {showLabel && <span>{label}</span>}
     </button>
   );
 }

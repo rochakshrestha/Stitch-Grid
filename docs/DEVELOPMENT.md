@@ -7,7 +7,9 @@ This is the technical companion to the [main README](../README.md): the REST API
 - [Quick curl tour](#quick-curl-tour)
 - [Architecture](#architecture)
 - [Data model](#data-model)
+- [Auth & ownership](#auth--ownership)
 - [Tests](#tests)
+- [Task playbooks](PLAYBOOKS.md)
 
 ## REST API
 
@@ -20,16 +22,20 @@ AI-agent quickstart: **http://localhost:3001/llms.txt** (alias `/agent.md`) — 
 | `GET /api/health` | Health check |
 | `GET /api/crafts` | Craft definitions + default palettes |
 | `GET /api/charts` | List charts (newest first) |
-| `POST /api/charts` | Create `{ title?, craft, width?, height?, palette?, cells?, rows?, mapping?, note? }` — blank, cells matrix, or symbol-grid rows |
+| `POST /api/charts` | Create `{ title?, craft, width?, height?, palette?, cells?, rows?, mapping?, note?, gauge?, pattern? }` — blank, cells matrix, or symbol-grid rows |
+| `POST /api/charts/qr` | Create a chart from a QR code (`text`, `contentType?`, `errorCorrection?`, `moduleSize?`, `quietZone?`, `craft?`, `leaveLightEmpty?`, `darkHex?`, `lightHex?`) |
 | `POST /api/charts/import` | One-shot create from an image (multipart `file` or JSON base64 `image`) or from `rows`/`cells` → finished chart (v1 includes artwork) |
 | `POST /api/import/image` | Preview an image → pattern conversion without saving: returns `{ width, height, grid, palette, cells, symbolRows, background, stats, previewPng? }` |
 | `GET /api/charts/:id` | Full chart: palette + `cells` matrix + version |
-| `PATCH /api/charts/:id` | Rename (`{ title }`) |
+| `PATCH /api/charts/:id` | Update metadata (`{ title?, gauge?, pattern? }`) |
 | `DELETE /api/charts/:id` | Delete chart + history |
 | `POST /api/charts/:id/ops` | Apply a batch of ops atomically `{ ops, note? }` → new version |
 | `PUT /api/charts/:id/state` | Replace `cells` or symbol-grid `rows` (+ optional `palette`, `width`, `height`, `note`) — used by undo/redo and bulk import |
-| `GET /api/charts/:id/render` | PNG or SVG preview/chart (`format`, `cellSize`, `grid`, `symbols`, `numbers`, `legend`, `title`, `download`) |
-| `GET /api/charts/:id/instructions` | Written instructions (`format=markdown\|text\|json`) |
+| `GET /api/charts/:id/render` | PNG, SVG, vector PDF, XLSX or DOCX (`format=png|svg|pdf|xlsx|docx`, `cellSize`, `cells=0` legend-only, `grid`, `symbols`, `numbers`, `legend`, `title`, `borderOpacity`/`borderWidth`/`gridOpacity`, `startCol`/`startRow`, `majorEvery`/`minorEvery`, `row1`/`row2`/`col1`/`col2` slice, `pageCols`/`pageRows`/`page`/`pageSize`/`orientation`, `download`). Printed numbers match Stitch Fiddle: columns right→left, rows bottom→top; `startCol`/`startRow` anchor at the rightmost column / bottom row. Op coordinates stay top-left based. |
+| `GET /api/charts/:id/offline` | Self-contained offline HTML export: full chart, legend/stitch key, written rows and interactive Make mode whose progress saves in browser `localStorage` (no network requests; `download=1` sends it as an attachment). Includes the owner's current make progress as the initial state. |
+| `GET /api/charts/:id/instructions` | Written instructions (`format=markdown\|text\|json`) — stitch-aware for knitting/crochet and flat/round/c2c patterns |
+| `GET /api/charts/:id/check` | Pattern check: per-row consumed/produced stitch counts, mismatches and warnings |
+| `GET /api/charts/:id/progress` / `PUT` | Personal make-mode follow-along state (cursor, direction, dimming, marked cells) |
 | `GET /api/charts/:id/ascii` | Token-friendly ASCII map + legend |
 | `GET /api/charts/:id/versions` | Version snapshots |
 | `POST /api/charts/:id/restore/:version` | Restore a snapshot as a new version |
@@ -56,15 +62,16 @@ All coordinates are **1-based**; rectangles clamp to the grid, `set` cells must 
     { "type": "moveRegion", "row1": 8, "col1": 5, "row2": 13, "col2": 9, "dRow": 0, "dCol": 4, "copy": false },
     { "type": "flipRegion", "row1": 8, "col1": 5, "row2": 13, "col2": 9, "axis": "horizontal" },
     { "type": "rotateRegion", "row1": 8, "col1": 5, "row2": 13, "col2": 9, "direction": "cw" },
+    { "type": "tileRegion", "row1": 1, "col1": 1, "row2": 4, "col2": 4, "repeatCols": 3, "repeatRows": 2, "gapCols": 0, "gapRows": 0 },
     { "type": "resize", "width": 30, "height": 30, "offsetRow": 0, "offsetCol": 0 },
-    { "type": "paletteAdd", "color": { "name": "Teal", "hex": "#0d9488" } },
-    { "type": "paletteUpdate", "id": "teal", "hex": "#00bcd4" },
+    { "type": "paletteAdd", "color": { "name": "Teal", "hex": "#0d9488", "stitch": { "code": "k", "consumes": 1, "produces": 1 } } },
+    { "type": "paletteUpdate", "id": "teal", "hex": "#00bcd4", "stitch": { "code": "k2tog", "consumes": 2, "produces": 1 } },
     { "type": "paletteRemove", "id": "teal" }
   ]
 }
 ```
 
-`stamp`: `.` and space are transparent; other chars resolve from `mapping` first, then palette symbol/id/hex. Patterns are clipped at grid edges.
+`stamp`: `.` and space are transparent; other chars resolve from `mapping` first, then palette symbol/id/hex. Patterns are clipped at grid edges. `tileRegion` copies a section `repeatCols` × `repeatRows` times (including the original) with optional gaps, clipped at the grid edge. Knitting/crochet palette entries carry optional `stitch: { code, label?, consumes?, produces?, noStitch? }`; charts carry optional `pattern: { mode?: flat|round|c2c, start?, rowWord?, notes? }`.
 
 ## Bulk import & image → pattern
 
@@ -123,6 +130,9 @@ open "http://localhost:3001/api/charts/<id>/render?cellSize=32&title=1"
 
 # pattern sheet
 curl -s "http://localhost:3001/api/charts/<id>/instructions?format=markdown"
+
+# take it offline — one self-contained HTML file (no server / network needed to use it)
+curl -s "http://localhost:3001/api/charts/<id>/offline?download=1" -o chart-offline.html
 ```
 
 ## Architecture
@@ -131,23 +141,31 @@ curl -s "http://localhost:3001/api/charts/<id>/instructions?format=markdown"
 stitchgrid/
 ├── packages/core          # Shared pure engine (no I/O)
 │   ├── chart.ts           #   types, presets, createChartDoc (incl. cells/rows), applyOps, stats, ASCII map, parseSymbolRows
+│   ├── pattern.ts         #   stitch metadata resolution, effective pattern settings, checkPattern (row stitch balances)
+│   ├── progress.ts        #   make-mode progress validation/normalization
+│   ├── qr.ts              #   QR code matrix generator + QR → ChartDoc conversion (qrcode-generator)
 │   ├── import.ts          #   image helpers: grid detection, palette/background analysis, cell sampling, crop
-│   ├── instructions.ts    #   run-length row instructions + markdown/text formats
+│   ├── instructions.ts    #   run-length / stitch-aware written instructions + markdown/text formats
 │   ├── render.ts          #   SVG renderer + PNG rasterizer (@resvg/resvg-js)
+│   ├── pdf.ts             #   dependency-free vector PDF renderer (single & multi-page, legend-only, slices)
+│   ├── office.ts          #   dependency-free XLSX & DOCX exports (colored workbook, chart + instructions document)
+│   ├── zip.ts             #   dependency-free ZIP writer shared by API ZIP downloads and office exports
+│   ├── offline.ts         #   single-file offline HTML export (embedded chart/instructions + local Make mode)
 │   └── presets.ts         #   crafts + palettes
 ├── apps/api               # Elysia REST API + OpenAPI/Scalar docs
 │   ├── src/app.ts         #   routes, validation, error mapping, web static serving
 │   ├── src/charts.ts      #   service layer (CRUD, ops, versions, restore)
 │   ├── src/image-import.ts#   request parsing (JSON/multipart/base64) + sharp image decode
-│   └── src/db/            #   Drizzle schema + bun:sqlite client
+│   ├── src/auth.ts        #   users/sessions/API keys, password hashing, request auth, rate limiting
+│   └── src/db/            #   Drizzle schema + bun:sqlite client (+ bootstrap migrations)
 ├── apps/mcp               # MCP server (stdio) — thin client over the REST API
-│   ├── src/server.ts      #   18 tools (incl. import_grid, import_image) + design-chart prompt
+│   ├── src/server.ts      #   24 tools (incl. import_grid, import_image, check_chart, create_qr_chart) + design-chart prompt
 │   ├── src/api.ts         #   API client
 │   └── scripts/demo-agent.ts
 ├── apps/web               # TanStack Router + Query + Form, Vite, Tailwind v4
-│   ├── src/routes/        #   `/` dashboard, `/charts/$chartId` editor
+│   ├── src/routes/        #   `/` dashboard, `/charts/$chartId` editor, `/make/$chartId` make mode, prototype routes
 │   ├── src/components/    #   create panel, ImageImportStudio, chart cards, MCP setup, editor parts
-│   └── src/lib/           #   API client, utils
+│   └── src/lib/           #   API client, utils, selection helpers, make-mode helpers
 ├── scripts/               # dev runner, seed demo, (demo agent lives in apps/mcp)
 ├── data/                  # SQLite database (gitignored)
 └── exports/               # PNGs saved by render_chart saveTo
@@ -159,6 +177,17 @@ A chart is `{ id, title, craft, width, height, palette[{id,name,hex,symbol}], ce
 
 **Why one core library?** The editor applies ops optimistically with `@stitchgrid/core`’s `applyOps`, the API validates and applies the exact same `applyOps` inside a SQLite transaction, and MCP goes through the API. One source of truth for behavior, error messages and rendering.
 
+## Auth & ownership
+
+Auth is **compulsory**: every `/api/*` data route requires a session cookie or API bearer key. There is no unauthenticated local mode. Public routes stay open: `/api/health`, `/api/crafts`, `/api/auth/*` (register/login/logout/me, while `/api/auth/api-keys` requires auth), `/docs`, `/llms.txt` and the static web app.
+
+- **Tables:** `users` (email normalized lowercase + `password_hash`), `sessions` (stores SHA-256 token hashes + `expires_at`), `api_keys` (stores key hash + display prefix; full key returned only once), and nullable `owner_id` on `charts` and `projects`.
+- **Passwords & sessions:** `Bun.password.hash/verify`; session cookie `stitchgrid_session` is `HttpOnly; SameSite=Lax`, `Secure` by default in production, 30-day default lifetime (`STITCHGRID_SESSION_DAYS`). Logout deletes the session row.
+- **Routes:** `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me` (returns `{ authEnabled, user }`), `GET/POST /api/auth/api-keys`, `DELETE /api/auth/api-keys/:id`.
+- **Rate limits:** in-memory per-IP fixed window for register/login (10 login / 20 register attempts per 15 min); resets on process restart.
+- **Scoping:** every list/get/mutate query is filtered by the authenticated user's id; another user's chart/project returns 404. Attaching another user's chart to a project is rejected. `owner_id` is nullable only for rows from databases created before auth existed; those legacy unowned rows are not visible and can be assigned to a user with a manual SQL `UPDATE` if needed.
+- **MCP:** set `STITCHGRID_API_KEY` on the MCP server to send `Authorization: Bearer <key>` with every REST call.
+
 ## Tests
 
 ```bash
@@ -166,6 +195,8 @@ bun test
 ```
 
 - `packages/core/test/core.test.ts` — creation, validation, every op (including `moveRegion`, `flipRegion`, `rotateRegion` overlap/clip cases, `resize` offsets/crop, `swapColors`), palette consistency, stats, ASCII, instructions, SVG/PNG render, symbol-grid parsing, grid detection (incl. fractional pitch), sampling modes, palette/background analysis.
-- `apps/api/test/api.test.ts` — HTTP lifecycle against an in-memory DB (create, ops, atomic failures, render PNG magic bytes, instructions, versions/restore, state replace incl. new dimensions, region ops, resize + swapColors, delete, validation), one-shot grid/image import, multipart image upload + preview PNG, symbol-row state replace, import error paths.
+- `packages/core/test/offline.test.ts` — self-contained offline HTML export: embedded payload/chart/instructions, no external requests, safe escaping of script-breaking titles, inline script syntax and optional initial progress.
+- `apps/api/test/api.test.ts` — HTTP lifecycle against an in-memory DB (create, ops, atomic failures, render PNG magic bytes, instructions, offline HTML export, versions/restore, state replace incl. new dimensions, region ops, resize + swapColors, delete, validation), one-shot grid/image import, multipart image upload + preview PNG, symbol-row state replace, import error paths.
+- `apps/api/test/auth.test.ts` — auth gating, register/login/logout, cookie flags, session invalidation, per-user chart/project isolation, API key create/use/revoke and login rate limiting.
 - `apps/mcp/test/mcp.test.ts` — spawns the real MCP server over stdio against a test API and exercises tools (including `transform_region` copy/mirror/rotate/fill/delete, `import_grid`, `import_image` dry-run + create), image content, prompts and error paths.
 - `apps/web/src/lib/selection.test.ts` — unit tests for duplicate placement (adjacent below/right/above/left, overlap fallback, no-room), similar-color distance, connected shape, pattern matching and pixel-mask transforms.

@@ -19,6 +19,10 @@ interface EditorViewMenuProps {
   onChange: (patch: Partial<EditorViewOptions>) => void;
   showSymbols: boolean;
   onShowSymbolsChange: (value: boolean) => void;
+  selectionBarPinned: boolean;
+  onSelectionBarPinnedChange: (value: boolean) => void;
+  selectionBarLabels: boolean;
+  onSelectionBarLabelsChange: (value: boolean) => void;
 }
 
 function ViewCheck({
@@ -111,6 +115,10 @@ export function EditorViewMenu({
   onChange,
   showSymbols,
   onShowSymbolsChange,
+  selectionBarPinned,
+  onSelectionBarPinnedChange,
+  selectionBarLabels,
+  onSelectionBarLabelsChange,
 }: EditorViewMenuProps) {
   const gridStyle = GRID_CONTRAST_STYLES[options.gridContrast];
 
@@ -254,8 +262,26 @@ export function EditorViewMenu({
                 <NumberInput label="Start row" value={options.startRow} onChange={(value) => onChange({ startRow: value })} />
               </div>
               <p className="px-2.5 pt-1.5 pb-1.5 text-[10px] leading-snug text-ink-soft">
-                Starting numbers only change the labels — the chart cells stay the same.
+                Stitch Fiddle numbering: columns count right to left, rows bottom to top. Starting numbers only change the labels — the chart cells stay the same.
               </p>
+            </div>
+
+            <div className="my-1 h-px bg-line" />
+
+            <div className="space-y-0.5">
+              <div className="px-2.5 pt-1 pb-0.5 text-[10.5px] font-semibold text-ink">Selection toolbar</div>
+              <ViewCheck
+                label="Pin toolbar to header"
+                description="Keep the selection toolbar fixed under the top bar"
+                checked={selectionBarPinned}
+                onChange={onSelectionBarPinnedChange}
+              />
+              <ViewCheck
+                label="Show button labels"
+                description="Hide for icons only; tooltips appear immediately on hover"
+                checked={selectionBarLabels}
+                onChange={onSelectionBarLabelsChange}
+              />
             </div>
           </div>
         </>

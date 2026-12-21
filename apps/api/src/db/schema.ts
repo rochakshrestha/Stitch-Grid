@@ -1,8 +1,45 @@
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import type { ChartDoc, GaugeSpec, PaletteColor } from '@stitchgrid/core';
+import type { ChartDoc, ChartProgress, GaugeSpec, PaletteColor, PatternSettings } from '@stitchgrid/core';
+
+export const users = sqliteTable('users', {
+  id: text('id').primaryKey(),
+  email: text('email').notNull().unique(),
+  name: text('name'),
+  passwordHash: text('password_hash').notNull(),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export type UserRow = typeof users.$inferSelect;
+
+export const sessions = sqliteTable('sessions', {
+  id: text('id').primaryKey(),
+  userId: text('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  createdAt: text('created_at').notNull(),
+  expiresAt: text('expires_at').notNull(),
+});
+
+export type SessionRow = typeof sessions.$inferSelect;
+
+export const apiKeys = sqliteTable('api_keys', {
+  id: text('id').primaryKey(),
+  userId: text('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  keyHash: text('key_hash').notNull().unique(),
+  keyPrefix: text('key_prefix').notNull(),
+  createdAt: text('created_at').notNull(),
+  lastUsedAt: text('last_used_at'),
+});
+
+export type ApiKeyRow = typeof apiKeys.$inferSelect;
 
 export const charts = sqliteTable('charts', {
   id: text('id').primaryKey(),
+  ownerId: text('owner_id').references(() => users.id, { onDelete: 'cascade' }),
   title: text('title').notNull(),
   craft: text('craft').notNull(),
   width: integer('width').notNull(),
@@ -10,6 +47,7 @@ export const charts = sqliteTable('charts', {
   palette: text('palette', { mode: 'json' }).$type<PaletteColor[]>().notNull(),
   cells: text('cells', { mode: 'json' }).$type<number[][]>().notNull(),
   gauge: text('gauge', { mode: 'json' }).$type<GaugeSpec | null>(),
+  pattern: text('pattern', { mode: 'json' }).$type<PatternSettings | null>(),
   version: integer('version').notNull().default(1),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
@@ -29,8 +67,19 @@ export const chartVersions = sqliteTable('chart_versions', {
 export type ChartRow = typeof charts.$inferSelect;
 export type ChartVersionRow = typeof chartVersions.$inferSelect;
 
+export const chartProgress = sqliteTable('chart_progress', {
+  chartId: text('chart_id')
+    .primaryKey()
+    .references(() => charts.id, { onDelete: 'cascade' }),
+  state: text('state', { mode: 'json' }).$type<ChartProgress>().notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export type ChartProgressRow = typeof chartProgress.$inferSelect;
+
 export const projects = sqliteTable('projects', {
   id: text('id').primaryKey(),
+  ownerId: text('owner_id').references(() => users.id, { onDelete: 'cascade' }),
   title: text('title').notNull(),
   craft: text('craft').notNull(),
   sourceWidth: integer('source_width'),

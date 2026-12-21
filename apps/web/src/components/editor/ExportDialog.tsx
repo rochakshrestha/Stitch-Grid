@@ -4,6 +4,8 @@ import {
   ArrowRight,
   Braces,
   Download,
+  FileSpreadsheet,
+  FileText,
   Frame,
   Image as ImageIcon,
   Scissors,
@@ -18,13 +20,15 @@ interface ExportDialogProps {
   open: boolean;
   onClose: () => void;
   doc: ChartRecord;
+  selection?: { row1: number; col1: number; row2: number; col2: number } | null;
 }
 
-type ExportFormat = 'png' | 'svg';
+type ExportFormat = 'png' | 'svg' | 'pdf' | 'xlsx' | 'docx';
 
 interface ExportSettings {
   format: ExportFormat;
   cellSize: number;
+  cells: boolean;
   grid: boolean;
   symbols: boolean;
   numbers: boolean;
@@ -33,7 +37,12 @@ interface ExportSettings {
   borderOpacity: number;
   borderWidth: number;
   gridOpacity: number;
+  startCol: number;
+  startRow: number;
+  majorEvery: number;
+  minorEvery: number;
   split: boolean;
+  selectionOnly: boolean;
   pageCols: number;
   pageRows: number;
 }
@@ -42,6 +51,7 @@ function defaultSettings(doc: ChartRecord): ExportSettings {
   return {
     format: 'png',
     cellSize: 32,
+    cells: true,
     grid: true,
     symbols: CRAFTS[doc.craft].showSymbols,
     numbers: true,
@@ -50,7 +60,12 @@ function defaultSettings(doc: ChartRecord): ExportSettings {
     borderOpacity: 0.55,
     borderWidth: 1.5,
     gridOpacity: 1,
+    startCol: 1,
+    startRow: 1,
+    majorEvery: 10,
+    minorEvery: 5,
     split: false,
+    selectionOnly: false,
     pageCols: Math.max(1, Math.ceil(doc.width / 2)),
     pageRows: Math.max(1, Math.ceil(doc.height / 2)),
   };
@@ -125,7 +140,7 @@ function SliderRow({
   );
 }
 
-export function ExportDialog({ open, onClose, doc }: ExportDialogProps) {
+export function ExportDialog({ open, onClose, doc, selection }: ExportDialogProps) {
   const [settings, setSettings] = useState<ExportSettings>(() => defaultSettings(doc));
   const [previewPage, setPreviewPage] = useState(1);
 
@@ -159,8 +174,8 @@ export function ExportDialog({ open, onClose, doc }: ExportDialogProps) {
   const update = (patch: Partial<ExportSettings>) => setSettings((prev) => ({ ...prev, ...patch }));
 
   const baseOpts = {
-    format: settings.format,
     cellSize: settings.cellSize,
+    cells: settings.cells,
     grid: settings.grid,
     symbols: settings.symbols,
     numbers: settings.numbers,
@@ -169,19 +184,32 @@ export function ExportDialog({ open, onClose, doc }: ExportDialogProps) {
     borderOpacity: settings.borderOpacity,
     borderWidth: settings.borderWidth,
     gridOpacity: settings.gridOpacity,
+    startCol: settings.startCol,
+    startRow: settings.startRow,
+    majorEvery: settings.majorEvery,
+    minorEvery: settings.minorEvery,
   };
+  const officeFormat = settings.format === 'xlsx' || settings.format === 'docx';
 
+  const sliceOpts =
+    settings.selectionOnly && selection
+      ? { row1: selection.row1, row2: selection.row2, col1: selection.col1, col2: selection.col2 }
+      : {};
   const previewUrl = renderUrl(doc.id, {
     ...baseOpts,
-    ...(settings.split
+    ...sliceOpts,
+    format: settings.format === 'pdf' || officeFormat ? 'png' : settings.format,
+    ...(settings.split && !officeFormat
       ? { pageCols: clampedCols, pageRows: clampedRows, page: activePage }
       : {}),
   });
 
   const downloadUrl = renderUrl(doc.id, {
     ...baseOpts,
+    ...sliceOpts,
+    format: settings.format,
     download: true,
-    ...(settings.split
+    ...(settings.split && !officeFormat
       ? splitActive
         ? { pageCols: clampedCols, pageRows: clampedRows }
         : { pageCols: clampedCols, pageRows: clampedRows, page: 1 }
@@ -189,13 +217,21 @@ export function ExportDialog({ open, onClose, doc }: ExportDialogProps) {
   });
 
   const downloadLabel =
-    settings.format === 'svg'
-      ? splitActive
-        ? `Download ${totalPages} SVG pages (.zip)`
-        : 'Download SVG'
-      : splitActive
-        ? `Download ${totalPages} PNG pages (.zip)`
-        : 'Download PNG';
+    settings.format === 'xlsx'
+      ? 'Download XLSX workbook'
+      : settings.format === 'docx'
+        ? 'Download DOCX document'
+        : settings.format === 'pdf'
+          ? splitActive
+            ? `Download ${totalPages}-page PDF`
+            : 'Download PDF'
+          : settings.format === 'svg'
+            ? splitActive
+              ? `Download ${totalPages} SVG pages (.zip)`
+              : 'Download SVG'
+            : splitActive
+              ? `Download ${totalPages} PNG pages (.zip)`
+              : 'Download PNG';
 
   async function copyPreview() {
     try {
@@ -253,17 +289,17 @@ export function ExportDialog({ open, onClose, doc }: ExportDialogProps) {
               <h3 className="mb-2 text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">File</h3>
               <div className="flex flex-wrap items-center gap-2">
                 <div className="inline-flex rounded-xl border border-line bg-white/60 p-1">
-                  {(['png', 'svg'] as const).map((f) => (
+                  {(['png', 'svg', 'pdf', 'xlsx', 'docx'] as const).map((f) => (
                     <button
                       key={f}
                       type="button"
                       onClick={() => update({ format: f })}
                       className={cn(
-                        'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12px] font-semibold transition cursor-pointer',
+                        'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] font-semibold transition cursor-pointer',
                         settings.format === f ? 'bg-ink text-cream shadow-[0_2px_0_#0a1517]' : 'text-ink-soft hover:bg-ink/5 hover:text-ink',
                       )}
                     >
-                      {f === 'png' ? <ImageIcon className="h-3.5 w-3.5" /> : <Braces className="h-3.5 w-3.5" />}
+                      {f === 'png' ? <ImageIcon className="h-3.5 w-3.5" /> : f === 'svg' ? <Braces className="h-3.5 w-3.5" /> : f === 'xlsx' ? <FileSpreadsheet className="h-3.5 w-3.5" /> : <FileText className="h-3.5 w-3.5" />}
                       {f.toUpperCase()}
                     </button>
                   ))}
@@ -292,11 +328,21 @@ export function ExportDialog({ open, onClose, doc }: ExportDialogProps) {
             <section>
               <h3 className="mb-2 text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">Chart elements</h3>
               <div className="grid grid-cols-2 gap-2">
-                <CheckOption label="Grid lines" checked={settings.grid} onChange={(v) => update({ grid: v })} />
+                <CheckOption label="Chart cells" checked={settings.cells} onChange={(v) => update({ cells: v })} />
+                <CheckOption label="Grid lines" checked={settings.grid && settings.cells} disabled={!settings.cells} onChange={(v) => update({ grid: v })} />
                 <CheckOption label="Row & column numbers" checked={settings.numbers} onChange={(v) => update({ numbers: v })} />
                 <CheckOption label="Color symbols" checked={settings.symbols} onChange={(v) => update({ symbols: v })} />
                 <CheckOption label="Color legend" checked={settings.legend} onChange={(v) => update({ legend: v })} />
                 <CheckOption label="Chart title" checked={settings.title} onChange={(v) => update({ title: v })} />
+                {selection && (
+                  <div className="col-span-2">
+                    <CheckOption
+                      label={`Export selection only (${selection.col2 - selection.col1 + 1}×${selection.row2 - selection.row1 + 1} cells)`}
+                      checked={settings.selectionOnly}
+                      onChange={(v) => update({ selectionOnly: v })}
+                    />
+                  </div>
+                )}
               </div>
             </section>
 
@@ -334,12 +380,58 @@ export function ExportDialog({ open, onClose, doc }: ExportDialogProps) {
                   disabled={!settings.grid}
                   onChange={(v) => update({ gridOpacity: v / 100 })}
                 />
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="block">
+                    <span className="mb-1 block text-[11px] font-semibold text-ink">Start column number (rightmost)</span>
+                    <input
+                      type="number"
+                      className="input px-2.5 py-1.5 text-xs tabular-nums"
+                      value={settings.startCol}
+                      onChange={(e) => update({ startCol: Math.max(-9999, Math.min(9999, Math.trunc(Number(e.target.value) || 0))) })}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[11px] font-semibold text-ink">Start row number (bottom)</span>
+                    <input
+                      type="number"
+                      className="input px-2.5 py-1.5 text-xs tabular-nums"
+                      value={settings.startRow}
+                      onChange={(e) => update({ startRow: Math.max(-9999, Math.min(9999, Math.trunc(Number(e.target.value) || 0))) })}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[11px] font-semibold text-ink">Major guide every</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={1000}
+                      className="input px-2.5 py-1.5 text-xs tabular-nums"
+                      value={settings.majorEvery}
+                      onChange={(e) => update({ majorEvery: Math.max(0, Math.min(1000, Math.trunc(Number(e.target.value) || 0))) })}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[11px] font-semibold text-ink">Minor guide every</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={1000}
+                      className="input px-2.5 py-1.5 text-xs tabular-nums"
+                      value={settings.minorEvery}
+                      onChange={(e) => update({ minorEvery: Math.max(0, Math.min(1000, Math.trunc(Number(e.target.value) || 0))) })}
+                    />
+                  </label>
+                </div>
+                <p className="text-[10.5px] leading-relaxed text-ink-soft">
+                  Printed labels shift only — cell positions never change. Set an interval to 0 to turn that guide off.
+                </p>
               </div>
             </section>
 
             <div className="h-px bg-line" />
 
             {/* Split */}
+            {!officeFormat && (
             <section>
               <div className="mb-2 flex items-center justify-between gap-2">
                 <h3 className="text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">Print pages</h3>
@@ -406,8 +498,8 @@ export function ExportDialog({ open, onClose, doc }: ExportDialogProps) {
                     {totalPages > 1 ? (
                       <>
                         <span className="font-semibold text-ink">{layout.colPages} × {layout.rowPages} = {totalPages} pages.</span>{' '}
-                        Page {activePlan.page}: {pageLabelOf(activePlan).replace(/^Page \d+ of \d+ · /, '')}. Each page keeps full chart
-                        coordinates, so rows and columns match across sheets. Download gives you a ZIP of all pages.
+                        Page {activePlan.page}: {pageLabelOf(activePlan, { width: doc.width, height: doc.height, startRow: settings.startRow, startCol: settings.startCol }).replace(/^Page \d+ of \d+ · /, '')}. Each page keeps full chart
+                        coordinates, so rows and columns match across sheets. {settings.format === 'pdf' ? 'PDF downloads as one multi-page document.' : 'Download gives you a ZIP of all pages.'}
                       </>
                     ) : (
                       <>This size fits on a single page. Reduce columns or rows per page to split the chart.</>
@@ -416,6 +508,7 @@ export function ExportDialog({ open, onClose, doc }: ExportDialogProps) {
                 </div>
               )}
             </section>
+            )}
           </div>
 
           {/* Preview */}
@@ -466,9 +559,15 @@ export function ExportDialog({ open, onClose, doc }: ExportDialogProps) {
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-paper/50 px-5 py-3">
           <span className="text-[11px] text-ink-soft">
-            {splitActive
-              ? `ZIP contains ${totalPages} ${settings.format.toUpperCase()} files with page numbers and row/column ranges.`
-              : `Exports as ${settings.format.toUpperCase()} at ${settings.cellSize}px per cell.`}
+            {officeFormat
+              ? settings.format === 'xlsx'
+                ? 'XLSX workbook: colored Chart sheet with symbols + a Legend sheet.'
+                : 'DOCX pattern document: chart image, stitch key / color legend and written rows.'
+              : splitActive
+                ? settings.format === 'pdf'
+                  ? `Single PDF with ${totalPages} printable vector pages.`
+                  : `ZIP contains ${totalPages} ${settings.format.toUpperCase()} files with page numbers and row/column ranges.`
+                : `Exports as ${settings.format.toUpperCase()}${settings.format === 'pdf' ? ' vector print sheet' : ` at ${settings.cellSize}px per cell`}.`}
             {doc.gauge && (() => {
               const size = finishedSizeForGrid(doc.width, doc.height, doc.gauge);
               return size ? ` · Finished size ${formatFinishedSize(size)}` : '';

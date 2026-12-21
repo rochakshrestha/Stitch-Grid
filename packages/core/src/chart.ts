@@ -1,7 +1,7 @@
 import { CRAFTS, CRAFT_IDS, SYMBOL_POOL, getDefaultPalette, isCraftId } from './presets.ts';
 import { normalizeGauge } from './gauge.ts';
 import { ChartError, LIMITS } from './types.ts';
-import type { ChartDoc, CraftId, GaugeSpec, PaletteColor } from './types.ts';
+import type { ChartDoc, CraftId, GaugeSpec, PaletteColor, PatternSettings, StitchSpec } from './types.ts';
 
 /* ------------------------------------------------------------------ */
 /* Palette & validation helpers                                        */
@@ -48,6 +48,65 @@ export interface PaletteInputColor {
   name: string;
   hex: string;
   symbol?: string;
+  stitch?: StitchSpec | null;
+}
+
+/** Validate + normalize optional stitch metadata. Undefined/null means "plain color". */
+export function normalizeStitch(input: unknown, label = 'stitch'): StitchSpec | undefined {
+  if (input === undefined || input === null) return undefined;
+  if (typeof input !== 'object' || Array.isArray(input)) {
+    throw new ChartError(`${label} must be an object like {"code":"k","consumes":1,"produces":1}.`);
+  }
+  const raw = input as Record<string, unknown>;
+  const code = raw.code === undefined || raw.code === null ? '' : String(raw.code).trim();
+  if (!code) throw new ChartError(`${label}.code is required (e.g. "k", "p", "yo", "sc").`);
+  if (code.length > 16) throw new ChartError(`${label}.code must be 16 characters or fewer.`);
+  const num = (value: unknown, key: string) => {
+    if (value === undefined || value === null || value === '') return 1;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 999) {
+      throw new ChartError(`${label}.${key} must be a number between 0 and 999.`);
+    }
+    return Math.round(value * 100) / 100;
+  };
+  const out: StitchSpec = { code };
+  if (raw.label !== undefined && raw.label !== null && String(raw.label).trim() !== '') {
+    out.label = String(raw.label).trim().slice(0, 80);
+  }
+  const consumes = num(raw.consumes, 'consumes');
+  const produces = num(raw.produces, 'produces');
+  out.consumes = consumes;
+  out.produces = produces;
+  if (raw.noStitch === true) out.noStitch = true;
+  return out;
+}
+
+/** Validate + normalize optional written-pattern settings. Returns null for an empty config. */
+export function normalizePattern(input: unknown, label = 'pattern'): PatternSettings | null {
+  if (input === undefined || input === null) return null;
+  if (typeof input !== 'object' || Array.isArray(input)) {
+    throw new ChartError(`${label} must be an object like {"mode":"round","start":"left"}.`);
+  }
+  const raw = input as Record<string, unknown>;
+  const out: PatternSettings = {};
+  if (raw.mode !== undefined && raw.mode !== null && raw.mode !== '') {
+    if (raw.mode !== 'flat' && raw.mode !== 'round' && raw.mode !== 'c2c') {
+      throw new ChartError(`${label}.mode must be "flat", "round" or "c2c".`);
+    }
+    out.mode = raw.mode;
+  }
+  if (raw.start !== undefined && raw.start !== null && raw.start !== '') {
+    if (raw.start !== 'left' && raw.start !== 'right') {
+      throw new ChartError(`${label}.start must be "left" or "right".`);
+    }
+    out.start = raw.start;
+  }
+  if (raw.rowWord !== undefined && raw.rowWord !== null && String(raw.rowWord).trim() !== '') {
+    out.rowWord = String(raw.rowWord).trim().slice(0, 12);
+  }
+  if (raw.notes !== undefined && raw.notes !== null && String(raw.notes).trim() !== '') {
+    out.notes = String(raw.notes).trim().slice(0, 2000);
+  }
+  return Object.keys(out).length > 0 ? out : null;
 }
 
 /** Validate + normalize a user supplied palette (ids & symbols are made unique). */
@@ -72,7 +131,8 @@ export function finalizePalette(input: PaletteInputColor[]): PaletteColor[] {
       symbol = nextSymbol(usedSymbols);
     }
     usedSymbols.add(symbol);
-    out.push({ id, name: name.slice(0, 40), hex, symbol });
+    const stitch = normalizeStitch(raw.stitch, `Palette entry ${i + 1} stitch`);
+    out.push({ id, name: name.slice(0, 40), hex, symbol, ...(stitch ? { stitch } : {}) });
   }
   return out;
 }
@@ -229,6 +289,8 @@ export interface CreateChartInput {
   mapping?: Record<string, string | null>;
   /** Optional swatch/gauge used to derive finished physical dimensions in centimetres. */
   gauge?: GaugeSpec | null;
+  /** Optional written-pattern settings (flat/round/c2c, start side, row word, notes). */
+  pattern?: PatternSettings | null;
 }
 
 export function createChartDoc(input: CreateChartInput): ChartDoc {
@@ -283,6 +345,7 @@ export function createChartDoc(input: CreateChartInput): ChartDoc {
     cells,
     version: 1,
     gauge: normalizeGauge(input.gauge ?? null),
+    pattern: normalizePattern(input.pattern),
   };
 }
 
@@ -304,10 +367,22 @@ export type ChartOp =
   | { type: 'moveRegion'; row1: number; col1: number; row2: number; col2: number; dRow: number; dCol: number; copy?: boolean }
   | { type: 'flipRegion'; row1: number; col1: number; row2: number; col2: number; axis: 'horizontal' | 'vertical' }
   | { type: 'rotateRegion'; row1: number; col1: number; row2: number; col2: number; direction: 'cw' | 'ccw' }
+  | {
+      type: 'tileRegion';
+      row1: number;
+      col1: number;
+      row2: number;
+      col2: number;
+      /** Total copies across including the original (default 1). */
+      repeatCols?: number;
+      /** Total copies down including the original (default 1). */
+      repeatRows?: number;
+      gapCols?: number;
+      gapRows?: number;
+    }
   | { type: 'resize'; width: number; height: number; offsetRow?: number; offsetCol?: number }
-  | { type: 'swapColors'; a: string; b: string }
   | { type: 'paletteAdd'; color: PaletteInputColor }
-  | { type: 'paletteUpdate'; id: string; name?: string; hex?: string; symbol?: string }
+  | { type: 'paletteUpdate'; id: string; name?: string; hex?: string; symbol?: string; stitch?: StitchSpec | null }
   | { type: 'paletteRemove'; id: string };
 
 function intOrThrow(value: unknown, label: string): number {
@@ -566,6 +641,40 @@ function applyOne(work: Work, op: ChartOp, opIndex: number): void {
       }
       return;
     }
+    case 'tileRegion': {
+      const row1 = intOrThrow(op.row1, 'row1');
+      const col1 = intOrThrow(op.col1, 'col1');
+      const row2 = intOrThrow(op.row2, 'row2');
+      const col2 = intOrThrow(op.col2, 'col2');
+      const { r1, r2, c1, c2 } = clampBounds(work.doc, row1, col1, row2, col2);
+      const repeatCols = op.repeatCols === undefined ? 1 : intOrThrow(op.repeatCols, 'repeatCols');
+      const repeatRows = op.repeatRows === undefined ? 1 : intOrThrow(op.repeatRows, 'repeatRows');
+      const gapCols = op.gapCols === undefined ? 0 : intOrThrow(op.gapCols, 'gapCols');
+      const gapRows = op.gapRows === undefined ? 0 : intOrThrow(op.gapRows, 'gapRows');
+      if (repeatCols < 1 || repeatCols > 100 || repeatRows < 1 || repeatRows > 100) {
+        throw new ChartError('tileRegion: repeatCols and repeatRows must be whole numbers from 1 to 100.');
+      }
+      if (gapCols < 0 || gapRows < 0) throw new ChartError('tileRegion: gapCols and gapRows cannot be negative.');
+      const block: number[][] = [];
+      for (let r = r1; r <= r2; r++) block.push(work.cells[r - 1]!.slice(c1 - 1, c2));
+      const h = block.length;
+      const w = block[0]?.length ?? 0;
+      for (let br = 0; br < repeatRows; br++) {
+        for (let bc = 0; bc < repeatCols; bc++) {
+          if (br === 0 && bc === 0) continue;
+          for (let i = 0; i < h; i++) {
+            const nr = r1 + br * (h + gapRows) + i;
+            if (nr < 1 || nr > height) continue;
+            for (let j = 0; j < w; j++) {
+              const nc = c1 + bc * (w + gapCols) + j;
+              if (nc < 1 || nc > width) continue;
+              work.cells[nr - 1]![nc - 1] = block[i]![j]!;
+            }
+          }
+        }
+      }
+      return;
+    }
     case 'resize': {
       const newW = assertSide(op.width, 'width');
       const newH = assertSide(op.height, 'height');
@@ -620,7 +729,8 @@ function applyOne(work: Work, op: ChartOp, opIndex: number): void {
       } else {
         symbol = nextSymbol(usedSymbols);
       }
-      work.palette.push({ id, name: name.slice(0, 40), hex, symbol });
+      const stitch = normalizeStitch(op.color.stitch, 'paletteAdd stitch');
+      work.palette.push({ id, name: name.slice(0, 40), hex, symbol, ...(stitch ? { stitch } : {}) });
       return;
     }
     case 'paletteUpdate': {
@@ -641,6 +751,14 @@ function applyOne(work: Work, op: ChartOp, opIndex: number): void {
         }
         next.symbol = symbol;
       }
+      if (Object.prototype.hasOwnProperty.call(op, 'stitch')) {
+        if (op.stitch === null) delete next.stitch;
+        else {
+          const stitch = normalizeStitch(op.stitch, 'paletteUpdate stitch');
+          if (stitch) next.stitch = stitch;
+          else delete next.stitch;
+        }
+      }
       work.palette[idx] = next;
       return;
     }
@@ -660,7 +778,7 @@ function applyOne(work: Work, op: ChartOp, opIndex: number): void {
     default: {
       const t = (op as { type: string }).type;
       throw new ChartError(
-        `Unknown op type "${t}". Supported ops: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, resize, paletteAdd, paletteUpdate, paletteRemove.`,
+        `Unknown op type "${t}". Supported ops: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, tileRegion, resize, paletteAdd, paletteUpdate, paletteRemove.`,
       );
     }
   }
