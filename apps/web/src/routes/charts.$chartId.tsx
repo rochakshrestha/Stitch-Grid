@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
 import {
   ArrowLeft,
   BetweenHorizontalStart,
@@ -23,6 +24,7 @@ import {
   Hand,
   History,
   Image as ImageIcon,
+  Keyboard,
   Layers,
   LayoutGrid,
   Link2,
@@ -35,7 +37,6 @@ import {
   PanelRight,
   Pencil,
   Pipette,
-  Plus,
   Redo2,
   RotateCcw,
   RotateCw,
@@ -69,7 +70,8 @@ import {
 } from '@stitchgrid/core';
 import { api, instructionsUrl, offlineChartUrl, renderUrl } from '@/lib/api';
 import { EditorCanvas, type ClipboardData, type Tool } from '@/components/editor/EditorCanvas';
-import { PalettePanel } from '@/components/editor/PalettePanel';
+import { PaletteRail } from '@/components/editor/PaletteRail';
+import { InspectorPanel } from '@/components/editor/InspectorPanel';
 import { InstructionsDrawer } from '@/components/editor/InstructionsDrawer';
 import { PatternCheckDrawer } from '@/components/editor/PatternCheckDrawer';
 import { HistoryDrawer } from '@/components/editor/HistoryDrawer';
@@ -84,6 +86,7 @@ import { loadEditorViewOptions, saveEditorViewOptions, type EditorViewOptions } 
 import { formatFinishedSize } from '@/lib/gauge';
 import { KnitPreviewModal } from '@/components/editor/KnitPreviewModal';
 import { LivePreviewPane } from '@/components/editor/LivePreviewPane';
+import { ShortcutsHelpDialog } from '@/components/ShortcutsHelpDialog';
 import type { Garment } from '@/components/editor/KnitwearSvg';
 import {
   cellsOfColorIds,
@@ -95,6 +98,7 @@ import {
   mapCellKeys,
   insertLineOps,
   parseKey,
+  removeLineOps,
   selectionBounds,
   shiftSelectionForInsert,
   similarColorIds,
@@ -105,7 +109,9 @@ import {
   type WandMode,
 } from '@/lib/selection';
 import { BrandMark } from '@/components/Brand';
-import { CRAFT_META, cn, contrastText, copyText } from '@/lib/utils';
+import { editorShortcutGroups } from '@/lib/shortcuts';
+import { CRAFT_META, cn, copyText } from '@/lib/utils';
+import { clampCellSize, zoomCellSizeByWheel } from '@/lib/zoom';
 
 export const Route = createFileRoute('/charts/$chartId')({
   component: EditorPage,
@@ -139,14 +145,6 @@ function extractRegion(doc: ChartRecord, sel: RectSelection): ClipboardData {
     cells.push(row);
   }
   return { width: sel.col2 - sel.col1 + 1, height: sel.row2 - sel.row1 + 1, cells };
-}
-
-const MIN_CELL_SIZE = 0.5;
-const MAX_CELL_SIZE = 64;
-
-/** Keep low-zoom cell sizes smooth so large charts can be fitted completely on screen. */
-function clampCellSize(n: number): number {
-  return Math.max(MIN_CELL_SIZE, Math.min(MAX_CELL_SIZE, Math.round(n * 100) / 100));
 }
 
 const TOOLS: Array<{ id: Tool; icon: typeof Pencil; label: string; key: string }> = [
@@ -183,8 +181,14 @@ function EditorPage() {
   const [titleInput, setTitleInput] = useState('');
   const [tool, setTool] = useState<Tool>('draw');
   const [cellSize, setCellSize] = useState(28);
-  const [showPanel, setShowPanel] = useState(true);
-  const [addingColor, setAddingColor] = useState(false);
+  const [showPanel, setShowPanel] = useState<boolean>(() => {
+    try {
+      // On phones the details panel is an overlay — keep it closed until requested.
+      return window.matchMedia('(min-width: 1024px)').matches;
+    } catch {
+      return true;
+    }
+  });
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [checkOpen, setCheckOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -194,6 +198,7 @@ function EditorPage() {
   const [resizeOpen, setResizeOpen] = useState(false);
   const [repeatOpen, setRepeatOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [importPending, setImportPending] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [knitOpen, setKnitOpen] = useState(false);
@@ -248,6 +253,8 @@ function EditorPage() {
   const toastTimerRef = useRef<number | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const fittedRef = useRef<string | null>(null);
+  const cellSizeRef = useRef(cellSize);
+  cellSizeRef.current = cellSize;
 
   const applyDoc = useCallback(
     (next: ChartRecord) => {
@@ -295,7 +302,6 @@ function EditorPage() {
     setPasteMode(false);
     setLiveStroke(null);
     setHoverCell(null);
-    setAddingColor(false);
     undoRef.current = [];
     redoRef.current = [];
     bumpHist();
@@ -478,6 +484,35 @@ function EditorPage() {
     return () => window.clearTimeout(t);
   }, [doc, fitToScreen]);
 
+  // Trackpad pinch / Ctrl(⌘)+scroll zoom, anchored at the pointer so the stitch under the cursor stays put.
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const canvas = vp.querySelector<HTMLCanvasElement>('[data-editor-canvas]');
+      const rect = canvas?.getBoundingClientRect();
+      const fx = rect && rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+      const fy = rect && rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+      const current = cellSizeRef.current;
+      const next = zoomCellSizeByWheel(current, e.deltaY, e.deltaMode);
+      if (next === current) return;
+      cellSizeRef.current = next;
+      setCellSize(next);
+      if (!canvas || !rect) return;
+      requestAnimationFrame(() => {
+        const updated = vp.querySelector<HTMLCanvasElement>('[data-editor-canvas]');
+        if (!updated) return;
+        const nextRect = updated.getBoundingClientRect();
+        vp.scrollLeft += nextRect.left + fx * nextRect.width - e.clientX;
+        vp.scrollTop += nextRect.top + fy * nextRect.height - e.clientY;
+      });
+    };
+    vp.addEventListener('wheel', onWheel, { passive: false });
+    return () => vp.removeEventListener('wheel', onWheel);
+  }, [doc?.id]);
+
   /* ------------------------------- Callbacks -------------------------------- */
 
   const handlePickColor = useCallback(
@@ -572,12 +607,40 @@ function EditorPage() {
   );
 
   const deleteSelection = useCallback(() => {
+    const cur = docRef.current;
     const sel = selectionRef.current;
-    if (!sel || isCellsSelection(sel)) return;
-    applyOpsAndSave([{ type: 'clear', row1: sel.row1, col1: sel.col1, row2: sel.row2, col2: sel.col2 }], 'Delete section');
+    if (!cur || !sel || isCellsSelection(sel)) return;
+    const bounds = selectionBounds(sel);
+    if (!bounds) return;
+    const spansAllCols = bounds.col1 === 1 && bounds.col2 === cur.width;
+    const spansAllRows = bounds.row1 === 1 && bounds.row2 === cur.height;
+    // A whole row / column (but not the entire chart) is removed and the canvas shrinks to match.
+    if (spansAllCols && !spansAllRows) {
+      const count = bounds.row2 - bounds.row1 + 1;
+      applyOpsAndSave(
+        removeLineOps('row', cur.width, cur.height, bounds.row1, bounds.row2),
+        count === 1 ? 'Remove row' : `Remove ${count} rows`,
+      );
+      setSelection(null);
+      window.setTimeout(() => fitToScreen(), 140);
+      notify(count === 1 ? 'Row removed — canvas height reduced by 1.' : `${count} rows removed — canvas height reduced by ${count}.`);
+      return;
+    }
+    if (spansAllRows && !spansAllCols) {
+      const count = bounds.col2 - bounds.col1 + 1;
+      applyOpsAndSave(
+        removeLineOps('col', cur.width, cur.height, bounds.col1, bounds.col2),
+        count === 1 ? 'Remove column' : `Remove ${count} columns`,
+      );
+      setSelection(null);
+      window.setTimeout(() => fitToScreen(), 140);
+      notify(count === 1 ? 'Column removed — canvas width reduced by 1.' : `${count} columns removed — canvas width reduced by ${count}.`);
+      return;
+    }
+    applyOpsAndSave([{ type: 'clear', row1: bounds.row1, col1: bounds.col1, row2: bounds.row2, col2: bounds.col2 }], 'Delete section');
     setSelection(null);
     notify('Section deleted.');
-  }, [applyOpsAndSave, notify]);
+  }, [applyOpsAndSave, fitToScreen, notify]);
 
   const duplicateSelection = useCallback(() => {
     const cur = docRef.current;
@@ -1133,165 +1196,243 @@ function EditorPage() {
   }, [notify]);
 
   // Keyboard shortcuts
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
-      if (resizeOpen || knitOpen || importOpen) return;
-      const mod = e.metaKey || e.ctrlKey;
-      const key = e.key.toLowerCase();
-      if (mod && key === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
-        return;
-      }
-      if (mod && key === 'y') {
-        e.preventDefault();
-        handleRedo();
-        return;
-      }
-      // Section clipboard shortcuts (rectangular selections)
-      const rectSel = selectionRef.current && !isCellsSelection(selectionRef.current) ? selectionRef.current : null;
-      if (mod && key === 'c') {
-        if (rectSel) {
+  const rectSelection = () => {
+    const cur = selectionRef.current;
+    return cur && !isCellsSelection(cur) ? cur : null;
+  };
+  useHotkeys(
+    [
+      {
+        hotkey: 'Mod+Z',
+        callback: (e) => {
+          e.preventDefault();
+          handleUndo();
+        },
+      },
+      {
+        hotkey: 'Mod+Shift+Z',
+        callback: (e) => {
+          e.preventDefault();
+          handleRedo();
+        },
+      },
+      {
+        hotkey: 'Mod+Y',
+        callback: (e) => {
+          e.preventDefault();
+          handleRedo();
+        },
+      },
+      {
+        hotkey: 'Mod+C',
+        callback: (e) => {
+          if (!rectSelection()) return;
           e.preventDefault();
           copySelection();
-        }
-        return;
-      }
-      if (mod && key === 'x') {
-        if (rectSel) {
+        },
+      },
+      {
+        hotkey: 'Mod+X',
+        callback: (e) => {
+          if (!rectSelection()) return;
           e.preventDefault();
           cutSelection();
-        }
-        return;
-      }
-      if (mod && key === 'v') {
-        e.preventDefault();
-        if (clipboardRef.current) enterPasteMode();
-        return;
-      }
-      if (mod && key === 'd') {
-        e.preventDefault();
-        if (rectSel) duplicateSelection();
-        return;
-      }
-      if (mod) return;
-
-      if (key === 'escape') {
-        if (pasteMode) setPasteMode(false);
-        else if (selectionRef.current) setSelection(null);
-        setExportOpen(false);
-        setArrangeOpen(false);
-        return;
-      }
-      if (pasteMode) return;
-
-      if (key === 'delete' || key === 'backspace') {
-        const curSel = selectionRef.current;
-        if (curSel) {
+        },
+      },
+      {
+        hotkey: 'Mod+V',
+        callback: (e) => {
+          e.preventDefault();
+          if (clipboardRef.current) enterPasteMode();
+        },
+      },
+      {
+        hotkey: 'Mod+D',
+        callback: (e) => {
+          e.preventDefault();
+          if (rectSelection()) duplicateSelection();
+        },
+      },
+      {
+        hotkey: 'Escape',
+        callback: () => {
+          if (pasteMode) setPasteMode(false);
+          else if (selectionRef.current) setSelection(null);
+          setExportOpen(false);
+          setArrangeOpen(false);
+        },
+      },
+      {
+        hotkey: 'Delete',
+        callback: (e) => {
+          if (pasteMode) return;
+          const curSel = selectionRef.current;
+          if (!curSel) return;
           e.preventDefault();
           if (isCellsSelection(curSel)) deleteCellsSelection();
           else deleteSelection();
-        }
-        return;
-      }
-      if (selectionRef.current) {
-        const step = e.shiftKey ? 5 : 1;
-        if (key === 'arrowup') {
+        },
+      },
+      {
+        hotkey: 'Backspace',
+        callback: (e) => {
+          if (pasteMode) return;
+          const curSel = selectionRef.current;
+          if (!curSel) return;
           e.preventDefault();
-          moveSelection(-step, 0);
-          return;
-        }
-        if (key === 'arrowdown') {
-          e.preventDefault();
-          moveSelection(step, 0);
-          return;
-        }
-        if (key === 'arrowleft') {
-          e.preventDefault();
-          moveSelection(0, -step);
-          return;
-        }
-        if (key === 'arrowright') {
-          e.preventDefault();
-          moveSelection(0, step);
-          return;
-        }
-        if (key === 'h') {
-          mirrorSelection('horizontal');
-          return;
-        }
-        if (key === 'v') {
-          mirrorSelection('vertical');
-          return;
-        }
-      }
-      switch (key) {
-        case 'b':
-          selectTool('draw');
-          break;
-        case 'e':
-          selectTool('erase');
-          break;
-        case 's':
-          selectTool('select');
-          break;
-        case 'w':
-          selectTool('wand');
-          break;
-        case 'g':
-          selectTool('fill');
-          break;
-        case 'l':
-          selectTool('line');
-          break;
-        case 'r':
-          selectTool('rect');
-          break;
-        case 'i':
-          selectTool('eyedrop');
-          break;
-        case '+':
-        case '=':
+          if (isCellsSelection(curSel)) deleteCellsSelection();
+          else deleteSelection();
+        },
+      },
+      ...(
+        [
+          ['ArrowUp', 'ArrowUp', -1, 0],
+          ['ArrowDown', 'ArrowDown', 1, 0],
+          ['ArrowLeft', 'ArrowLeft', 0, -1],
+          ['ArrowRight', 'ArrowRight', 0, 1],
+        ] as const
+      ).flatMap(([plain, shifted, dx, dy]) => [
+        {
+          hotkey: plain,
+          callback: (e: KeyboardEvent) => {
+            if (pasteMode || !selectionRef.current) return;
+            e.preventDefault();
+            moveSelection(dx, dy);
+          },
+        },
+        {
+          hotkey: `Shift+${shifted}` as const,
+          callback: (e: KeyboardEvent) => {
+            if (pasteMode || !selectionRef.current) return;
+            e.preventDefault();
+            moveSelection(dx * 5, dy * 5);
+          },
+        },
+      ]),
+      {
+        hotkey: 'H',
+        callback: () => {
+          if (!pasteMode && selectionRef.current) mirrorSelection('horizontal');
+        },
+      },
+      {
+        hotkey: 'V',
+        callback: () => {
+          if (!pasteMode && selectionRef.current) mirrorSelection('vertical');
+        },
+      },
+      {
+        hotkey: 'B',
+        callback: () => {
+          if (!pasteMode) selectTool('draw');
+        },
+      },
+      {
+        hotkey: 'E',
+        callback: () => {
+          if (!pasteMode) selectTool('erase');
+        },
+      },
+      {
+        hotkey: 'S',
+        callback: () => {
+          if (!pasteMode) selectTool('select');
+        },
+      },
+      {
+        hotkey: 'W',
+        callback: () => {
+          if (!pasteMode) selectTool('wand');
+        },
+      },
+      {
+        hotkey: 'G',
+        callback: () => {
+          if (!pasteMode) selectTool('fill');
+        },
+      },
+      {
+        hotkey: 'L',
+        callback: () => {
+          if (!pasteMode) selectTool('line');
+        },
+      },
+      {
+        hotkey: 'R',
+        callback: () => {
+          if (!pasteMode) selectTool('rect');
+        },
+      },
+      {
+        hotkey: 'I',
+        callback: () => {
+          if (!pasteMode) selectTool('eyedrop');
+        },
+      },
+      {
+        hotkey: '=',
+        callback: (e) => {
+          if (pasteMode) return;
           e.preventDefault();
           zoom(1);
-          break;
-        case '-':
-        case '_':
+        },
+      },
+      {
+        hotkey: '+',
+        callback: (e) => {
+          if (pasteMode) return;
+          e.preventDefault();
+          zoom(1);
+        },
+      },
+      {
+        hotkey: '-',
+        callback: (e) => {
+          if (pasteMode) return;
           e.preventDefault();
           zoom(-1);
-          break;
-        case '0':
+        },
+      },
+      {
+        hotkey: '_',
+        callback: (e) => {
+          if (pasteMode) return;
+          e.preventDefault();
+          zoom(-1);
+        },
+      },
+      {
+        hotkey: '0',
+        callback: (e) => {
+          if (pasteMode) return;
           e.preventDefault();
           fitToScreen();
-          break;
-        default:
-          return;
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [
-    fitToScreen,
-    handleRedo,
-    handleUndo,
-    zoom,
-    copySelection,
-    cutSelection,
-    enterPasteMode,
-    duplicateSelection,
-    deleteSelection,
-    deleteCellsSelection,
-    mirrorSelection,
-    moveSelection,
-    selectTool,
-    pasteMode,
-    resizeOpen,
-    importOpen,
-    knitOpen,
-  ]);
+        },
+      },
+    ],
+    {
+      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen),
+      ignoreInputs: true,
+      preventDefault: false,
+      stopPropagation: false,
+      conflictBehavior: 'allow',
+    },
+  );
+
+  useHotkey(
+    '?',
+    () => {
+      setExportOpen(false);
+      setArrangeOpen(false);
+      setViewOpen(false);
+      setHelpOpen(true);
+    },
+    {
+      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen),
+      ignoreInputs: true,
+      conflictBehavior: 'allow',
+    },
+  );
 
   const stats = useMemo(() => (doc ? computeStats(doc) : null), [doc]);
 
@@ -1388,17 +1529,17 @@ function EditorPage() {
   );
   const selectionBarCardCls = cn(
     selectionBarPinned
-      ? 'card pointer-events-auto flex max-w-full gap-0.5 rounded-xl border-line bg-paper/70 p-1'
-      : 'card pointer-events-auto flex max-w-full gap-0.5 rounded-2xl bg-cream/95 p-1.5 shadow-pop backdrop-blur',
+      ? 'card pointer-events-auto flex min-w-0 max-w-full gap-0.5 rounded-xl border-line bg-paper/70 p-1'
+      : 'card pointer-events-auto flex min-w-0 max-w-full gap-0.5 rounded-2xl bg-cream/95 p-1.5 shadow-pop backdrop-blur',
     selectionBarVertical
       ? selectionBarPinned
         ? selectionBarLabels
-          ? 'max-h-[calc(100vh-9rem)] flex-col items-stretch overflow-y-auto'
-          : 'flex-col items-stretch overflow-visible'
-        : 'flex-col items-center overflow-visible'
+          ? 'max-h-[calc(100dvh-9rem)] flex-col items-stretch overflow-y-auto max-sm:max-h-none max-sm:flex-row max-sm:items-center max-sm:overflow-x-auto max-sm:overflow-y-visible'
+          : 'flex-col items-stretch overflow-visible max-sm:flex-row max-sm:items-center max-sm:overflow-x-auto'
+        : 'flex-col items-center overflow-visible max-sm:flex-row max-sm:items-center max-sm:overflow-x-auto'
       : selectionBarPinned
-        ? 'flex-row flex-wrap items-center overflow-visible'
-        : 'flex-row items-center overflow-visible',
+        ? 'flex-row flex-nowrap items-center overflow-x-auto sm:flex-wrap sm:overflow-visible'
+        : 'flex-row items-center overflow-x-auto sm:overflow-visible',
   );
 
   const rectCoversAllCols = rectSel ? rectSel.col1 === 1 && rectSel.col2 === doc.width : false;
@@ -1416,7 +1557,14 @@ function EditorPage() {
       <SelectionAction icon={ClipboardPaste} label="Paste" hint="⌘V" showLabel={selectionBarLabels} disabled={!clipboard} onClick={enterPasteMode} />
       <SelectionAction icon={CopyPlus} label="Duplicate" hint="⌘D" showLabel={selectionBarLabels} onClick={() => duplicateSelection()} />
       <SelectionAction icon={LayoutGrid} label="Repeat" hint="tile this section across & down" showLabel={selectionBarLabels} onClick={() => setRepeatOpen(true)} />
-      <SelectionAction icon={Trash2} label="Delete" hint="⌫" danger showLabel={selectionBarLabels} onClick={deleteSelection} />
+      <SelectionAction
+        icon={Trash2}
+        label="Delete"
+        hint={isRowSelection ? 'remove selected row(s) and shrink the chart' : isColumnSelection ? 'remove selected column(s) and shrink the chart' : '⌫'}
+        danger
+        showLabel={selectionBarLabels}
+        onClick={deleteSelection}
+      />
       <ToolbarSep vertical={selectionBarVertical} />
       <SelectionAction icon={FlipHorizontal2} label="Mirror H" hint="H" showLabel={selectionBarLabels} onClick={() => mirrorSelection('horizontal')} />
       <SelectionAction icon={FlipVertical2} label="Mirror V" hint="V" showLabel={selectionBarLabels} onClick={() => mirrorSelection('vertical')} />
@@ -1503,10 +1651,10 @@ function EditorPage() {
   ) : null;
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-paper text-ink">
+    <div className="flex h-dvh flex-col overflow-hidden bg-paper text-ink">
       {/* Header */}
       <header className="flex shrink-0 flex-col border-b border-line bg-cream">
-        <div className="flex h-14 items-center gap-1.5 px-2.5 sm:gap-2 sm:px-3">
+        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1 sm:h-14 sm:flex-nowrap sm:gap-2 sm:px-3 sm:py-0">
         <Link to="/" className="icon-btn qtip" aria-label="Back to all charts" data-tip="Back to all charts">
           <ArrowLeft className="h-4 w-4" />
         </Link>
@@ -1550,7 +1698,7 @@ function EditorPage() {
           )}
         </span>
 
-        <div className="ml-auto flex items-center gap-0.5 sm:gap-1">
+        <div className="ml-auto flex min-w-0 items-center gap-0.5 sm:gap-1">
           <button type="button" onClick={handleUndo} disabled={!canUndo} className="icon-btn qtip" data-tip="Undo · ⌘Z" aria-label="Undo">
             <Undo2 className="h-4 w-4" />
           </button>
@@ -1558,10 +1706,10 @@ function EditorPage() {
             <Redo2 className="h-4 w-4" />
           </button>
           <span className="mx-0.5 hidden h-5 w-px bg-line sm:block" />
-          <button type="button" onClick={() => setInstructionsOpen(true)} className="icon-btn qtip" data-tip="Written instructions" aria-label="Written instructions">
+          <button type="button" onClick={() => setInstructionsOpen(true)} className="icon-btn qtip hidden sm:inline-flex" data-tip="Written instructions" aria-label="Written instructions">
             <FileText className="h-4 w-4" />
           </button>
-          <button type="button" onClick={() => setCheckOpen(true)} className="icon-btn qtip" data-tip="Pattern check" aria-label="Pattern check">
+          <button type="button" onClick={() => setCheckOpen(true)} className="icon-btn qtip hidden sm:inline-flex" data-tip="Pattern check" aria-label="Pattern check">
             <ListChecks className="h-4 w-4" />
           </button>
           <Link
@@ -1573,7 +1721,7 @@ function EditorPage() {
             <Hand className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">Make</span>
           </Link>
-          <button type="button" onClick={() => setHistoryOpen(true)} className="icon-btn qtip relative" data-tip="Version history" aria-label="Version history">
+          <button type="button" onClick={() => setHistoryOpen(true)} className="icon-btn qtip relative hidden sm:inline-flex" data-tip="Version history" aria-label="Version history">
             <History className="h-4 w-4" />
             <span className="absolute -top-0.5 -right-0.5 rounded-full bg-ink px-1 text-[9px] leading-4 font-bold text-cream">{doc.version}</span>
           </button>
@@ -1584,7 +1732,7 @@ function EditorPage() {
               setLivePreview(next);
               window.setTimeout(() => fitToScreen(), 90);
             }}
-            className={cn('icon-btn qtip', livePreviewOpen && 'bg-ink/8 text-ink')}
+            className={cn('icon-btn qtip hidden sm:inline-flex', livePreviewOpen && 'bg-ink/8 text-ink')}
             data-tip={livePreviewOpen ? 'Hide live preview' : 'Show live preview'}
             aria-label="Toggle live preview"
             aria-pressed={livePreviewOpen}
@@ -1598,7 +1746,7 @@ function EditorPage() {
               setExportOpen(false);
               setArrangeOpen(false);
             }}
-            className="icon-btn qtip"
+            className="icon-btn qtip hidden sm:inline-flex"
             data-tip="Knit preview"
             aria-label="Knit preview"
           >
@@ -1606,10 +1754,19 @@ function EditorPage() {
           </button>
           <button
             type="button"
+            onClick={() => setHelpOpen(true)}
+            className="icon-btn qtip"
+            data-tip="Keyboard shortcuts · ?"
+            aria-label="Keyboard shortcuts"
+          >
+            <Keyboard className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
             onClick={() => setShowPanel((v) => !v)}
             className={cn('icon-btn qtip', showPanel && 'bg-ink/8 text-ink')}
-            data-tip={showPanel ? 'Hide palette panel' : 'Show palette panel'}
-            aria-label="Toggle palette panel"
+            data-tip={showPanel ? 'Hide details panel' : 'Show details panel'}
+            aria-label="Toggle details panel"
             aria-pressed={showPanel}
           >
             <PanelRight className="h-4 w-4" />
@@ -1644,7 +1801,7 @@ function EditorPage() {
                 setViewOpen(false);
               }}
               className={cn(
-                'inline-flex h-9 items-center gap-1 rounded-xl px-2.5 text-[12px] font-semibold transition cursor-pointer',
+                'inline-flex h-9 shrink-0 items-center gap-1 rounded-xl px-2.5 text-[12px] font-semibold transition cursor-pointer',
                 arrangeOpen ? 'bg-ink text-cream' : 'text-ink-soft hover:bg-ink/5 hover:text-ink',
               )}
               aria-haspopup="menu"
@@ -1659,7 +1816,7 @@ function EditorPage() {
             {arrangeOpen && (
               <>
                 <div className="fixed inset-0 z-30" onClick={() => setArrangeOpen(false)} />
-                <div className="animate-pop absolute right-0 z-40 mt-2 w-64 rounded-2xl border border-line bg-cream p-1.5 shadow-pop">
+                <div className="animate-pop fixed inset-x-2 top-16 z-40 mt-0 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:max-h-none sm:w-64">
                   <div className="px-2.5 pt-1.5 pb-1 text-[10px] font-semibold tracking-[0.1em] text-ink-soft uppercase">Whole chart</div>
                   <ArrangeItem
                     icon={FlipHorizontal2}
@@ -1730,7 +1887,7 @@ function EditorPage() {
                 setArrangeOpen(false);
                 setViewOpen(false);
               }}
-              className="btn btn-dark px-3 py-2 text-[12.5px]"
+              className="btn btn-dark shrink-0 px-3 py-2 text-[12.5px]"
               aria-haspopup="menu"
               aria-expanded={exportOpen}
             >
@@ -1741,7 +1898,7 @@ function EditorPage() {
             {exportOpen && (
               <>
                 <div className="fixed inset-0 z-30" onClick={() => setExportOpen(false)} />
-                <div className="animate-pop absolute right-0 z-40 mt-2 w-72 rounded-2xl border border-line bg-cream p-1.5 shadow-pop">
+                <div className="animate-pop fixed inset-x-2 top-16 z-40 mt-0 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:max-h-none sm:w-72">
                   <button
                     type="button"
                     onClick={() => {
@@ -1880,7 +2037,7 @@ function EditorPage() {
         </div>
         </div>
         {selectionToolbar && selectionBarPinned && (
-          <div className="flex items-start justify-center border-t border-line/70 bg-cream px-3 py-1.5">
+          <div className="flex max-w-full items-start justify-start overflow-hidden border-t border-line/70 bg-cream px-2 py-1.5 sm:justify-center sm:px-3">
             {selectionToolbar}
           </div>
         )}
@@ -1888,8 +2045,8 @@ function EditorPage() {
 
       {/* Editor body */}
       <div className="relative flex min-h-0 flex-1">
-        {/* Left tools */}
-        <div className="flex w-[54px] shrink-0 flex-col items-center gap-1 border-r border-line bg-cream py-3">
+        {/* Left tools (tablet / desktop) */}
+        <div className="hidden w-[54px] shrink-0 flex-col items-center gap-1 border-r border-line bg-cream py-3 sm:flex">
           {TOOLS.map((t) => (
             <button
               key={t.id}
@@ -1926,45 +2083,65 @@ function EditorPage() {
           </button>
         </div>
 
-        {/* Quick palette strip */}
-        <div className="thin-scroll flex w-[52px] shrink-0 flex-col items-center gap-2 overflow-y-auto border-r border-line bg-cream/70 py-3">
-          {doc.palette.map((color) => {
-            const selected = color.id === currentColor.id;
-            return (
-              <button
-                key={color.id}
-                type="button"
-                onClick={() => setSelectedColorId(color.id)}
-                title={`${color.name} (${color.symbol})`}
-                aria-label={`Select ${color.name}`}
-                aria-pressed={selected}
-                className={cn(
-                  'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[11px] font-bold ring-1 ring-black/10 transition-all cursor-pointer hover:scale-105',
-                  selected && 'scale-105 shadow-soft ring-2 ring-ink ring-offset-2 ring-offset-cream',
-                )}
-                style={{ background: color.hex, color: contrastText(color.hex) }}
-              >
-                {color.symbol}
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => {
-              setShowPanel(true);
-              setAddingColor(true);
-            }}
-            title="Add a color"
-            aria-label="Add a color"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-dashed border-line-strong text-ink-soft transition hover:border-ink/40 hover:bg-white hover:text-ink cursor-pointer"
-          >
-            <Plus className="h-4 w-4" />
-          </button>
-        </div>
+        {/* Palette rail — the single palette on every screen size */}
+        <PaletteRail
+          orientation="vertical"
+          doc={doc}
+          stats={stats}
+          selectedColorId={currentColor.id}
+          onSelectColor={setSelectedColorId}
+          onOps={applyOpsAndSave}
+          onSelectColorStitches={handlePaletteSelectColor}
+        />
 
         {/* Canvas viewport */}
         <div className="relative flex min-w-0 flex-1 flex-col">
-          <div ref={viewportRef} className="editor-bg relative min-h-0 flex-1 overflow-auto">
+          {/* Mobile compact tool + palette strips */}
+          <div className="flex shrink-0 flex-col gap-1 border-b border-line bg-cream px-2 py-1.5 sm:hidden">
+            <div className="thin-scroll flex items-center gap-1 overflow-x-auto pb-0.5">
+              {TOOLS.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => selectTool(t.id)}
+                  aria-label={t.label}
+                  aria-pressed={tool === t.id}
+                  className={cn('tool-btn h-8 w-8', tool === t.id && 'tool-btn-active')}
+                >
+                  <t.icon className="h-4 w-4" strokeWidth={2.1} />
+                </button>
+              ))}
+              <span className="mx-0.5 h-5 w-px shrink-0 bg-line" />
+              <button type="button" onClick={() => zoom(1)} className="tool-btn h-8 w-8" aria-label="Zoom in">
+                <ZoomIn className="h-4 w-4" strokeWidth={2.1} />
+              </button>
+              <button type="button" onClick={() => zoom(-1)} className="tool-btn h-8 w-8" aria-label="Zoom out">
+                <ZoomOut className="h-4 w-4" strokeWidth={2.1} />
+              </button>
+              <button type="button" onClick={fitToScreen} className="tool-btn h-8 w-8" aria-label="Fit to screen">
+                <Maximize2 className="h-4 w-4" strokeWidth={2.1} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSymbols((v) => !v)}
+                className={cn('tool-btn h-8 w-8', showSymbols && 'tool-btn-active')}
+                aria-label="Toggle symbols"
+                aria-pressed={showSymbols}
+              >
+                <Type className="h-4 w-4" strokeWidth={2.2} />
+              </button>
+            </div>
+            <PaletteRail
+              orientation="horizontal"
+              doc={doc}
+              stats={stats}
+              selectedColorId={currentColor.id}
+              onSelectColor={setSelectedColorId}
+              onOps={applyOpsAndSave}
+              onSelectColorStitches={handlePaletteSelectColor}
+            />
+          </div>
+          <div ref={viewportRef} className="editor-bg overscroll-contain relative min-h-0 flex-1 overflow-auto">
           {selectionToolbar && !selectionBarPinned && (
             <div className={selectionBarWrapCls} style={{ height: 0 }}>
               {selectionToolbar}
@@ -2025,7 +2202,7 @@ function EditorPage() {
             </div>
           )}
 
-          <div className="flex min-h-full w-max min-w-full items-center justify-center p-6 sm:p-8">
+          <div className="flex min-h-full w-max min-w-full items-center justify-center p-3 sm:p-6 lg:p-8">
             <EditorCanvas
               doc={doc}
               cellSize={cellSize}
@@ -2083,7 +2260,7 @@ function EditorPage() {
 
         {/* Right panel */}
         {showPanel && (
-          <aside className="thin-scroll absolute top-0 right-0 bottom-0 z-20 w-[300px] shrink-0 overflow-y-auto border-l border-line bg-cream shadow-pop lg:static lg:z-auto lg:shadow-none">
+          <aside className="thin-scroll absolute top-0 right-0 bottom-0 z-20 w-[min(300px,88vw)] shrink-0 overflow-y-auto border-l border-line bg-cream shadow-pop lg:static lg:z-auto lg:w-[300px] lg:shadow-none">
             <div className="border-b border-line p-3">
               <GaugeSettingCard
                 value={doc.gauge ?? null}
@@ -2094,17 +2271,7 @@ function EditorPage() {
                 onSave={saveGauge}
               />
             </div>
-            <PalettePanel
-              doc={doc}
-              stats={stats}
-              selectedColorId={currentColor.id}
-              addingColor={addingColor}
-              onSelectColor={setSelectedColorId}
-              onOps={applyOpsAndSave}
-              onAddingColorChange={setAddingColor}
-              onCopyAgentPrompt={() => void copyAgentPrompt()}
-              onSelectColorStitches={handlePaletteSelectColor}
-            />
+            <InspectorPanel doc={doc} stats={stats} onCopyAgentPrompt={() => void copyAgentPrompt()} />
           </aside>
         )}
       </div>
@@ -2198,6 +2365,12 @@ function EditorPage() {
         garment={knitGarment}
         onGarmentChange={setKnitGarment}
       />
+      <ShortcutsHelpDialog
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        groups={editorShortcutGroups}
+        subtitle="Chart editor shortcuts, mouse actions and trackpad gestures."
+      />
 
       {toast && (
         <div
@@ -2260,7 +2433,15 @@ function SelectionAction({
 }
 
 function ToolbarSep({ vertical }: { vertical: boolean }) {
-  return <span aria-hidden="true" className={cn('shrink-0 bg-line', vertical ? 'my-0.5 h-px w-5' : 'mx-0.5 h-5 w-px')} />;
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        'shrink-0 bg-line',
+        vertical ? 'my-0.5 h-px w-5 max-sm:mx-0.5 max-sm:my-0 max-sm:h-5 max-sm:w-px' : 'mx-0.5 h-5 w-px',
+      )}
+    />
+  );
 }
 
 function ArrangeItem({ icon: Icon, label, onClick }: { icon: typeof Copy; label: string; onClick: () => void }) {

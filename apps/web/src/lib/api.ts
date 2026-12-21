@@ -197,6 +197,7 @@ export interface RenderUrlOptions {
   page?: number;
   pageSize?: 'a4' | 'letter';
   orientation?: 'auto' | 'portrait' | 'landscape';
+  layout?: 'standard' | 'stitchfiddle';
   download?: boolean;
 }
 
@@ -326,6 +327,7 @@ export function renderUrl(id: string, opts: RenderUrlOptions = {}): string {
   if (opts.page !== undefined) params.set('page', String(opts.page));
   if (opts.pageSize) params.set('pageSize', opts.pageSize);
   if (opts.orientation) params.set('orientation', opts.orientation);
+  if (opts.layout === 'stitchfiddle') params.set('layout', 'stitchfiddle');
   if (opts.download) params.set('download', '1');
   const qs = params.toString();
   return `/api/charts/${id}/render${qs ? `?${qs}` : ''}`;

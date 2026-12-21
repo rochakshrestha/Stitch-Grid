@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
 import {
   ArrowLeft,
   Check,
@@ -8,6 +9,7 @@ import {
   Eraser,
   ExternalLink,
   FileText,
+  Keyboard,
   Layers,
   Loader2,
   Minus,
@@ -18,9 +20,12 @@ import {
 } from 'lucide-react';
 import { Brand } from '@/components/Brand';
 import { GaugeSettingCard } from '@/components/GaugeForm';
+import { ShortcutsHelpDialog } from '@/components/ShortcutsHelpDialog';
 import { api, projectInstructionsUrl, projectRenderUrl, type GaugeSpec, type ProjectOp, type ProjectPartView, type ProjectView } from '@/lib/api';
 import { formatFinishedSize } from '@/lib/gauge';
+import { projectShortcutGroups } from '@/lib/shortcuts';
 import { cn, relativeTime } from '@/lib/utils';
+import { clampProjectZoom, wheelZoomFactor } from '@/lib/zoom';
 
 export const Route = createFileRoute('/projects/$projectId')({
   component: ProjectWorkspacePage,
@@ -204,10 +209,42 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
   const [selection, setSelection] = useState<CellRef[]>([]);
   const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [zoom, setZoom] = useState(1);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [showLabels, setShowLabels] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [labelDraft, setLabelDraft] = useState('');
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+
+  // Trackpad pinch / Ctrl(⌘)+scroll zoom, anchored at the pointer.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const canvas = canvasRef.current;
+      const rect = canvas?.getBoundingClientRect();
+      const fx = rect && rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+      const fy = rect && rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
+      const current = zoomRef.current;
+      const next = clampProjectZoom(current * wheelZoomFactor(e.deltaY, e.deltaMode));
+      if (next === current) return;
+      zoomRef.current = next;
+      setZoom(next);
+      if (!canvas || !rect) return;
+      requestAnimationFrame(() => {
+        const updated = canvasRef.current;
+        if (!updated) return;
+        const nextRect = updated.getBoundingClientRect();
+        stage.scrollLeft += nextRect.left + fx * nextRect.width - e.clientX;
+        stage.scrollTop += nextRect.top + fy * nextRect.height - e.clientY;
+      });
+    };
+    stage.addEventListener('wheel', onWheel, { passive: false });
+    return () => stage.removeEventListener('wheel', onWheel);
+  }, []);
 
   const activePart = orderedParts.find((p) => p.chartId === activeChartId) ?? orderedParts[0] ?? null;
   const fitCanvasWidth =
@@ -583,25 +620,45 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
   };
 
   // Keyboard shortcuts: Delete/Backspace erases selection, Escape clears selection/tool marquee.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
-      if (e.key === 'Escape') {
-        setSelection([]);
-        setMarquee(null);
-        pointerRef.current = null;
-        strokeRef.current = null;
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selection.length > 0) {
-        e.preventDefault();
-        eraseSelection();
-      } else if (e.key === 'p') setTool('pencil');
-      else if (e.key === 'e') setTool('eraser');
-      else if (e.key === 'v') setTool('select');
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  });
+  useHotkeys(
+    [
+      {
+        hotkey: 'Escape',
+        callback: () => {
+          setSelection([]);
+          setMarquee(null);
+          pointerRef.current = null;
+          strokeRef.current = null;
+        },
+      },
+      {
+        hotkey: 'Delete',
+        callback: (e) => {
+          e.preventDefault();
+          eraseSelection();
+        },
+        options: { enabled: selection.length > 0, preventDefault: false },
+      },
+      {
+        hotkey: 'Backspace',
+        callback: (e) => {
+          e.preventDefault();
+          eraseSelection();
+        },
+        options: { enabled: selection.length > 0, preventDefault: false },
+      },
+      { hotkey: 'P', callback: () => setTool('pencil') },
+      { hotkey: 'E', callback: () => setTool('eraser') },
+      { hotkey: 'V', callback: () => setTool('select') },
+    ],
+    { enabled: !helpOpen, ignoreInputs: true, preventDefault: false, stopPropagation: false, conflictBehavior: 'allow' },
+  );
+
+  useHotkey(
+    '?',
+    () => setHelpOpen(true),
+    { enabled: !helpOpen, ignoreInputs: true, conflictBehavior: 'allow' },
+  );
 
   const saveGauge = useCallback(
     async (gauge: GaugeSpec | null) => {
@@ -747,6 +804,10 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
             <ToolbarButton onClick={() => setZoom(1)} title="Reset zoom to fit">
               Fit
             </ToolbarButton>
+            <ToolbarButton onClick={() => setHelpOpen(true)} title="Keyboard shortcuts (?)">
+              <Keyboard className="h-3.5 w-3.5" />
+              <span className="sr-only">Shortcuts</span>
+            </ToolbarButton>
             <label className="ml-auto inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-[11.5px] font-semibold text-ink-soft hover:bg-ink/5">
               <input type="checkbox" checked={showLabels} onChange={(e) => setShowLabels(e.target.checked)} className="accent-[#0f766e]" />
               Labels
@@ -783,7 +844,7 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
             </div>
           )}
 
-          <div ref={stageRef} className="card editor-bg overflow-auto p-3 sm:p-4">
+          <div ref={stageRef} className="card editor-bg overscroll-contain overflow-auto p-3 sm:p-4">
             <div className={cn(zoom > 1 ? 'mx-auto w-max' : 'flex w-full justify-center')}>
               <canvas
                 ref={canvasRef}
@@ -1002,13 +1063,26 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
                   <span className="shrink-0 font-semibold text-teal-dark">{formatFinishedSize(part.finishedSize!)}</span>
                 </div>
               ))}
-            <div className="mt-1 flex items-center justify-between">
+            <div className="mt-1 flex items-center justify-between gap-2">
               <span>Shortcuts</span>
-              <span className="font-mono text-[10.5px] text-ink">P · E · V · Del · Esc</span>
+              <button
+                type="button"
+                onClick={() => setHelpOpen(true)}
+                className="font-mono text-[10.5px] font-semibold text-teal-dark underline decoration-dotted underline-offset-2 hover:text-ink cursor-pointer"
+                title="Open keyboard shortcuts (?)"
+              >
+                P · E · V · Del · Esc · ?
+              </button>
             </div>
           </div>
         </aside>
       </main>
+      <ShortcutsHelpDialog
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        groups={projectShortcutGroups}
+        subtitle="Project workspace shortcuts and trackpad gestures."
+      />
     </div>
   );
 }

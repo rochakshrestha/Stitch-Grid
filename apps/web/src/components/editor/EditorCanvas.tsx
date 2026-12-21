@@ -812,6 +812,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
       <div className="relative overflow-hidden rounded-xl shadow-[0_14px_40px_-14px_rgba(29,43,47,0.45)] ring-1 ring-ink/10">
         <canvas
           ref={canvasRef}
+          data-editor-canvas
           className="block touch-none rounded-xl select-none"
           style={{ cursor }}
           onPointerDown={handlePointerDown}

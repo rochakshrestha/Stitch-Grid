@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { useHotkey } from '@tanstack/react-hotkeys';
 import { AlertTriangle, CheckCircle2, Info, ListChecks, Loader2, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
@@ -21,14 +21,7 @@ export function PatternCheckDrawer({ open, onClose, chartId, title, version }: P
     refetchOnMount: 'always',
   });
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  useHotkey('Escape', onClose, { enabled: open });
 
   if (!open) return null;
   const data = query.data;

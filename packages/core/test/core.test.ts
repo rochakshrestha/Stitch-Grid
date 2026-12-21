@@ -17,6 +17,7 @@ import {
   instructionsToText,
   normalizeHex,
   pageLabelOf,
+  parseSvgGrid,
   parseSymbolRows,
   planPages,
   resolveColorIndex,
@@ -584,5 +585,64 @@ describe('image import helpers', () => {
     const cropped = cropRgba(img, { x: 10, y: 10, width: 20, height: 10 });
     expect(cropped.width).toBe(20);
     expect(cropped.height).toBe(10);
+  });
+
+  test('parseSvgGrid reads Stitch Fiddle Grid rects directly and merges near-identical fills', () => {
+    const svg = `<?xml version="1.0" encoding="utf-8" ?>
+      <svg xmlns="http://www.w3.org/2000/svg" width="230" height="134" viewBox="0 0 230 134">
+        <title>Purple sun test</title>
+        <g id="Grid">
+          <rect x="50" y="33.344" width="50" height="33.344" fill="#a114f0" stroke="#dddddd"/>
+          <rect x="100" y="33.344" width="50" height="33.344" fill="#9900ff" stroke="#dddddd"/>
+          <rect x="150" y="33.344" width="50" height="33.344" fill="#a114f0" stroke="#dddddd"/>
+          <rect x="50" y="66.688" width="50" height="33.344" fill="#f8e642" stroke="#dddddd"/>
+          <rect x="100" y="66.688" width="50" height="33.344" fill="none" stroke="#dddddd"/>
+          <rect x="150" y="66.688" width="50" height="33.344" fill="#fae743" stroke="#dddddd"/>
+        </g>
+        <g id="Grid_line_highlights"><line x1="50" y1="66.688" x2="200" y2="66.688" stroke="#000000"/></g>
+        <g id="Ruler_numbers"><text x="75" y="20">3</text><text x="75" y="120">2</text></g>
+      </svg>`;
+    const result = parseSvgGrid(svg);
+    expect(result.width).toBe(3);
+    expect(result.height).toBe(2);
+    expect(result.title).toBe('Purple sun test');
+    expect(result.grid).toEqual({ offsetX: 50, offsetY: 33.344, cellWidth: 50, cellHeight: 33.344, cols: 3, rows: 2 });
+    expect(result.palette.map((c) => c.hex)).toEqual(['#a114f0', '#f8e642']);
+    expect(result.stats).toMatchObject({ totalCells: 6, filledCells: 5, emptyCells: 1, colorsUsed: 2 });
+    expect(result.cells[0]).toEqual([0, 0, 0]);
+    expect(result.cells[1]).toEqual([1, -1, 1]);
+    expect(result.symbolRows).toHaveLength(2);
+    expect(result.background).toBeNull();
+
+    // Quantize into a target palette + reject non-grid SVG.
+    const quantized = parseSvgGrid(svg, { palette: [{ name: 'Ink', hex: '#000000' }, { name: 'Gold', hex: '#ffcc00' }] });
+    expect(quantized.palette.map((c) => c.id)).toEqual(['ink', 'gold']);
+    expect(quantized.cells[0]).toEqual([0, 0, 0]);
+    expect(quantized.cells[1]).toEqual([1, -1, 1]);
+    expect(() => parseSvgGrid('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>')).toThrow(/Grid/);
+  });
+
+  test('Stitch Fiddle-layout SVG export round-trips through parseSvgGrid', () => {
+    const doc = makeDoc();
+    doc.title = 'Round <trip>';
+    doc.cells[0]![0] = 0;
+    doc.cells[0]![2] = 4;
+    doc.cells[5]![7] = 2;
+    const svg = renderChartSVG(doc, { layout: 'stitchfiddle', cellSize: 32 });
+    expect(svg).toContain('<g id="Grid">');
+    expect(svg).toContain('<g id="Ruler_numbers">');
+    expect(svg).toContain('fill="none"');
+    const parsed = parseSvgGrid(svg);
+    expect(parsed.width).toBe(8);
+    expect(parsed.height).toBe(6);
+    expect(parsed.title).toBe('Round <trip>');
+    expect(new Set(parsed.palette.map((c) => c.hex))).toEqual(new Set(['#e53935', '#1e88e5', '#fdd835']));
+    for (let r = 0; r < doc.height; r++) {
+      for (let c = 0; c < doc.width; c++) {
+        const expected = doc.cells[r]![c]!;
+        const actual = parsed.cells[r]![c]!;
+        expect(actual < 0 ? null : parsed.palette[actual]!.hex).toBe(expected < 0 ? null : doc.palette[expected]!.hex);
+      }
+    }
   });
 });

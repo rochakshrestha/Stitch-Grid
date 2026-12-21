@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useHotkey } from '@tanstack/react-hotkeys';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Frame, X } from 'lucide-react';
 import type { ChartOp, ChartRecord } from '@stitchgrid/core';
 
@@ -59,12 +60,9 @@ export function ResizeDialog({ open, onClose, doc, onApply }: ResizeDialogProps)
     setHeight(String(doc.height));
     setAmount('1');
     setError(null);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, doc.width, doc.height, onClose]);
+  }, [open, doc.width, doc.height]);
+
+  useHotkey('Escape', onClose, { enabled: open });
 
   if (!open) return null;
 
@@ -113,9 +111,9 @@ export function ResizeDialog({ open, onClose, doc, onApply }: ResizeDialogProps)
   const rowUnit = n === 1 ? 'row' : 'rows';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4">
       <div className="absolute inset-0 bg-ink/40 backdrop-blur-sm" onClick={onClose} />
-      <div className="animate-pop relative flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-line bg-cream shadow-pop" role="dialog" aria-label="Canvas size and borders">
+      <div className="animate-pop relative flex max-h-[94dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border border-line bg-cream shadow-pop" role="dialog" aria-label="Canvas size and borders">
         <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
           <div>
             <div className="flex items-center gap-2 text-[11px] font-semibold tracking-[0.1em] text-teal uppercase">

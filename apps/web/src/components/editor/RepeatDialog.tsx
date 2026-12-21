@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useHotkey } from '@tanstack/react-hotkeys';
 import { LayoutGrid, X } from 'lucide-react';
 import type { RectSelection } from '@/lib/selection';
 
@@ -23,12 +24,11 @@ export function RepeatDialog({ open, onClose, selection, chartWidth, chartHeight
     setRepeatRows(1);
     setGapCols(0);
     setGapRows(0);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+    // Reset when the dialog opens; escape is handled by useHotkey below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useHotkey('Escape', onClose, { enabled: open });
 
   if (!open || !selection) return null;
   const w = selection.col2 - selection.col1 + 1;

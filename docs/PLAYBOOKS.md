@@ -3,6 +3,18 @@
 Short, repo-specific checklists for common engineering work. Pick the matching
 playbook, adapt it to the task, and report the evidence you actually observed.
 
+## Feature branch & PR workflow
+
+Use this flow for every new feature or behavior change so work is reviewable and trackable. Small fixes and docs can follow the same flow when convenient.
+
+1. **Track first.** Open a feature issue from the "Feature" template (or link an existing issue/milestone). One issue = one feature.
+2. **Branch from `main`.** Use a descriptive name: `feat/<short-name>`, `fix/<short-name>`, `docs/<short-name>`. Keep unrelated changes on separate branches.
+3. **Commit in small slices.** Use conventional prefixes (`feat:`, `fix:`, `refactor:`, `docs:`, `test:`) and mention the issue in the branch/PR. Do not commit private notes or secrets.
+4. **Follow the matching playbook below** while implementing, and add tests at each touched layer.
+5. **Open a PR to `main`** using the template (`.github/pull_request_template.md`). Fill in the linked issue, layers touched, verification evidence, and docs updated.
+6. **Verify before requesting review.** Run the commands under "Done means" and exercise the real path. Attach screenshots for UI changes.
+7. **Squash/merge after checks pass**, then close the linked issue and update `CHANGELOG.md` if the change is notable.
+
 ## Done means
 
 - `bun run typecheck` passes.

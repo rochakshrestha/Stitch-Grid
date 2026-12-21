@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useHotkey } from '@tanstack/react-hotkeys';
 import {
   ArrowLeft,
   ArrowRight,
@@ -45,6 +46,7 @@ interface ExportSettings {
   selectionOnly: boolean;
   pageCols: number;
   pageRows: number;
+  svgLayout: 'standard' | 'stitchfiddle';
 }
 
 function defaultSettings(doc: ChartRecord): ExportSettings {
@@ -68,6 +70,7 @@ function defaultSettings(doc: ChartRecord): ExportSettings {
     selectionOnly: false,
     pageCols: Math.max(1, Math.ceil(doc.width / 2)),
     pageRows: Math.max(1, Math.ceil(doc.height / 2)),
+    svgLayout: 'standard',
   };
 }
 
@@ -148,14 +151,11 @@ export function ExportDialog({ open, onClose, doc, selection }: ExportDialogProp
     if (!open) return;
     setSettings(defaultSettings(doc));
     setPreviewPage(1);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
     // Reset when the dialog opens for a chart; parent re-renders or edits while open should not wipe settings.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, doc.id]);
+
+  useHotkey('Escape', onClose, { enabled: open });
 
   const layout = useMemo(() => {
     if (!settings.split) return planPages(doc.width, doc.height);
@@ -188,6 +188,7 @@ export function ExportDialog({ open, onClose, doc, selection }: ExportDialogProp
     startRow: settings.startRow,
     majorEvery: settings.majorEvery,
     minorEvery: settings.minorEvery,
+    layout: settings.format === 'svg' && settings.svgLayout === 'stitchfiddle' ? ('stitchfiddle' as const) : undefined,
   };
   const officeFormat = settings.format === 'xlsx' || settings.format === 'docx';
 
@@ -320,6 +321,15 @@ export function ExportDialog({ open, onClose, doc, selection }: ExportDialogProp
                   </select>
                 </label>
               </div>
+              {settings.format === 'svg' && (
+                <div className="mt-2">
+                  <CheckOption
+                    label="Stitch Fiddle-compatible SVG layers (one rect per cell, re-importable)"
+                    checked={settings.svgLayout === 'stitchfiddle'}
+                    onChange={(v) => update({ svgLayout: v ? 'stitchfiddle' : 'standard' })}
+                  />
+                </div>
+              )}
             </section>
 
             <div className="h-px bg-line" />
@@ -567,7 +577,9 @@ export function ExportDialog({ open, onClose, doc, selection }: ExportDialogProp
                 ? settings.format === 'pdf'
                   ? `Single PDF with ${totalPages} printable vector pages.`
                   : `ZIP contains ${totalPages} ${settings.format.toUpperCase()} files with page numbers and row/column ranges.`
-                : `Exports as ${settings.format.toUpperCase()}${settings.format === 'pdf' ? ' vector print sheet' : ` at ${settings.cellSize}px per cell`}.`}
+                : settings.format === 'svg' && settings.svgLayout === 'stitchfiddle'
+                  ? `Exports as Stitch Fiddle-style SVG (Grid rects + ruler layers) at ${settings.cellSize}px per cell.`
+                  : `Exports as ${settings.format.toUpperCase()}${settings.format === 'pdf' ? ' vector print sheet' : ` at ${settings.cellSize}px per cell`}.`}
             {doc.gauge && (() => {
               const size = finishedSizeForGrid(doc.width, doc.height, doc.gauge);
               return size ? ` · Finished size ${formatFinishedSize(size)}` : '';

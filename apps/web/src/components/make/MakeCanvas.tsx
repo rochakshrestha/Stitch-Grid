@@ -277,6 +277,7 @@ export function MakeCanvas({
     <div className="relative select-none">
       <canvas
         ref={canvasRef}
+        data-make-canvas
         className={cn('block cursor-pointer touch-none rounded-sm shadow-[0_10px_30px_-12px_rgba(20,55,51,0.35)]', hover && 'cursor-crosshair')}
         onPointerDown={(e) => {
           if (e.button !== 0 && e.pointerType === 'mouse') return;

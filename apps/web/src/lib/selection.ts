@@ -65,6 +65,37 @@ export function insertLineOps(
   ];
 }
 
+/**
+ * Ops that remove the 1-based inclusive line range `from..to` and shrink the grid by that many
+ * rows / columns. Lines below / right of the removed range shift toward the origin.
+ */
+export function removeLineOps(
+  axis: 'row' | 'col',
+  width: number,
+  height: number,
+  from: number,
+  to: number = from,
+): ChartOp[] {
+  const count = to - from + 1;
+  if (count < 1 || from < 1 || (axis === 'row' ? to > height : to > width)) {
+    throw new Error(`Invalid ${axis} range ${from}..${to} for a ${width}x${height} chart.`);
+  }
+  if (axis === 'row') {
+    const ops: ChartOp[] = [];
+    if (to < height) {
+      ops.push({ type: 'moveRegion', row1: to + 1, col1: 1, row2: height, col2: width, dRow: -count, dCol: 0 });
+    }
+    ops.push({ type: 'resize', width, height: height - count });
+    return ops;
+  }
+  const ops: ChartOp[] = [];
+  if (to < width) {
+    ops.push({ type: 'moveRegion', row1: 1, col1: to + 1, row2: height, col2: width, dRow: 0, dCol: -count });
+  }
+  ops.push({ type: 'resize', width: width - count, height });
+  return ops;
+}
+
 /** Keep the same artwork selected after inserting a row above / column left of it. */
 export function shiftSelectionForInsert(sel: Selection, axis: 'row' | 'col'): Selection {
   const dRow = axis === 'row' ? 1 : 0;
