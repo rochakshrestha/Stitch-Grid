@@ -92,6 +92,16 @@ export interface PaletteColor {
   stitch?: StitchSpec;
 }
 
+/** One editable layer. Layers are stored bottom-to-top; -1 means transparent (show lower layers). */
+export interface ChartLayer {
+  id: string;
+  name: string;
+  visible: boolean;
+  locked: boolean;
+  /** rows x cols; -1 = transparent, otherwise index into the chart palette */
+  cells: number[][];
+}
+
 export interface ChartDoc {
   id: string;
   title: string;
@@ -99,8 +109,12 @@ export interface ChartDoc {
   width: number;
   height: number;
   palette: PaletteColor[];
-  /** rows x cols; -1 = empty, otherwise index into palette */
+  /** rows x cols; -1 = empty, otherwise index into palette. Always the flattened visible composite. */
   cells: number[][];
+  /** Editable layers, bottom-to-top. Optional for old records; a single Base layer is assumed when absent. */
+  layers?: ChartLayer[];
+  /** Layer targeted by ops that don't specify layerId (defaults to the topmost layer). */
+  activeLayerId?: string;
   version: number;
   /** Optional measured yarn swatch / gauge used to convert the grid to finished centimetres. */
   gauge?: GaugeSpec | null;

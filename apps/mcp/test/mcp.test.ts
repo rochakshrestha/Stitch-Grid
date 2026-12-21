@@ -475,6 +475,37 @@ describe('mcp server', () => {
     expect(textOf(adjusted)).toContain('288 stitches');
   });
 
+  test('edit_chart supports layer operations and get_chart lists layers', async () => {
+    const created = (await client.callTool({
+      name: 'create_chart',
+      arguments: { title: 'MCP Layers', craft: 'pixel', width: 4, height: 4 },
+    })) as any;
+    const layerChartId = /id: ([a-z0-9-]+)/.exec(textOf(created))![1]!;
+    const edited = (await client.callTool({
+      name: 'edit_chart',
+      arguments: {
+        id: layerChartId,
+        ops: [
+          { type: 'set', cells: [[1, 1, 'red']] },
+          { type: 'layerAdd', id: 'top', name: 'Top' },
+          { type: 'set', cells: [[1, 1, 'blue']] },
+          { type: 'layerUpdate', id: 'top', locked: true },
+        ],
+      },
+    })) as any;
+    expect(edited.isError).toBeFalsy();
+    expect(textOf(edited)).toContain('Applied 4 op(s)');
+    const state = textOf((await client.callTool({ name: 'get_chart', arguments: { id: layerChartId } })) as any);
+    expect(state).toContain('Layers (bottom→top):');
+    expect(state).toContain('top "Top" [active] [locked]');
+    const blocked = (await client.callTool({
+      name: 'edit_chart',
+      arguments: { id: layerChartId, ops: [{ type: 'set', cells: [[2, 2, 'green']] }] },
+    })) as any;
+    expect(blocked.isError).toBe(true);
+    expect(textOf(blocked)).toContain('locked');
+  });
+
   test('errors are reported cleanly', async () => {
     const missing = (await client.callTool({ name: 'get_chart', arguments: { id: 'nope' } })) as any;
     expect(missing.isError).toBe(true);

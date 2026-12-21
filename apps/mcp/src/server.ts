@@ -12,6 +12,8 @@ interface ChartRecord {
   height: number;
   palette: Array<{ id: string; name: string; hex: string; symbol: string; stitch?: { code: string; label?: string; consumes?: number; produces?: number; noStitch?: boolean } }>;
   cells: number[][];
+  layers?: Array<{ id: string; name: string; visible: boolean; locked: boolean; cells: number[][] }>;
+  activeLayerId?: string;
   version: number;
   updatedAt: string;
 }
@@ -194,7 +196,14 @@ const text = (t: string): ToolResult => ({ content: [{ type: 'text', text: t }] 
 async function stateText(chart: ChartRecord, lead: string): Promise<string> {
   const filled = chart.cells.flat().filter((v) => v >= 0).length;
   const ascii = await apiText(`/api/charts/${chart.id}/ascii`);
-  return `${lead}\nChart "${chart.title}" (${chart.id}) — ${chart.width}x${chart.height} ${chart.craft} — version ${chart.version} — ${filled} stitches.\n\n${ascii}`;
+  const layers = chart.layers ?? [];
+  const layerLine =
+    layers.length > 1
+      ? `\nLayers (bottom→top): ${layers
+          .map((l) => `${l.id} "${l.name}"${l.id === chart.activeLayerId ? ' [active]' : ''}${l.visible ? '' : ' [hidden]'}${l.locked ? ' [locked]' : ''}`)
+          .join(', ')}.`
+      : '';
+  return `${lead}\nChart "${chart.title}" (${chart.id}) — ${chart.width}x${chart.height} ${chart.craft} — version ${chart.version} — ${filled} stitches.${layerLine}\n\n${ascii}`;
 }
 
 function projectText(project: ProjectView, lead: string): string {
@@ -710,6 +719,10 @@ export function createMcpServer(): McpServer {
         '{"type":"paletteAdd","color":{"name":"Teal","hex":"#009688"}}; ' +
         '{"type":"paletteUpdate","id":"teal","hex":"#00bcd4"}; ' +
         '{"type":"paletteRemove","id":"teal"} (clears its cells); ' +
+        'layers: {"type":"layerAdd","name":"Details"} (blank top layer, becomes active), {"type":"layerDuplicate","id":"base"}, ' +
+        '{"type":"layerRename","id":"base","name":"Background"}, {"type":"layerUpdate","id":"base","visible":false} or "locked":true, ' +
+        '{"type":"layerRemove","id":"layer-2"}, {"type":"layerReorder","id":"layer-2","toIndex":0}, {"type":"layerActivate","id":"base"}; ' +
+        'drawing ops default to the active layer (add `layerId` to target another layer or `allLayers:true` for all layers); ' +
         'plus "set", "rect", "fill", "line", "stamp" with the same fields as the dedicated tools. ' + COORDS,
       inputSchema: {
         id: z.string().describe('Chart id'),

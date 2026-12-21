@@ -1,4 +1,5 @@
 import type {
+  ChartLayer,
   ChartOp,
   ChartProgress,
   ChartRecord,
@@ -14,6 +15,7 @@ import type {
 } from '@stitchgrid/core';
 
 export type {
+  ChartLayer,
   ChartOp,
   ChartProgress,
   ChartRecord,
@@ -265,14 +267,23 @@ export const api = {
       withJson('POST', input),
     ),
   getChart: (id: string) => request<ChartRecord>(`/charts/${id}`),
-  patchChart: (id: string, patch: { title?: string; gauge?: GaugeSpec | null; pattern?: PatternSettings | null }) =>
+  patchChart: (id: string, patch: { title?: string; gauge?: GaugeSpec | null; pattern?: PatternSettings | null; activeLayerId?: string }) =>
     request<ChartRecord>(`/charts/${id}`, withJson('PATCH', patch)),
   deleteChart: (id: string) => request<{ ok: true; id: string }>(`/charts/${id}`, { method: 'DELETE' }),
   ops: (id: string, ops: ChartOp[], note?: string) =>
     request<{ chart: ChartRecord; applied: number }>(`/charts/${id}/ops`, withJson('POST', { ops, note })),
   replaceState: (
     id: string,
-    state: { width?: number; height?: number; cells: number[][]; palette?: PaletteInputColor[]; note?: string; gauge?: GaugeSpec | null },
+    state: {
+      width?: number;
+      height?: number;
+      cells?: number[][];
+      palette?: PaletteInputColor[];
+      layers?: ChartLayer[];
+      activeLayerId?: string;
+      note?: string;
+      gauge?: GaugeSpec | null;
+    },
   ) => request<ChartRecord>(`/charts/${id}/state`, withJson('PUT', state)),
   instructions: (id: string) => request<Instructions>(`/charts/${id}/instructions?format=json`),
   checkPattern: (id: string) => request<PatternCheckResult>(`/charts/${id}/check`),

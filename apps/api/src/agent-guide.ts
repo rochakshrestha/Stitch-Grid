@@ -128,6 +128,17 @@ Mockups sometimes stack bands with **different stitch gauges** (e.g. a 50-column
 - \`{"type":"paletteAdd","color":{"name":"Teal","hex":"#0d9488","stitch":{"code":"k","consumes":1,"produces":1}}}\`
 - \`{"type":"paletteUpdate","id":"teal","hex":"#00bcd4","stitch":{"code":"k2tog","consumes":2,"produces":1}}\` (send \`"stitch": null\` to clear stitch metadata)
 - \`{"type":"paletteRemove","id":"teal"}\`
+- \`{"type":"layerAdd","name":"Details"}\` — add a blank layer on top and make it active
+- \`{"type":"layerDuplicate","id":"base","name":"Base copy"}\` — duplicate a layer above itself and make the copy active
+- \`{"type":"layerRename","id":"base","name":"Background"}\`
+- \`{"type":"layerUpdate","id":"base","visible":false}\` — show/hide or lock/unlock (\`visible\`, \`locked\`)
+- \`{"type":"layerRemove","id":"layer-2"}\` — remove a layer (the last layer cannot be removed)
+- \`{"type":"layerReorder","id":"layer-2","toIndex":0}\` — reorder in the bottom-to-top stack
+- \`{"type":"layerActivate","id":"layer-2"}\` — set the active layer
+
+## Layers
+
+Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders/exports/instructions) is always the flattened composite of **visible** layers (topmost non-empty cell wins; \`-1\` is transparent). Drawing ops (\`set\`, \`clear\`, \`rect\`, \`fill\`, \`line\`, \`stamp\`, \`replaceColor\`, \`swapColors\`, \`moveRegion\`, \`flipRegion\`, \`rotateRegion\`, \`tileRegion\`) target the active layer by default — pass \`"layerId":"..."\` to pick another layer or \`"allLayers":true\` to edit every layer. \`shift\`, \`flip\` and \`resize\` (plus row/column insert/remove) apply to all layers; palette changes remap every layer. Locked or hidden layers reject single-layer edits. Old charts without \`layers\` are treated as a single \`base\` layer. Switch the default target without a version snapshot via \`PATCH /api/charts/{id}\` with \`{"activeLayerId":"..."}\`.
 
 ## REST endpoints
 
@@ -141,10 +152,10 @@ Mockups sometimes stack bands with **different stitch gauges** (e.g. a 50-column
 - \`POST /api/charts/import\` — one-shot create from an image or Stitch Fiddle SVG (multipart \`file\` or JSON base64 \`image\`) or from \`rows\`/\`cells\`; returns a finished chart
 - \`POST /api/import/image\` — preview an image / Stitch Fiddle SVG → pattern conversion without saving (grid, sampling, palette, background, crop options; \`includePreview\` adds \`previewPng\`)
 - \`GET /api/charts/{id}\` — full chart (palette + cells matrix + version)
-- \`PATCH /api/charts/{id}\` — rename and/or set swatch gauge / pattern settings: \`{ title?, gauge?, pattern? }\` (send \`null\` to clear)
+- \`PATCH /api/charts/{id}\` — rename and/or set swatch gauge / pattern settings / active layer: \`{ title?, gauge?, pattern?, activeLayerId? }\` (send \`null\` to clear gauge/pattern)
 - \`DELETE /api/charts/{id}\` — delete chart + history
 - \`POST /api/charts/{id}/ops\` — apply an atomic batch of ops
-- \`PUT /api/charts/{id}/state\` — replace whole grid state (undo/redo, bulk import with \`cells\` or symbol-grid \`rows\`; optional \`palette\`, \`gauge\`, \`pattern\`)
+- \`PUT /api/charts/{id}/state\` — replace whole grid state (undo/redo, bulk import with \`cells\`, symbol-grid \`rows\`, or full \`layers\` + \`activeLayerId\`; optional \`palette\`, \`gauge\`, \`pattern\`)
 - \`GET /api/charts/{id}/render\` — PNG, SVG, vector PDF, XLSX or DOCX (\`format=png|svg|pdf|xlsx|docx\`, \`layout=stitchfiddle\` for re-importable SVG layers, \`cellSize\`, \`cells=0\` for a legend-only key sheet, \`grid\`, \`symbols\`, \`numbers\`, \`legend\`, \`title\`, \`download\`, \`borderOpacity\` 0–1, \`borderWidth\` 0–8, \`gridOpacity\` 0–2, \`startCol\`/\`startRow\` printed starting numbers (at the right column / bottom row), \`majorEvery\`/\`minorEvery\` grid highlight intervals, \`row1\`/\`row2\`/\`col1\`/\`col2\` to export a selected area, PDF \`pageSize=a4|letter\`, \`orientation=auto|portrait|landscape\`). Add \`pageCols\`/\`pageRows\` to split printable pages; PNG/SVG omit \`page\` to get a ZIP of pages (or pass \`page=N\` for one image); PDF returns one multi-page document (or \`page=N\` for one page). \`format=xlsx\` returns a colored Chart + Legend workbook; \`format=docx\` returns a Word pattern document with chart image, legend and written rows. Page captions keep global row/column numbers.
 - \`GET /api/charts/{id}/offline\` — self-contained offline HTML export (chart + legend + written rows + interactive Make mode with \`localStorage\` progress; add \`download=1\` for an attachment); opens from \`file://\` with no server, account or network
 - \`GET /api/charts/{id}/instructions\` — written instructions (\`format=markdown|text|json\`); stitch-aware for knitting/crochet, respecting \`pattern\` flat/round/c2c settings

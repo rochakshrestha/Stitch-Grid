@@ -725,10 +725,11 @@ export function createApi(opts: ApiOptions = {}) {
       '/api/charts/:id',
       ({ params, body, set, authCtx }) => {
         try {
-          const patch: { title?: string; gauge?: unknown; pattern?: unknown } = {};
+          const patch: { title?: string; gauge?: unknown; pattern?: unknown; activeLayerId?: string } = {};
           if (body.title !== undefined) patch.title = body.title;
           if (Object.prototype.hasOwnProperty.call(body, 'gauge')) patch.gauge = body.gauge;
           if (Object.prototype.hasOwnProperty.call(body, 'pattern')) patch.pattern = body.pattern;
+          if (body.activeLayerId !== undefined) patch.activeLayerId = body.activeLayerId;
           return charts.patchChart(db, params.id, patch, ownerOf(authCtx));
         } catch (err) {
           return handleError(set, err);
@@ -750,8 +751,9 @@ export function createApi(opts: ApiOptions = {}) {
                 'Written-pattern settings { mode?: "flat"|"round"|"c2c", start?: "left"|"right", rowWord?: string, notes?: string } or null to clear. Omit to leave unchanged.',
             }),
           ),
+          activeLayerId: t.Optional(t.String({ description: 'Active layer id for ops that omit layerId.' })),
         }),
-        detail: { tags: ['Charts'], summary: 'Update chart metadata (title, swatch gauge and/or pattern settings)' },
+        detail: { tags: ['Charts'], summary: 'Update chart metadata (title, swatch gauge, pattern settings and/or active layer)' },
       },
     )
     .delete(
@@ -779,7 +781,7 @@ export function createApi(opts: ApiOptions = {}) {
         body: t.Object({
           ops: t.Array(t.Any(), {
             description:
-              'Batch of operations applied atomically. Op types: set, clear, rect, fill, line, stamp, replaceColor, shift, flip, resize, paletteAdd, paletteUpdate, paletteRemove. See description for examples.',
+              'Batch of operations applied atomically. Op types: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, tileRegion, resize, paletteAdd, paletteUpdate, paletteRemove, layerAdd, layerDuplicate, layerRename, layerUpdate, layerRemove, layerReorder, layerActivate. Drawing ops default to the active layer (override with layerId or allLayers:true).',
           }),
           note: t.Optional(t.String({ description: 'Optional snapshot label shown in version history' })),
         }),
@@ -808,6 +810,13 @@ export function createApi(opts: ApiOptions = {}) {
             '- `{"type":"paletteAdd","color":{"name":"Teal","hex":"#009688"}}` — add a color (symbol auto-assigned)',
             '- `{"type":"paletteUpdate","id":"teal","hex":"#00bcd4"}` — change color name/hex/symbol',
             '- `{"type":"paletteRemove","id":"teal"}` — remove color (its cells are cleared)',
+            '- `{"type":"layerAdd","name":"Details"}` — add a blank layer on top and make it active',
+            '- `{"type":"layerDuplicate","id":"base","name":"Base copy"}` — duplicate a layer above itself and make it active',
+            '- `{"type":"layerRename","id":"base","name":"Background"}` — rename a layer',
+            '- `{"type":"layerUpdate","id":"base","visible":false}` — show/hide or lock/unlock a layer (`visible`, `locked`)',
+            '- `{"type":"layerRemove","id":"layer-2"}` — remove a layer (the last layer cannot be removed)',
+            '- `{"type":"layerReorder","id":"layer-2","toIndex":0}` — move a layer in the bottom-to-top stack',
+            '- `{"type":"layerActivate","id":"layer-2"}` — set the active layer; drawing ops default to the active layer (pass `layerId` per op or `allLayers:true` to target other layers)',
           ].join('\n'),
         },
       },
@@ -824,6 +833,8 @@ export function createApi(opts: ApiOptions = {}) {
             symbolRows: body.symbolRows as string[] | undefined,
             mapping: body.mapping as Record<string, string | null> | undefined,
             palette: body.palette as PaletteInputColor[] | undefined,
+            layers: body.layers,
+            activeLayerId: body.activeLayerId,
             note: body.note,
           };
           if (Object.prototype.hasOwnProperty.call(body, 'gauge')) input.gauge = body.gauge;
@@ -843,6 +854,8 @@ export function createApi(opts: ApiOptions = {}) {
           symbolRows: t.Optional(t.Array(t.String(), { description: 'Alias for rows' })),
           mapping: t.Optional(t.Record(t.String(), t.Union([t.String(), t.Null()]), { description: 'Optional char → color override used with rows' })),
           palette: paletteInput,
+          layers: t.Optional(t.Any({ description: 'Optional full layers array [{ id, name, visible?, locked?, cells }, ...] bottom-to-top. Replaces cells with the flattened visible composite. Used by undo/redo snapshots.' })),
+          activeLayerId: t.Optional(t.String({ description: 'Active layer id when restoring a layered state.' })),
           note: t.Optional(t.String()),
           gauge: t.Optional(t.Any({ description: 'Optional swatch/gauge to set alongside the state, or null to clear; omit to keep the current gauge.' })),
           pattern: t.Optional(t.Any({ description: 'Optional pattern settings to set alongside the state, or null to clear; omit to keep the current settings.' })),
@@ -851,7 +864,7 @@ export function createApi(opts: ApiOptions = {}) {
           tags: ['Charts'],
           summary: 'Replace the whole grid state (used by undo/redo, resize undo and bulk import)',
           description:
-            'Pass either `cells` (numeric matrix) or `rows` (symbol-grid strings) plus optional `palette`. ' +
+            'Pass either `cells` (numeric matrix), `rows` (symbol-grid strings), or `layers` (full layer stack) plus optional `palette`. ' +
             'Example bulk import without numeric indices: `{ "palette": [{"name":"Tan","hex":"#d2a679"},{"name":"Brown","hex":"#5b3a29","symbol":"D"}], "rows": ["DD..", "DDDD"] }`.',
         },
       },
