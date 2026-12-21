@@ -650,6 +650,41 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
       { hotkey: 'P', callback: () => setTool('pencil') },
       { hotkey: 'E', callback: () => setTool('eraser') },
       { hotkey: 'V', callback: () => setTool('select') },
+      {
+        hotkey: { key: '=', mod: true },
+        callback: (e) => {
+          e.preventDefault();
+          setZoom((z) => clampProjectZoom(z * 1.25));
+        },
+      },
+      {
+        hotkey: { key: '+', mod: true },
+        callback: (e) => {
+          e.preventDefault();
+          setZoom((z) => clampProjectZoom(z * 1.25));
+        },
+      },
+      {
+        hotkey: { key: '-', mod: true },
+        callback: (e) => {
+          e.preventDefault();
+          setZoom((z) => clampProjectZoom(z / 1.25));
+        },
+      },
+      {
+        hotkey: { key: '_', mod: true },
+        callback: (e) => {
+          e.preventDefault();
+          setZoom((z) => clampProjectZoom(z / 1.25));
+        },
+      },
+      {
+        hotkey: { key: '0', mod: true },
+        callback: (e) => {
+          e.preventDefault();
+          setZoom(1);
+        },
+      },
     ],
     { enabled: !helpOpen, ignoreInputs: true, preventDefault: false, stopPropagation: false, conflictBehavior: 'allow' },
   );
