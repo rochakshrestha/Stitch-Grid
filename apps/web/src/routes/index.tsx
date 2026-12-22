@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { createFileRoute } from '@tanstack/react-router';
+import { Link, createFileRoute } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import {
   ArrowRight,
@@ -56,6 +56,9 @@ function HomePage() {
             <a href="#agents" className="rounded-lg px-3 py-2 transition hover:bg-ink/5 hover:text-ink">
               For agents
             </a>
+            <Link to="/features" className="rounded-lg px-3 py-2 whitespace-nowrap transition hover:bg-ink/5 hover:text-ink">
+              Features
+            </Link>
             <a
               href="/beanie-design"
               className="inline-flex items-center gap-1 rounded-lg bg-butter-soft px-3 py-2 font-semibold text-[#8a6410] transition hover:bg-butter/60"
@@ -103,6 +106,9 @@ function HomePage() {
               <a href="#agents" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper hover:text-ink">
                 For agents
               </a>
+              <Link to="/features" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper hover:text-ink">
+                Features
+              </Link>
               <a
                 href="/beanie-design"
                 onClick={closeMobileNav}
@@ -443,8 +449,14 @@ function HomePage() {
 
       <footer className="border-t border-line/70">
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-2 px-4 py-6 text-center text-xs text-ink-soft sm:flex-row sm:px-5 sm:py-7 sm:text-left">
-          <span>StitchGrid — an agent-native pattern studio.</span>
-          <span>Bun · Elysia · Drizzle · SQLite · TanStack · MCP</span>
+          <span>StitchGrid — local-first pattern studio.</span>
+          <div className="flex items-center gap-3">
+            <Link to="/features" className="transition hover:text-ink">
+              Features guide
+            </Link>
+            <span aria-hidden="true">·</span>
+            <span>Bun · Elysia · Drizzle · SQLite · TanStack · MCP</span>
+          </div>
         </div>
       </footer>
     </div>

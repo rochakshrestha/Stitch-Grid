@@ -7,6 +7,7 @@ import {
   BetweenHorizontalStart,
   BetweenVerticalEnd,
   BetweenVerticalStart,
+  BookOpen,
   Braces,
   CheckCircle2,
   ChevronDown,
@@ -3116,6 +3117,14 @@ function EditorPage() {
                         <ZoomIn className="h-3.5 w-3.5" />
                       </button>
                     </div>
+                    <div className="my-1 h-px bg-line" />
+                    <Link
+                      to="/features"
+                      onClick={() => setMoreOpen(false)}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-medium text-teal-dark transition hover:bg-teal-soft/70"
+                    >
+                      <BookOpen className="h-4 w-4 shrink-0" /> Feature guide
+                    </Link>
                   </div>
                 </>
               )}

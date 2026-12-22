@@ -1,4 +1,5 @@
-import { SlidersHorizontal } from 'lucide-react';
+import { Link } from '@tanstack/react-router';
+import { BookOpen, SlidersHorizontal } from 'lucide-react';
 import type { EditorViewOptions, GridContrast, NumberMode } from '@/lib/editor-view';
 import { cn } from '@/lib/utils';
 
@@ -123,6 +124,17 @@ export function EditorViewMenu({
               <div className="px-2 pb-0.5 text-[11px] font-semibold tracking-wide text-ink-soft">Selection toolbar</div>
               <ToggleRow label="Pin below header" checked={selectionBarPinned} onChange={onSelectionBarPinnedChange} />
               <ToggleRow label="Show text labels" checked={selectionBarLabels} onChange={onSelectionBarLabelsChange} />
+            </div>
+
+            <div className="border-t border-line pt-1.5">
+              <Link
+                to="/features"
+                onClick={() => onOpenChange(false)}
+                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-[12.5px] font-medium text-teal-dark transition hover:bg-teal-soft/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+              >
+                <BookOpen className="h-3.5 w-3.5 shrink-0" />
+                <span>Feature guide</span>
+              </Link>
             </div>
           </div>
         </>
