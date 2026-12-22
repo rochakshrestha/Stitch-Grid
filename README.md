@@ -22,15 +22,15 @@ StitchGrid is a cozy, local-first **pattern studio for pixel art, cross-stitch, 
 - **Exports for every maker** — Numbered chart PNG, high-res PNG, SVG, vector PDF print sheets (single or multi-page), colored XLSX spreadsheets, DOCX pattern documents, legend-only key sheets, selection-only exports, Markdown, plain text, JSON and share links. Shift printed starting row/column numbers and customize major/minor grid guide intervals.
 - **Take a chart offline** — Export a single self-contained **offline HTML** file with the chart, color/stitch key, written pattern sheet and interactive Make mode. It makes no network requests, opens straight from `file://` on a phone or laptop, and saves progress in the browser’s local storage — no server, account or internet connection needed.
 - **Your history, always safe** — Every edit creates a version snapshot you can browse and restore. Undo/redo works across resizes too.
-- **Smart palettes** — Add or edit colors, symbols and stitch settings (code / uses / makes / no-stitch), swap colors, remove unused colors, see stitch counts, and select every stitch of a color in one click.
-- **Layers** — Stack editable layers (bottom→top) with add, duplicate, rename, reorder, visibility and lock controls. Drawing edits the active layer; empty cells are transparent so lower layers show through. Move a selection to a new layer or paste straight onto one, then flatten automatically for renders, exports, instructions and Make mode. Every layer change is undoable and versioned.
+- **Smart palettes** — Add or edit colors, hex values and symbols inline, select every stitch of a color, replace or merge & drop colors across all layers, swap two colors across all layers, merge near-duplicate shades with a live preview slider, and remove unused colors in one click (protecting hidden layers).
+- **Layers** — Stack editable layers (bottom→top) with add, duplicate, inline rename, up/down reorder, stitch counts, visibility, lock, **merge down**, and **flatten all/visible** controls. Move or copy a selection straight onto a new layer from the selection bar, right-click menu or Layers panel. Every layer change is undoable and versioned.
 - **Pattern check** — A dedicated check drawer compares each knitting/crochet row’s consumed stitches with the previous row’s produced stitches, flags mismatches and empty rows, and shows a per-row balance table.
 - **Make mode** — A focused follow-along view with row/column/diagonal cursors, start-from edge/corner, dimming strategies and strength, tap/drag cell marking, written-row panel and progress saved to the chart (synced via the API) — or grab the offline HTML copy from the header / export menu.
 - **Repeat tiling** — Select a motif and tile it across and down (with optional gaps) in one undoable op, with a live footprint preview and edge-clipping warning.
 - **QR code → stitch chart** — New chart panel → **QR code** encodes a website, text, email address or phone number into a scannable chart. Tune stitches per module, quiet zone, error correction and dark/light colors, preview it live, then edit it like any other chart.
 - **Mockup image / Stitch Fiddle SVG → pattern** — Upload a PNG/JPG/WebP on the dashboard (or **Arrange → Import from image…** in the editor), drag to crop just one region, and let StitchGrid auto-detect the grid (columns, rows, fractional cell pitch & offset) and dominant colors. Nudge cell size/offset, pick **majority area** or **nearest center** sampling, turn the background into empty cells, preview the detected palette and quantized grid before saving. Stitch Fiddle SVG exports (with a `<g id="Grid">` cell-rect layer) are also accepted and parsed directly for exact cells/colors without rasterizing — margins, ruler numbers and grid highlights are ignored. Also available as a REST preview (`POST /api/import/image`), one-shot create (`POST /api/charts/import`) and MCP tools (`import_image`, `import_grid`).
 - **Built for AI agents (when you want one)** — A 24-tool MCP server plus a REST API, with a visual feedback loop so your agent can *see* what it draws and iterate.
-- **Local-first and private** — Everything lives in a SQLite file on your machine. Accounts and sessions are stored locally too; no cloud, no lock-in.
+- **Local-first and private** — Everything lives in a SQLite file on your machine with no login gate required; no cloud, no lock-in.
 
 ---
 
@@ -45,7 +45,7 @@ StitchGrid is a cozy, local-first **pattern studio for pixel art, cross-stitch, 
 - **Import into an existing chart** — **Arrange → Import from image…** replaces the grid and palette as a new version (undoable with ⌘Z). Choose *Detect colors from image* or *Use chart’s colors* to quantize a reference into your existing palette.
 - **Row & column numbers with header selection** — Numbered gutters surround the grid on all four sides with multiples of 5 and 10 emphasized, thinning to every 5th label when zoomed far out. Numbering matches Stitch Fiddle: columns count right to left and rows bottom to top (row 1 and column 1 are at the bottom-right working edge). **Click a column or row number to select that whole column/row, drag across numbers to select several, or click a corner square to select the whole chart.** It switches to Select automatically, highlights headers like a spreadsheet, and the selection supports every action in the selection bar.
 - **Arrange menu** — Whole-chart mirror horizontally/vertically, rotate left/right, **Move whole chart…** (shift every cell by rows/columns in any direction, undoable), a **Canvas size & borders dialog** (set an exact width/height — crops or pads with empty squares — or add/remove space on any side while existing art shifts instead of being cropped; undo/redo works across size changes), and **Import from image…** to replace the chart with an image-derived grid.
-- **Palette tools** — Add colors, edit colors & symbols (customize the glyph each color uses on charts), swap colors, and remove unused colors in one undoable step. Each palette row has a pointer button to select all stitches of that color (disabled at 0 stitches).
+- **Palette tools** — Add colors, edit name/hex/symbol inline in an anchored popover, swap colors, replace or merge & drop across all layers, merge near-duplicate shades with a similarity slider, and remove unused colors in one undoable step. Hover any swatch to edit or select all stitches of that color. See **[docs/FEATURES.md](docs/FEATURES.md)** for the full editor, context menu, mirror drawing and palette guide.
 
 ### ✂️ Sections, patterns and selections
 
@@ -88,7 +88,7 @@ bun install
 bun run dev        # API :3001 + web editor :5173
 ```
 
-Open **http://localhost:5173** and create an account (stored locally in SQLite) — you’ll land in the studio with the chart creator, your charts and the agent setup section. All API data routes require a signed-in session or an API key.
+Open **http://localhost:5173** — you’ll land straight in the studio with the chart creator, your charts and the agent setup section (no sign-in required in local single-user mode).
 
 First time? Seed two demo charts and run a live agent-style MCP demo (both need `STITCHGRID_API_KEY`, or seed can log in with `STITCHGRID_EMAIL` + `STITCHGRID_PASSWORD`):
 
@@ -221,6 +221,7 @@ Built with **Bun**, **Elysia**, **Drizzle ORM + SQLite**, **TanStack (Router, Qu
 
 - **Interactive API docs** (Scalar, generated from OpenAPI 3): `http://localhost:3001/docs` · OpenAPI JSON: `/docs/json`
 - **AI-agent quickstart**: `http://localhost:3001/llms.txt` (alias `/agent.md`) — one Markdown file with the base URL, REST quick start, conventions, ops, MCP config and endpoint list
+- **[docs/FEATURES.md](docs/FEATURES.md)** — complete guide to the editor toolbar, View options, context menu, palette cleanup tools, layering upgrades, mirror symmetry drawing, crosshair guide and mobile/tablet polish
 - **[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)** — full REST API reference, ops reference, curl tour, architecture map, data model and test suite details
 - **[docs/PLAYBOOKS.md](docs/PLAYBOOKS.md)** — short task playbooks for bug fixes, features, refactors, UI changes, persistence changes and docs updates
 
@@ -228,9 +229,9 @@ Built with **Bun**, **Elysia**, **Drizzle ORM + SQLite**, **TanStack (Router, Qu
 
 ## 🧭 Known limitations & roadmap ideas
 
-- Accounts are required: users, sessions and API keys are stored in SQLite, and charts/projects are scoped by `owner_id`. The web app has login/register/logout; password reset, email verification, OAuth, user management and an API-key management UI are not built yet — add those flows before exposing the API widely.
+- Local single-user mode is active (the login gate is disabled and edits save to the local studio profile `usr_local`).
 - Editor ops cover grid crafts; free-form crochet symbol charts and special cross-stitch stitches (half/quarter/knot) are future work. Dithering on image import is not offered (cell colors are quantized without dithering).
 - MCP is stdio only; a hosted Streamable-HTTP MCP endpoint could sit on top of the same tools.
 - No DB migrations yet — schema is bootstrapped with `CREATE TABLE IF NOT EXISTS`; switch to `drizzle-kit` migrations when the schema evolves.
-- Not yet implemented: background-image/reference layers with opacity, layer groups/merge-down (layers are Phase 1: visibility/lock/rename/reorder + move/paste to layer), “Paste as new chart”, yarn/thread product matching (Supplies), and EPS/ODT exports (PNG, SVG, PDF, XLSX and DOCX are supported).
-- Ideas for later: a public/community chart gallery (popular charts, creators, publishing), more garments (cardigan, mittens, socks) with pattern placement options on the knit preview, and a companion mobile-friendly view.
+- Not yet implemented: background-image/reference layers with opacity, layer groups (merge-down and flatten are implemented), “Paste as new chart”, yarn/thread product matching (Supplies), and EPS/ODT exports (PNG, SVG, PDF, XLSX and DOCX are supported).
+- Ideas for later: a public/community chart gallery (popular charts, creators, publishing), more garments (cardigan, mittens, socks) with pattern placement options on the knit preview, and an upgraded mobile-focused Make mode.

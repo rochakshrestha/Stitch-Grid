@@ -3,6 +3,7 @@ export type NumberMode = 'auto' | 'all' | 'fives' | 'tens';
 
 export interface EditorViewOptions {
   showGrid: boolean;
+  showCrosshair: boolean;
   gridContrast: GridContrast;
   showRowNumbers: boolean;
   showColumnNumbers: boolean;
@@ -13,6 +14,7 @@ export interface EditorViewOptions {
 
 export const DEFAULT_EDITOR_VIEW_OPTIONS: EditorViewOptions = {
   showGrid: true,
+  showCrosshair: true,
   gridContrast: 'standard',
   showRowNumbers: true,
   showColumnNumbers: true,

@@ -8,6 +8,31 @@ export type { Selection } from '@/lib/selection';
 
 export type Tool = 'draw' | 'erase' | 'select' | 'wand' | 'fill' | 'line' | 'rect' | 'eyedrop';
 
+export interface SymmetryMode {
+  /** Mirror left ↔ right across the vertical center axis. */
+  horizontal: boolean;
+  /** Mirror top ↕ bottom across the horizontal center axis. */
+  vertical: boolean;
+}
+
+const NO_SYMMETRY: SymmetryMode = { horizontal: false, vertical: false };
+
+function mirroredCells(row: number, col: number, width: number, height: number, sym: SymmetryMode): Cell[] {
+  const out: Cell[] = [{ row, col }];
+  const seen = new Set<string>([`${row},${col}`]);
+  const push = (r: number, c: number) => {
+    if (r < 1 || r > height || c < 1 || c > width) return;
+    const k = `${r},${c}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push({ row: r, col: c });
+  };
+  if (sym.horizontal) push(row, width - col + 1);
+  if (sym.vertical) push(height - row + 1, col);
+  if (sym.horizontal && sym.vertical) push(height - row + 1, width - col + 1);
+  return out;
+}
+
 export interface ClipboardData {
   width: number;
   height: number;
@@ -65,6 +90,8 @@ interface EditorCanvasProps {
   onColorWand: (row: number, col: number, modifiers?: { add?: boolean; subtract?: boolean }) => void;
   /** Live preview hook: reports un-committed stroke / shape cells while dragging (null when done). */
   onLiveStroke?: (cells: Array<{ row: number; col: number; colorId: string | null }> | null) => void;
+  /** Optional mirror symmetry drawing modifiers. */
+  symmetry?: SymmetryMode;
   /** Optional right-click context menu handler with pointer position and 1-based cell (if inside grid). */
   onContextMenu?: (info: { clientX: number; clientY: number; cell: Cell | null }) => void;
 }
@@ -85,7 +112,7 @@ function insideSel(cell: Cell, sel: RectSelection): boolean {
 }
 
 export function EditorCanvas(props: EditorCanvasProps) {
-  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive = false, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, onContextMenu } = props;
+  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive = false, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry = NO_SYMMETRY, onContextMenu } = props;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hover, setHover] = useState<Cell | null>(null);
   const [, bump] = useState(0);
@@ -100,8 +127,8 @@ export function EditorCanvas(props: EditorCanvasProps) {
   const colDragRef = useRef<{ anchor: number; last: number } | null>(null);
   const rowDragRef = useRef<{ anchor: number; last: number } | null>(null);
   const hoverRef = useRef<Cell | null>(null);
-  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, onContextMenu });
-  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, onContextMenu };
+  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu });
+  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu };
 
   useEffect(
     () => () => {
@@ -185,14 +212,18 @@ export function EditorCanvas(props: EditorCanvasProps) {
     const shape = draftRef.current;
     const shapeSet = new Set<string>();
     if (shape) {
+      const sym = p.symmetry;
+      const addShapeCell = (r: number, c: number) => {
+        for (const m of mirroredCells(r, c, d.width, d.height, sym)) shapeSet.add(`${m.row - 1},${m.col - 1}`);
+      };
       if (shape.tool === 'line') {
-        for (const [r, c] of linePoints(shape.start.row, shape.start.col, shape.end.row, shape.end.col)) shapeSet.add(`${r - 1},${c - 1}`);
+        for (const [r, c] of linePoints(shape.start.row, shape.start.col, shape.end.row, shape.end.col)) addShapeCell(r, c);
       } else {
-        const r1 = Math.min(shape.start.row, shape.end.row) - 1;
-        const r2 = Math.max(shape.start.row, shape.end.row) - 1;
-        const c1 = Math.min(shape.start.col, shape.end.col) - 1;
-        const c2 = Math.max(shape.start.col, shape.end.col) - 1;
-        for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) shapeSet.add(`${r},${c}`);
+        const r1 = Math.min(shape.start.row, shape.end.row);
+        const r2 = Math.max(shape.start.row, shape.end.row);
+        const c1 = Math.min(shape.start.col, shape.end.col);
+        const c2 = Math.max(shape.start.col, shape.end.col);
+        for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) addShapeCell(r, c);
       }
     }
 
@@ -432,7 +463,39 @@ export function EditorCanvas(props: EditorCanvasProps) {
       if (r1 <= r2 && c1 <= c2) drawSelBox({ row1: r1, col1: c1, row2: r2, col2: c2 }, false, '#22736c');
     }
 
-    // 6) Hover highlight for drawing tools
+    // 5.5) Subtle row & column crosshair guide
+    if (hv && p.view.showCrosshair && !paste && !moveActive) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(34, 115, 108, 0.08)';
+      ctx.fillRect(0, (hv.row - 1) * cs, cssW, cs);
+      ctx.fillRect((hv.col - 1) * cs, 0, cs, cssH);
+      ctx.restore();
+    }
+
+    // 5.6) Mirror symmetry center axes
+    if (p.symmetry.horizontal || p.symmetry.vertical) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(34, 115, 108, 0.78)';
+      ctx.lineWidth = Math.max(1.5, Math.min(2.4, cs * 0.08));
+      ctx.setLineDash([6, 4]);
+      if (p.symmetry.horizontal) {
+        const midX = cssW / 2;
+        ctx.beginPath();
+        ctx.moveTo(midX, 0);
+        ctx.lineTo(midX, cssH);
+        ctx.stroke();
+      }
+      if (p.symmetry.vertical) {
+        const midY = cssH / 2;
+        ctx.beginPath();
+        ctx.moveTo(0, midY);
+        ctx.lineTo(cssW, midY);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 6) Hover highlight for drawing tools (+ mirrored ghost outlines when symmetry is active)
     if (hv && !paste && p.tool !== 'select' && !shape) {
       const x = (hv.col - 1) * cs;
       const y = (hv.row - 1) * cs;
@@ -442,6 +505,23 @@ export function EditorCanvas(props: EditorCanvasProps) {
       if (p.tool === 'erase') {
         ctx.fillStyle = 'rgba(224,96,60,0.12)';
         ctx.fillRect(x, y, cs, cs);
+      }
+      if ((p.symmetry.horizontal || p.symmetry.vertical) && (p.tool === 'draw' || p.tool === 'erase' || p.tool === 'fill' || p.tool === 'line' || p.tool === 'rect')) {
+        const ghosts = mirroredCells(hv.row, hv.col, d.width, d.height, p.symmetry).slice(1);
+        ctx.save();
+        ctx.strokeStyle = 'rgba(34, 115, 108, 0.85)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([3, 2]);
+        for (const g of ghosts) {
+          const gx = (g.col - 1) * cs;
+          const gy = (g.row - 1) * cs;
+          ctx.strokeRect(gx + 1, gy + 1, cs - 2, cs - 2);
+          if (p.tool === 'erase') {
+            ctx.fillStyle = 'rgba(34, 115, 108, 0.1)';
+            ctx.fillRect(gx, gy, cs, cs);
+          }
+        }
+        ctx.restore();
       }
     }
     void selectedColor;
@@ -455,11 +535,19 @@ export function EditorCanvas(props: EditorCanvasProps) {
   const addStrokeCell = (cell: Cell) => {
     const stroke = strokeRef.current;
     if (!stroke) return;
-    const key = `${cell.row - 1},${cell.col - 1}`;
-    if (!stroke.cells.has(key)) {
-      stroke.cells.set(key, { row: cell.row, col: cell.col, colorId: stroke.colorId });
+    const p = propsRef.current;
+    const targets = mirroredCells(cell.row, cell.col, p.doc.width, p.doc.height, p.symmetry);
+    let changed = false;
+    for (const t of targets) {
+      const key = `${t.row - 1},${t.col - 1}`;
+      if (!stroke.cells.has(key)) {
+        stroke.cells.set(key, { row: t.row, col: t.col, colorId: stroke.colorId });
+        changed = true;
+      }
+    }
+    if (changed) {
       // Report un-committed stroke cells so the live knit preview updates while dragging.
-      const cb = propsRef.current.onLiveStroke;
+      const cb = p.onLiveStroke;
       if (cb) cb([...stroke.cells.values()].map((c) => ({ row: c.row, col: c.col, colorId: c.colorId })));
     }
   };
@@ -472,17 +560,25 @@ export function EditorCanvas(props: EditorCanvasProps) {
       cb(null);
       return;
     }
-    const d = propsRef.current.doc;
-    const cid = propsRef.current.colorId;
+    const { doc: d, colorId: cid, symmetry: sym } = propsRef.current;
+    const seen = new Set<string>();
     const cells: Array<{ row: number; col: number; colorId: string | null }> = [];
+    const push = (r: number, c: number) => {
+      for (const m of mirroredCells(r, c, d.width, d.height, sym)) {
+        const k = `${m.row},${m.col}`;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        cells.push({ row: m.row, col: m.col, colorId: cid });
+      }
+    };
     if (dr.tool === 'line') {
-      for (const [r, c] of linePoints(dr.start.row, dr.start.col, dr.end.row, dr.end.col)) cells.push({ row: r, col: c, colorId: cid });
+      for (const [r, c] of linePoints(dr.start.row, dr.start.col, dr.end.row, dr.end.col)) push(r, c);
     } else {
       const r1 = Math.max(1, Math.min(dr.start.row, dr.end.row));
       const r2 = Math.min(d.height, Math.max(dr.start.row, dr.end.row));
       const c1 = Math.max(1, Math.min(dr.start.col, dr.end.col));
       const c2 = Math.min(d.width, Math.max(dr.start.col, dr.end.col));
-      for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) cells.push({ row: r, col: c, colorId: cid });
+      for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) push(r, c);
     }
     cb(cells.length > 0 ? cells : null);
   };
@@ -538,9 +634,14 @@ export function EditorCanvas(props: EditorCanvasProps) {
     }
     if (p.tool === 'fill') {
       if (!p.colorId) return;
-      const curIdx = p.doc.cells[cell.row - 1]![cell.col - 1]!;
-      if (curIdx >= 0 && p.doc.palette[curIdx]?.id === p.colorId) return;
-      p.onOps([{ type: 'fill', row: cell.row, col: cell.col, color: p.colorId }], 'Fill');
+      const targets = mirroredCells(cell.row, cell.col, p.doc.width, p.doc.height, p.symmetry);
+      const ops: ChartOp[] = [];
+      for (const t of targets) {
+        const curIdx = p.doc.cells[t.row - 1]![t.col - 1]!;
+        if (curIdx >= 0 && p.doc.palette[curIdx]?.id === p.colorId) continue;
+        ops.push({ type: 'fill', row: t.row, col: t.col, color: p.colorId });
+      }
+      if (ops.length > 0) p.onOps(ops, ops.length > 1 ? 'Mirrored fill' : 'Fill');
       return;
     }
     if (p.tool === 'draw' || p.tool === 'erase') {
@@ -666,10 +767,34 @@ export function EditorCanvas(props: EditorCanvasProps) {
       setDraft(null);
       propsRef.current.onLiveStroke?.(null);
       redraw();
-      const { colorId: cid, onOps: emit } = propsRef.current;
+      const { colorId: cid, onOps: emit, doc: d, symmetry: sym } = propsRef.current;
       if (!cid) return;
-      if (dr.tool === 'line') emit([{ type: 'line', row1: dr.start.row, col1: dr.start.col, row2: end.row, col2: end.col, color: cid }], 'Line');
-      else emit([{ type: 'rect', row1: dr.start.row, col1: dr.start.col, row2: end.row, col2: end.col, color: cid }], 'Rectangle');
+      if (sym.horizontal || sym.vertical) {
+        const seen = new Set<string>();
+        const cells: Array<[number, number, string]> = [];
+        const push = (r: number, c: number) => {
+          for (const m of mirroredCells(r, c, d.width, d.height, sym)) {
+            const k = `${m.row},${m.col}`;
+            if (seen.has(k)) continue;
+            seen.add(k);
+            cells.push([m.row, m.col, cid]);
+          }
+        };
+        if (dr.tool === 'line') {
+          for (const [r, c] of linePoints(dr.start.row, dr.start.col, end.row, end.col)) push(r, c);
+        } else {
+          const r1 = Math.max(1, Math.min(dr.start.row, end.row));
+          const r2 = Math.min(d.height, Math.max(dr.start.row, end.row));
+          const c1 = Math.max(1, Math.min(dr.start.col, end.col));
+          const c2 = Math.min(d.width, Math.max(dr.start.col, end.col));
+          for (let r = r1; r <= r2; r++) for (let c = c1; c <= c2; c++) push(r, c);
+        }
+        if (cells.length > 0) emit([{ type: 'set', cells }], dr.tool === 'line' ? 'Mirrored line' : 'Mirrored rectangle');
+      } else if (dr.tool === 'line') {
+        emit([{ type: 'line', row1: dr.start.row, col1: dr.start.col, row2: end.row, col2: end.col, color: cid }], 'Line');
+      } else {
+        emit([{ type: 'rect', row1: dr.start.row, col1: dr.start.col, row2: end.row, col2: end.col, color: cid }], 'Rectangle');
+      }
       return;
     }
     const mv = moveRef.current;
@@ -812,6 +937,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
             ? gridColLabel(n, doc.width, view.startCol)
             : gridRowLabel(n, doc.height, view.startRow);
           const active = axisHighlight && n >= selLo && n <= selHi;
+          const hovered = Boolean(view.showCrosshair && hover && (isCol ? hover.col === n : hover.row === n));
           return (
             <button
               key={n}
@@ -827,7 +953,11 @@ export function EditorCanvas(props: EditorCanvasProps) {
               }}
               className={cn(
                 'absolute flex h-5 min-w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md px-1 font-mono tabular-nums transition-colors cursor-pointer',
-                active ? 'bg-coral font-bold text-white shadow-soft' : cn(numberClass(label), 'hover:bg-ink/10 hover:text-ink'),
+                active
+                  ? 'bg-coral font-bold text-white shadow-soft'
+                  : hovered
+                    ? 'bg-teal-soft font-semibold text-teal-dark'
+                    : cn(numberClass(label), 'hover:bg-ink/10 hover:text-ink'),
               )}
               style={isCol ? { left: (n - 0.5) * cellSize, top: '50%', fontSize: numberFont } : { top: (n - 0.5) * cellSize, left: '50%', fontSize: numberFont }}
             >

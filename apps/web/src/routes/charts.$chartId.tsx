@@ -84,7 +84,7 @@ import {
   type PaletteColor,
 } from '@stitchgrid/core';
 import { api, instructionsUrl, offlineChartUrl, renderUrl } from '@/lib/api';
-import { EditorCanvas, type ClipboardData, type Tool } from '@/components/editor/EditorCanvas';
+import { EditorCanvas, type ClipboardData, type SymmetryMode, type Tool } from '@/components/editor/EditorCanvas';
 import { PaletteRail } from '@/components/editor/PaletteRail';
 import { LayersPanel } from '@/components/editor/LayersPanel';
 import { CanvasContextMenu, type ContextMenuEntry } from '@/components/editor/CanvasContextMenu';
@@ -284,6 +284,7 @@ function EditorPage() {
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [arrangeOpen, setArrangeOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [symmetry, setSymmetry] = useState<SymmetryMode>({ horizontal: false, vertical: false });
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; cell: { row: number; col: number } | null } | null>(null);
   const [resizeOpen, setResizeOpen] = useState(false);
   const [shiftOpen, setShiftOpen] = useState(false);
@@ -3060,6 +3061,61 @@ function EditorPage() {
                         setHelpOpen(true);
                       }}
                     />
+                    <div className="my-1 h-px bg-line" />
+                    <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Canvas</div>
+                    <ArrangeItem
+                      icon={Grid3x3}
+                      label={viewOptions.showGrid ? 'Hide grid lines' : 'Show grid lines'}
+                      onClick={() => {
+                        updateViewOptions({ showGrid: !viewOptions.showGrid });
+                        setMoreOpen(false);
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={FlipHorizontal2}
+                      label={symmetry.horizontal ? 'Mirror draw L↔R: On' : 'Mirror draw L↔R: Off'}
+                      onClick={() => {
+                        setSymmetry((s) => ({ ...s, horizontal: !s.horizontal }));
+                        setMoreOpen(false);
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={FlipVertical2}
+                      label={symmetry.vertical ? 'Mirror draw T↕B: On' : 'Mirror draw T↕B: Off'}
+                      onClick={() => {
+                        setSymmetry((s) => ({ ...s, vertical: !s.vertical }));
+                        setMoreOpen(false);
+                      }}
+                    />
+                    <div className="grid grid-cols-3 gap-1 px-1.5 pt-1 pb-0.5">
+                      <button
+                        type="button"
+                        onClick={() => zoom(-1)}
+                        className="btn btn-outline h-8 px-2 py-0 text-xs"
+                        aria-label="Zoom out"
+                      >
+                        <ZoomOut className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          fitToScreen();
+                          setMoreOpen(false);
+                        }}
+                        className="btn btn-outline h-8 px-2 py-0 text-xs tabular-nums"
+                        aria-label="Fit to screen"
+                      >
+                        {Math.round((cellSize / 28) * 100)}%
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => zoom(1)}
+                        className="btn btn-outline h-8 px-2 py-0 text-xs"
+                        aria-label="Zoom in"
+                      >
+                        <ZoomIn className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </>
               )}
@@ -3243,17 +3299,17 @@ function EditorPage() {
       {/* Editor body */}
       <div className="relative flex min-h-0 flex-1">
         {/* Left tools (tablet / desktop) */}
-        <div className="hidden w-[58px] shrink-0 flex-col items-center gap-1 border-r border-line bg-cream py-2.5 sm:flex" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
+        <div className="hidden w-[56px] shrink-0 flex-col items-center gap-0.5 border-r border-line bg-cream py-2 sm:flex" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
           {/* Active color preview chip */}
           <button
             type="button"
             onClick={() => selectTool('draw')}
             data-tip={`Active color: ${currentColor.name} · Draw (B)`}
             aria-label={`Active color ${currentColor.name}`}
-            className="qtip qtip-right mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-ink/25 shadow-xs transition hover:scale-105 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+            className="qtip qtip-right mb-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-ink/25 shadow-xs transition hover:scale-105 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
             style={{ backgroundColor: currentColor.hex }}
           />
-          <span className="mb-1 h-px w-7 bg-line" aria-hidden="true" />
+          <span className="my-0.5 h-px w-7 bg-line" aria-hidden="true" />
 
           {/* Painting & drawing tools */}
           {TOOLS.filter((t) => t.id !== 'select' && t.id !== 'wand').map((t) => (
@@ -3264,13 +3320,13 @@ function EditorPage() {
               data-tip={`${t.label} · ${t.key}`}
               aria-label={t.label}
               aria-pressed={tool === t.id}
-              className={cn('tool-btn qtip qtip-right', tool === t.id && 'tool-btn-active')}
+              className={cn('tool-btn h-9 w-9 qtip qtip-right', tool === t.id && 'tool-btn-active')}
             >
-              <t.icon className="h-[18px] w-[18px]" strokeWidth={2.1} />
+              <t.icon className="h-[17px] w-[17px]" strokeWidth={2.1} />
             </button>
           ))}
 
-          <span className="my-1 h-px w-7 bg-line" aria-hidden="true" />
+          <span className="my-0.5 h-px w-7 bg-line" aria-hidden="true" />
 
           {/* Selection tools */}
           {TOOLS.filter((t) => t.id === 'select' || t.id === 'wand').map((t) => (
@@ -3281,50 +3337,80 @@ function EditorPage() {
               data-tip={`${t.label} · ${t.key}`}
               aria-label={t.label}
               aria-pressed={tool === t.id}
-              className={cn('tool-btn qtip qtip-right', tool === t.id && 'tool-btn-active')}
+              className={cn('tool-btn h-9 w-9 qtip qtip-right', tool === t.id && 'tool-btn-active')}
             >
-              <t.icon className="h-[18px] w-[18px]" strokeWidth={2.1} />
+              <t.icon className="h-[17px] w-[17px]" strokeWidth={2.1} />
             </button>
           ))}
 
+          <span className="my-0.5 h-px w-7 bg-line" aria-hidden="true" />
+
+          {/* Live mirror symmetry toggles */}
+          <button
+            type="button"
+            onClick={() => setSymmetry((s) => ({ ...s, horizontal: !s.horizontal }))}
+            data-tip={symmetry.horizontal ? 'Mirror draw L↔R · On' : 'Mirror draw L↔R · Off'}
+            aria-label="Mirror draw left and right"
+            aria-pressed={symmetry.horizontal}
+            className={cn(
+              'tool-btn h-8 w-9 qtip qtip-right',
+              symmetry.horizontal && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark',
+            )}
+          >
+            <FlipHorizontal2 className="h-[16px] w-[16px]" strokeWidth={2.1} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSymmetry((s) => ({ ...s, vertical: !s.vertical }))}
+            data-tip={symmetry.vertical ? 'Mirror draw T↕B · On' : 'Mirror draw T↕B · Off'}
+            aria-label="Mirror draw top and bottom"
+            aria-pressed={symmetry.vertical}
+            className={cn(
+              'tool-btn h-8 w-9 qtip qtip-right',
+              symmetry.vertical && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark',
+            )}
+          >
+            <FlipVertical2 className="h-[16px] w-[16px]" strokeWidth={2.1} />
+          </button>
+
           {/* Bottom canvas controls */}
-          <div className="mt-auto flex flex-col items-center gap-0.5 pt-2">
-            <span className="mb-1 h-px w-7 bg-line" aria-hidden="true" />
+          <div className="mt-auto flex flex-col items-center gap-0.5 pt-1">
+            <span className="my-0.5 h-px w-7 bg-line" aria-hidden="true" />
             <button
               type="button"
               onClick={() => updateViewOptions({ showGrid: !viewOptions.showGrid })}
-              className={cn('tool-btn h-9 w-9 qtip qtip-right', viewOptions.showGrid && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark')}
+              className={cn('tool-btn h-8 w-9 qtip qtip-right', viewOptions.showGrid && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark')}
               data-tip={viewOptions.showGrid ? 'Hide grid lines' : 'Show grid lines'}
               aria-label="Toggle grid lines"
               aria-pressed={viewOptions.showGrid}
             >
-              <Grid3x3 className="h-[17px] w-[17px]" strokeWidth={2.1} />
+              <Grid3x3 className="h-[16px] w-[16px]" strokeWidth={2.1} />
             </button>
             <button
               type="button"
               onClick={() => setShowSymbols((v) => !v)}
-              className={cn('tool-btn h-9 w-9 qtip qtip-right', showSymbols && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark')}
+              className={cn('tool-btn h-8 w-9 qtip qtip-right', showSymbols && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark')}
               data-tip={showSymbols ? 'Hide symbols' : 'Show symbols'}
               aria-label="Toggle symbols"
               aria-pressed={showSymbols}
             >
-              <Type className="h-[17px] w-[17px]" strokeWidth={2.2} />
+              <Type className="h-[16px] w-[16px]" strokeWidth={2.2} />
             </button>
-            <span className="my-1 h-px w-7 bg-line" aria-hidden="true" />
-            <button type="button" onClick={() => zoom(1)} className="tool-btn h-8 w-9 qtip qtip-right" data-tip="Zoom in · +" aria-label="Zoom in">
-              <ZoomIn className="h-[16px] w-[16px]" strokeWidth={2.1} />
+            <span className="my-0.5 h-px w-7 bg-line" aria-hidden="true" />
+            <button type="button" onClick={() => zoom(1)} className="tool-btn h-7 w-9 qtip qtip-right" data-tip="Zoom in · +" aria-label="Zoom in">
+              <ZoomIn className="h-[15px] w-[15px]" strokeWidth={2.1} />
             </button>
             <button
               type="button"
               onClick={fitToScreen}
-              className="qtip qtip-right flex h-6 w-11 items-center justify-center rounded-md text-[10px] font-semibold text-ink-soft tabular-nums transition hover:bg-ink/7 hover:text-ink cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+              className="qtip qtip-right flex h-5 w-11 items-center justify-center rounded-md text-[10px] font-semibold text-ink-soft tabular-nums transition hover:bg-ink/7 hover:text-ink cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
               data-tip="Fit to screen · 0"
               aria-label={`Zoom ${Math.round((cellSize / 28) * 100)}%, click to fit to screen`}
             >
               {Math.round((cellSize / 28) * 100)}%
             </button>
-            <button type="button" onClick={() => zoom(-1)} className="tool-btn h-8 w-9 qtip qtip-right" data-tip="Zoom out · −" aria-label="Zoom out">
-              <ZoomOut className="h-[16px] w-[16px]" strokeWidth={2.1} />
+            <button type="button" onClick={() => zoom(-1)} className="tool-btn h-7 w-9 qtip qtip-right" data-tip="Zoom out · −" aria-label="Zoom out">
+              <ZoomOut className="h-[15px] w-[15px]" strokeWidth={2.1} />
             </button>
           </div>
         </div>
@@ -3463,6 +3549,7 @@ function EditorPage() {
               onPasteAt={handlePasteAt}
               onColorWand={handleColorWand}
               onLiveStroke={setLiveStroke}
+              symmetry={symmetry}
               onContextMenu={({ clientX, clientY, cell }) => {
                 setViewOpen(false);
                 setArrangeOpen(false);
@@ -3490,12 +3577,12 @@ function EditorPage() {
           )}
           </div>
 
-          {/* Mobile bottom toolbox — fixed at the bottom, two non-scrolling rows */}
+          {/* Mobile bottom toolbox — fixed at the bottom, two non-scrolling rows with comfortable tap targets */}
           <div
-            className="flex shrink-0 flex-col gap-1 border-t border-line bg-cream px-2 py-1.5 sm:hidden"
+            className="flex shrink-0 flex-col gap-1 border-t border-line bg-cream px-1.5 py-1.5 sm:hidden"
             style={{ paddingBottom: 'max(0.375rem, env(safe-area-inset-bottom))' }}
           >
-            <div className="grid grid-cols-12 items-center gap-0.5">
+            <div className="grid grid-cols-10 items-center gap-0.5">
               {TOOLS.map((t) => (
                 <button
                   key={t.id}
@@ -3503,28 +3590,27 @@ function EditorPage() {
                   onClick={() => selectTool(t.id)}
                   aria-label={t.label}
                   aria-pressed={tool === t.id}
-                  className={cn('tool-btn h-9 w-full min-w-0 rounded-lg px-0', tool === t.id && 'tool-btn-active')}
+                  className={cn('tool-btn h-10 w-full min-w-0 rounded-lg px-0', tool === t.id && 'tool-btn-active')}
                 >
-                  <t.icon className="h-4 w-4" strokeWidth={2.1} />
+                  <t.icon className="h-[17px] w-[17px]" strokeWidth={2.1} />
                 </button>
               ))}
-              <button type="button" onClick={() => zoom(1)} className="tool-btn h-9 w-full min-w-0 rounded-lg px-0" aria-label="Zoom in">
-                <ZoomIn className="h-4 w-4" strokeWidth={2.1} />
-              </button>
-              <button type="button" onClick={() => zoom(-1)} className="tool-btn h-9 w-full min-w-0 rounded-lg px-0" aria-label="Zoom out">
-                <ZoomOut className="h-4 w-4" strokeWidth={2.1} />
-              </button>
-              <button type="button" onClick={fitToScreen} className="tool-btn h-9 w-full min-w-0 rounded-lg px-0" aria-label="Fit to screen">
-                <Maximize2 className="h-4 w-4" strokeWidth={2.1} />
+              <button
+                type="button"
+                onClick={fitToScreen}
+                className="tool-btn h-10 w-full min-w-0 rounded-lg px-0"
+                aria-label="Fit to screen"
+              >
+                <Maximize2 className="h-[17px] w-[17px]" strokeWidth={2.1} />
               </button>
               <button
                 type="button"
                 onClick={() => setShowSymbols((v) => !v)}
-                className={cn('tool-btn h-9 w-full min-w-0 rounded-lg px-0', showSymbols && 'tool-btn-active')}
+                className={cn('tool-btn h-10 w-full min-w-0 rounded-lg px-0', showSymbols && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark')}
                 aria-label="Toggle symbols"
                 aria-pressed={showSymbols}
               >
-                <Type className="h-4 w-4" strokeWidth={2.2} />
+                <Type className="h-[17px] w-[17px]" strokeWidth={2.2} />
               </button>
             </div>
             <PaletteRail
@@ -3557,10 +3643,27 @@ function EditorPage() {
           </div>
         )}
 
-        {/* Right panel */}
+        {/* Right panel (overlay with backdrop on phone/tablet, docked on desktop) */}
         {showPanel && (
-          <aside className="thin-scroll absolute top-0 right-0 bottom-0 z-20 w-[min(300px,88vw)] shrink-0 overflow-y-auto border-l border-line bg-cream shadow-pop lg:static lg:z-auto lg:w-[300px] lg:shadow-none">
-            <SidebarAccordion
+          <>
+            <div
+              className="fixed inset-0 top-14 z-15 bg-ink/20 backdrop-blur-[1px] lg:hidden"
+              onClick={() => setShowPanel(false)}
+              aria-hidden="true"
+            />
+            <aside className="thin-scroll absolute top-0 right-0 bottom-0 z-20 w-[min(312px,90vw)] shrink-0 overflow-y-auto border-l border-line bg-cream shadow-pop lg:static lg:z-auto lg:w-[300px] lg:shadow-none">
+              <div className="flex items-center justify-between border-b border-line px-3 py-2 lg:hidden">
+                <span className="text-[12px] font-semibold text-ink">Chart details</span>
+                <button
+                  type="button"
+                  onClick={() => setShowPanel(false)}
+                  aria-label="Close details panel"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-soft transition hover:bg-ink/7 hover:text-ink cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <SidebarAccordion
               storageKey="layers"
               title="Layers"
               icon={Layers}
@@ -3577,6 +3680,7 @@ function EditorPage() {
                 selectionLabel={selectionSummary}
                 onMoveSelectionToLayer={moveSelectionToNewLayer}
                 onCopySelectionToLayer={copySelectionToNewLayer}
+                onNotify={notify}
               />
             </SidebarAccordion>
             <SidebarAccordion storageKey="swatch" title="Swatch & finished size" icon={Ruler} badge={doc.gauge ? 'On' : 'Off'}>
@@ -3594,6 +3698,7 @@ function EditorPage() {
               <InspectorPanel doc={doc} stats={stats} onCopyAgentPrompt={() => void copyAgentPrompt()} embedded />
             </SidebarAccordion>
           </aside>
+          </>
         )}
       </div>
 
@@ -3614,6 +3719,18 @@ function EditorPage() {
           <span className="hidden text-ink-soft/60 md:inline"> · {toolHint[tool]}</span>
         </span>
         <span className="hidden shrink-0 items-center gap-2.5 sm:flex">
+          {(symmetry.horizontal || symmetry.vertical) && (
+            <>
+              <span className="font-semibold text-teal-dark">
+                {symmetry.horizontal && symmetry.vertical
+                  ? '4-way mirror'
+                  : symmetry.horizontal
+                    ? 'Mirror L↔R'
+                    : 'Mirror T↕B'}
+              </span>
+              <span className="text-ink-soft/40">·</span>
+            </>
+          )}
           <span title="Active layer">layer {activeLayer.name}</span>
           <span className="text-ink-soft/40">·</span>
           <span>
