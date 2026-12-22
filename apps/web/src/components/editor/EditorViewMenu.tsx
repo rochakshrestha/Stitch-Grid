@@ -184,6 +184,12 @@ export function EditorViewMenu({
                 checked={options.showGrid}
                 onChange={(value) => onChange({ showGrid: value })}
               />
+              <ViewCheck
+                label="Row & column guide"
+                description="Highlight the hovered row and column and their numbers"
+                checked={options.showCrosshair}
+                onChange={(value) => onChange({ showCrosshair: value })}
+              />
             </div>
 
             <div className={cn('px-2.5 pt-2 pb-1.5', !options.showGrid && 'opacity-45')}>

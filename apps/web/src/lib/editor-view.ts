@@ -3,6 +3,7 @@ export type NumberMode = 'auto' | 'all' | 'alternate' | 'every5' | 'every10' | '
 
 export interface EditorViewOptions {
   showGrid: boolean;
+  showCrosshair: boolean;
   gridContrast: GridContrast;
   showColumnNumbers: boolean;
   showRowNumbers: boolean;
@@ -14,6 +15,7 @@ export interface EditorViewOptions {
 
 export const DEFAULT_EDITOR_VIEW_OPTIONS: EditorViewOptions = {
   showGrid: true,
+  showCrosshair: true,
   gridContrast: 'standard',
   showColumnNumbers: true,
   showRowNumbers: true,
@@ -119,6 +121,7 @@ function sanitizeViewOptions(value: unknown): EditorViewOptions {
       : DEFAULT_EDITOR_VIEW_OPTIONS.numberMode;
   return {
     showGrid: raw.showGrid !== false,
+    showCrosshair: raw.showCrosshair !== false,
     gridContrast,
     showColumnNumbers: raw.showColumnNumbers !== false,
     showRowNumbers: raw.showRowNumbers !== false,

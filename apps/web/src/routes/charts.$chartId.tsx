@@ -82,7 +82,7 @@ import {
   type PaletteColor,
 } from '@stitchgrid/core';
 import { api, instructionsUrl, offlineChartUrl, renderUrl } from '@/lib/api';
-import { EditorCanvas, type ClipboardData, type Tool } from '@/components/editor/EditorCanvas';
+import { EditorCanvas, type ClipboardData, type SymmetryMode, type Tool } from '@/components/editor/EditorCanvas';
 import { CanvasContextMenu, type ContextMenuEntry } from '@/components/editor/CanvasContextMenu';
 import { PaletteRail } from '@/components/editor/PaletteRail';
 import { LayersPanel } from '@/components/editor/LayersPanel';
@@ -281,6 +281,7 @@ function EditorPage() {
   const [exportOpen, setExportOpen] = useState(false);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [arrangeOpen, setArrangeOpen] = useState(false);
+  const [symmetry, setSymmetry] = useState<SymmetryMode>({ horizontal: false, vertical: false });
   const [resizeOpen, setResizeOpen] = useState(false);
   const [shiftOpen, setShiftOpen] = useState(false);
   const [repeatOpen, setRepeatOpen] = useState(false);
@@ -2840,6 +2841,24 @@ function EditorPage() {
                     }}
                   />
                   <div className="my-1 h-px bg-line" />
+                  <div className="px-2.5 pt-1 pb-1 text-[10px] font-semibold tracking-[0.1em] text-ink-soft uppercase">Mirror drawing</div>
+                  <ArrangeItem
+                    icon={FlipHorizontal2}
+                    label={symmetry.horizontal ? 'Mirror draw L↔R: On' : 'Mirror draw L↔R: Off'}
+                    onClick={() => {
+                      setSymmetry((s) => ({ ...s, horizontal: !s.horizontal }));
+                      setArrangeOpen(false);
+                    }}
+                  />
+                  <ArrangeItem
+                    icon={FlipVertical2}
+                    label={symmetry.vertical ? 'Mirror draw T↕B: On' : 'Mirror draw T↕B: Off'}
+                    onClick={() => {
+                      setSymmetry((s) => ({ ...s, vertical: !s.vertical }));
+                      setArrangeOpen(false);
+                    }}
+                  />
+                  <div className="my-1 h-px bg-line" />
                   <ArrangeItem
                     icon={Scaling}
                     label="Rows, columns & canvas size…"
@@ -3048,6 +3067,27 @@ function EditorPage() {
             </button>
           ))}
           <span className="my-1.5 h-px w-7 bg-line" />
+          <button
+            type="button"
+            onClick={() => setSymmetry((s) => ({ ...s, horizontal: !s.horizontal }))}
+            data-tip={symmetry.horizontal ? 'Mirror draw L↔R · On' : 'Mirror draw L↔R · Off'}
+            aria-label="Mirror draw left and right"
+            aria-pressed={symmetry.horizontal}
+            className={cn('tool-btn qtip qtip-right', symmetry.horizontal && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark')}
+          >
+            <FlipHorizontal2 className="h-[18px] w-[18px]" strokeWidth={2.1} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSymmetry((s) => ({ ...s, vertical: !s.vertical }))}
+            data-tip={symmetry.vertical ? 'Mirror draw T↕B · On' : 'Mirror draw T↕B · Off'}
+            aria-label="Mirror draw top and bottom"
+            aria-pressed={symmetry.vertical}
+            className={cn('tool-btn qtip qtip-right', symmetry.vertical && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark')}
+          >
+            <FlipVertical2 className="h-[18px] w-[18px]" strokeWidth={2.1} />
+          </button>
+          <span className="my-1.5 h-px w-7 bg-line" />
           <button type="button" onClick={() => zoom(1)} className="tool-btn qtip qtip-right" data-tip="Zoom in · +" aria-label="Zoom in">
             <ZoomIn className="h-[18px] w-[18px]" strokeWidth={2.1} />
           </button>
@@ -3204,6 +3244,7 @@ function EditorPage() {
               onPasteAt={handlePasteAt}
               onColorWand={handleColorWand}
               onLiveStroke={setLiveStroke}
+              symmetry={symmetry}
               onContextMenu={({ clientX, clientY, cell }) => {
                 setViewOpen(false);
                 setArrangeOpen(false);
@@ -3316,6 +3357,7 @@ function EditorPage() {
                 selectionLabel={selectionSummary}
                 onMoveSelectionToLayer={moveSelectionToNewLayer}
                 onCopySelectionToLayer={copySelectionToNewLayer}
+                onNotify={notify}
                 embedded
               />
             </SidebarAccordion>
@@ -3354,6 +3396,18 @@ function EditorPage() {
           <span className="hidden text-ink-soft/60 md:inline"> · {toolHint[tool]}</span>
         </span>
         <span className="hidden shrink-0 items-center gap-2.5 sm:flex">
+          {(symmetry.horizontal || symmetry.vertical) && (
+            <>
+              <span className="font-semibold text-teal-dark">
+                {symmetry.horizontal && symmetry.vertical
+                  ? '4-way mirror'
+                  : symmetry.horizontal
+                    ? 'Mirror L↔R'
+                    : 'Mirror T↕B'}
+              </span>
+              <span className="text-ink-soft/40">·</span>
+            </>
+          )}
           <span title="Active layer">layer {activeLayer.name}</span>
           <span className="text-ink-soft/40">·</span>
           <span>

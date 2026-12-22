@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
+  ArrowDownToLine,
   Check,
   ChevronDown,
   ChevronUp,
@@ -7,6 +8,7 @@ import {
   Eye,
   EyeOff,
   Layers,
+  Layers2,
   Lock,
   LockOpen,
   Pencil,
@@ -15,8 +17,18 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { resolveChartLayers, type ChartOp, type ChartRecord } from '@stitchgrid/core';
+import { flattenLayers, generateLayerId, resolveChartLayers, type ChartLayer, type ChartOp, type ChartRecord } from '@stitchgrid/core';
 import { cn } from '@/lib/utils';
+
+function countLayerStitches(layer: ChartLayer): number {
+  let count = 0;
+  for (const row of layer.cells) {
+    for (const v of row) {
+      if (v >= 0) count++;
+    }
+  }
+  return count;
+}
 
 interface LayersPanelProps {
   doc: ChartRecord;
@@ -30,6 +42,7 @@ interface LayersPanelProps {
   selectionLabel?: string;
   onMoveSelectionToLayer?: () => void;
   onCopySelectionToLayer?: () => void;
+  onNotify?: (text: string, kind?: 'info' | 'success' | 'error') => void;
 }
 
 export function LayersPanel({
@@ -42,11 +55,19 @@ export function LayersPanel({
   selectionLabel,
   onMoveSelectionToLayer,
   onCopySelectionToLayer,
+  onNotify,
 }: LayersPanelProps) {
   const { layers } = resolveChartLayers(doc);
   const active = layers.find((l) => l.id === activeLayerId) ?? layers[layers.length - 1]!;
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
+
+  const stitchCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const layer of layers) map.set(layer.id, countLayerStitches(layer));
+    return map;
+  }, [layers]);
+  const hiddenCount = layers.filter((l) => !l.visible).length;
 
   const startRename = (id: string, name: string) => {
     setEditingId(id);
@@ -58,6 +79,64 @@ export function LayersPanel({
     const name = draftName.trim().slice(0, 60);
     if (name) onOps([{ type: 'layerRename', id: editingId, name }], 'Rename layer');
     setEditingId(null);
+  };
+
+  const handleMergeDown = (layer: ChartLayer, actualIndex: number) => {
+    if (actualIndex <= 0) return;
+    const below = layers[actualIndex - 1]!;
+    if (below.locked) {
+      onNotify?.(`Unlock "${below.name}" before merging "${layer.name}" into it.`, 'error');
+      return;
+    }
+    if (!below.visible) {
+      onNotify?.(`Show "${below.name}" before merging "${layer.name}" into it.`, 'error');
+      return;
+    }
+    const updates: Array<[number, number, string]> = [];
+    if (layer.visible) {
+      for (let r = 0; r < doc.height; r++) {
+        for (let c = 0; c < doc.width; c++) {
+          const idx = layer.cells[r]?.[c] ?? -1;
+          if (idx >= 0) {
+            const colorId = doc.palette[idx]?.id;
+            if (colorId) updates.push([r + 1, c + 1, colorId]);
+          }
+        }
+      }
+    }
+    const ops: ChartOp[] = [];
+    if (updates.length > 0) ops.push({ type: 'set', layerId: below.id, cells: updates });
+    ops.push({ type: 'layerRemove', id: layer.id });
+    ops.push({ type: 'layerActivate', id: below.id });
+    onOps(ops, `Merge ${layer.name} into ${below.name}`);
+    onNotify?.(`Merged "${layer.name}" into "${below.name}".`, 'success');
+  };
+
+  const handleFlatten = () => {
+    if (layers.length <= 1) return;
+    const flat = flattenLayers(layers, doc.width, doc.height);
+    const cells: Array<[number, number, string]> = [];
+    for (let r = 0; r < doc.height; r++) {
+      for (let c = 0; c < doc.width; c++) {
+        const idx = flat[r]?.[c] ?? -1;
+        if (idx >= 0) {
+          const colorId = doc.palette[idx]?.id;
+          if (colorId) cells.push([r + 1, c + 1, colorId]);
+        }
+      }
+    }
+    const newId = generateLayerId(layers.map((l) => l.id));
+    const ops: ChartOp[] = [{ type: 'layerAdd', id: newId, name: 'Base' }];
+    if (cells.length > 0) ops.push({ type: 'set', layerId: newId, cells });
+    for (const old of layers) ops.push({ type: 'layerRemove', id: old.id });
+    ops.push({ type: 'layerActivate', id: newId });
+    onOps(ops, hiddenCount > 0 ? 'Flatten visible layers' : 'Flatten all layers');
+    onNotify?.(
+      hiddenCount > 0
+        ? `Flattened visible layers into Base (${hiddenCount} hidden dropped · ⌘Z to undo).`
+        : 'Flattened all layers into Base.',
+      'success',
+    );
   };
 
   // Display top-to-bottom; the model stores layers bottom-to-top.
@@ -142,6 +221,7 @@ export function LayersPanel({
         {display.map(({ layer, index }) => {
           const isActive = layer.id === active.id;
           const isEditing = editingId === layer.id;
+          const count = stitchCounts.get(layer.id) ?? 0;
           return (
             <div
               key={layer.id}
@@ -206,10 +286,13 @@ export function LayersPanel({
                     e.stopPropagation();
                     startRename(layer.id, layer.name);
                   }}
-                  className="min-w-0 flex-1 truncate text-left text-[12px] font-semibold text-ink"
-                  title="Double-click to rename"
+                  className="flex min-w-0 flex-1 items-baseline gap-1.5 truncate text-left text-[12px] font-semibold text-ink"
+                  title={`${layer.name} · ${count} ${count === 1 ? 'stitch' : 'stitches'} · double-click to rename`}
                 >
-                  {layer.name}
+                  <span className="truncate">{layer.name}</span>
+                  <span className={cn('shrink-0 text-[10px] font-medium tabular-nums', count === 0 ? 'text-ink-soft/45' : 'text-ink-soft/75')}>
+                    {count === 0 ? 'empty' : count}
+                  </span>
                   {!layer.visible && <span className="ml-1.5 text-[10px] font-medium text-ink-soft">(hidden)</span>}
                 </button>
               )}
@@ -228,6 +311,20 @@ export function LayersPanel({
                   >
                     <Pencil className="h-3 w-3" />
                   </button>
+                  {index > 0 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleMergeDown(layer, index);
+                      }}
+                      title={`Merge ${layer.name} down into ${layers[index - 1]!.name}`}
+                      aria-label={`Merge ${layer.name} down`}
+                      className="icon-btn h-7 w-7 shrink-0 text-ink-soft/70 hover:bg-teal-soft hover:text-teal-dark"
+                    >
+                      <ArrowDownToLine className="h-3 w-3" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={index >= layers.length - 1}
@@ -260,6 +357,22 @@ export function LayersPanel({
           );
         })}
       </div>
+
+      {layers.length > 1 && (
+        <button
+          type="button"
+          onClick={handleFlatten}
+          className="flex h-7 w-full items-center justify-center gap-1.5 rounded-lg border border-line bg-paper/70 px-2 text-[11px] font-semibold text-ink-soft transition hover:border-ink/30 hover:bg-white hover:text-ink cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+          title={
+            hiddenCount > 0
+              ? `Combine all visible layers into one Base layer (${hiddenCount} hidden dropped, undoable)`
+              : 'Combine all layers into one Base layer (undoable)'
+          }
+        >
+          <Layers2 className="h-3.5 w-3.5" />
+          {hiddenCount > 0 ? `Flatten visible (${hiddenCount} hidden)` : 'Flatten all layers'}
+        </button>
+      )}
 
       <p className="text-[10.5px] leading-relaxed text-ink-soft">
         Drawing edits the active layer; empty cells stay transparent so lower layers show through. Hidden layers are skipped in renders and exports.
