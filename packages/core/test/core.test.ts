@@ -646,3 +646,111 @@ describe('image import helpers', () => {
     }
   });
 });
+
+describe('layers', () => {
+  test('charts start with a Base layer and drawing targets the active layer', () => {
+    const doc = makeDoc();
+    expect(doc.layers).toHaveLength(1);
+    expect(doc.activeLayerId).toBe('base');
+    expect(doc.layers![0]).toMatchObject({ id: 'base', name: 'Base', visible: true, locked: false });
+
+    const out = applyOps(doc, [
+      { type: 'set', cells: [[1, 1, 'red'], [1, 2, 'red']] },
+      { type: 'layerAdd', id: 'detail', name: 'Detail' },
+      { type: 'set', cells: [[1, 1, 'blue']] },
+    ]);
+    expect(out.activeLayerId).toBe('detail');
+    expect(out.layers).toHaveLength(2);
+    expect(out.layers![0]!.cells[0]![0]).toBe(0); // red kept on Base
+    expect(out.layers![0]!.cells[0]![1]).toBe(0);
+    expect(out.layers![1]!.cells[0]![0]).toBe(4); // blue on Detail
+    // composite: top non-empty cell wins, transparent top falls through to Base
+    expect(out.cells[0]![0]).toBe(4);
+    expect(out.cells[0]![1]).toBe(0);
+  });
+
+  test('visibility and reorder drive the flattened composite', () => {
+    const withLayers = applyOps(makeDoc(), [
+      { type: 'layerAdd', id: 'top', name: 'Top' },
+      { type: 'set', cells: [[1, 1, 'blue']] },
+      { type: 'layerAdd', id: 'mid', name: 'Mid' },
+      { type: 'set', cells: [[1, 1, 'green']] },
+    ]);
+    expect(withLayers.cells[0]![0]).toBe(3); // mid is above top because added later
+    const hidden = applyOps(withLayers, [{ type: 'layerUpdate', id: 'mid', visible: false }]);
+    expect(hidden.cells[0]![0]).toBe(4); // falls through to top
+    const reordered = applyOps(hidden, [
+      { type: 'layerUpdate', id: 'mid', visible: true },
+      { type: 'layerReorder', id: 'mid', toIndex: 0 },
+    ]);
+    expect(reordered.layers!.map((l) => l.id)).toEqual(['mid', 'base', 'top']);
+    expect(reordered.cells[0]![0]).toBe(4); // top now above mid
+  });
+
+  test('locked and hidden layers reject edits, allLayers bypasses targeting', () => {
+    const base = applyOps(makeDoc(), [
+      { type: 'layerAdd', id: 'top', name: 'Top' },
+      { type: 'set', cells: [[1, 1, 'blue']] },
+      { type: 'layerUpdate', id: 'top', locked: true },
+    ]);
+    expect(() => applyOps(base, [{ type: 'set', cells: [[1, 2, 'red']] }])).toThrow(/locked/);
+    expect(() => applyOps(base, [{ type: 'set', layerId: 'base', cells: [[1, 2, 'red']] }])).not.toThrow();
+    const unlocked = applyOps(base, [{ type: 'layerUpdate', id: 'top', locked: false }]);
+    const hidden = applyOps(unlocked, [{ type: 'layerUpdate', id: 'top', visible: false }]);
+    expect(() => applyOps(hidden, [{ type: 'set', layerId: 'top', cells: [[1, 2, 'red']] }])).toThrow(/hidden/);
+    // allLayers moves both Base and Top
+    const both = applyOps(unlocked, [
+      { type: 'set', layerId: 'base', cells: [[2, 2, 'red']] },
+      { type: 'moveRegion', row1: 1, col1: 1, row2: 2, col2: 2, dRow: 1, dCol: 1, allLayers: true },
+    ]);
+    expect(both.layers!.find((l) => l.id === 'base')!.cells[2]![2]).toBe(0);
+    expect(both.layers!.find((l) => l.id === 'top')!.cells[1]![1]).toBe(4);
+    expect(both.cells[1]![1]).toBe(4);
+    expect(both.cells[2]![2]).toBe(0);
+  });
+
+  test('canvas ops, palette removal and layer lifecycle apply consistently', () => {
+    const doc = applyOps(makeDoc(), [
+      { type: 'set', cells: [[1, 1, 'red']] },
+      { type: 'layerDuplicate', id: 'base', name: 'Copy' },
+      { type: 'set', cells: [[1, 2, 'blue']] },
+    ]);
+    expect(doc.layers).toHaveLength(2);
+    expect(doc.activeLayerId).toBe(doc.layers![1]!.id);
+    expect(doc.layers!.map((l) => l.name)).toEqual(['Base', 'Copy']);
+
+    const shifted = applyOps(doc, [{ type: 'shift', dRow: 1, dCol: 1 }]);
+    expect(shifted.layers![0]!.cells[1]![1]).toBe(0);
+    expect(shifted.layers![1]!.cells[1]![2]).toBe(4);
+
+    const resized = applyOps(shifted, [{ type: 'resize', width: 4, height: 3 }]);
+    expect(resized.layers!.every((l) => l.cells.length === 3 && l.cells[0]!.length === 4)).toBe(true);
+
+    const removedColor = applyOps(resized, [{ type: 'paletteRemove', id: 'red' }]);
+    expect(removedColor.layers![0]!.cells[1]![1]).toBe(-1); // red cells cleared
+    expect(removedColor.layers![1]!.cells[1]![2]).toBe(3); // blue index shifted down
+    expect(removedColor.cells[1]![2]).toBe(3);
+
+    const renamed = applyOps(doc, [{ type: 'layerRename', id: 'base', name: 'Background' }]);
+    expect(renamed.layers![0]!.name).toBe('Background');
+
+    const activated = applyOps(renamed, [{ type: 'layerActivate', id: 'base' }]);
+    expect(activated.activeLayerId).toBe('base');
+
+    const removed = applyOps(activated, [{ type: 'layerRemove', id: doc.layers![1]!.id }]);
+    expect(removed.layers).toHaveLength(1);
+    expect(removed.activeLayerId).toBe('base');
+    expect(() => applyOps(removed, [{ type: 'layerRemove', id: 'base' }])).toThrow(/at least one layer/);
+  });
+
+  test('old charts without layers are treated as a single Base layer', () => {
+    const legacy = { ...makeDoc() };
+    delete legacy.layers;
+    delete legacy.activeLayerId;
+    const out = applyOps(legacy, [{ type: 'set', cells: [[1, 1, 'red']] }, { type: 'layerAdd', name: 'Top' }]);
+    expect(out.layers).toHaveLength(2);
+    expect(out.layers![0]!.id).toBe('base');
+    expect(out.layers![0]!.cells[0]![0]).toBe(0);
+    expect(out.activeLayerId).toBe(out.layers![1]!.id);
+  });
+});

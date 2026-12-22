@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS charts (
   height INTEGER NOT NULL,
   palette TEXT NOT NULL,
   cells TEXT NOT NULL,
+  layers TEXT,
+  active_layer_id TEXT,
   gauge TEXT,
   pattern TEXT,
   version INTEGER NOT NULL DEFAULT 1,
@@ -101,6 +103,8 @@ export function createDb(path: string) {
   // Lightweight forward-compatible migrations for existing local databases.
   ensureColumn(sqlite, 'charts', 'gauge', 'TEXT');
   ensureColumn(sqlite, 'charts', 'pattern', 'TEXT');
+  ensureColumn(sqlite, 'charts', 'layers', 'TEXT');
+  ensureColumn(sqlite, 'charts', 'active_layer_id', 'TEXT');
   ensureColumn(sqlite, 'projects', 'gauge', 'TEXT');
   ensureColumn(sqlite, 'charts', 'owner_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE');
   ensureColumn(sqlite, 'projects', 'owner_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE');

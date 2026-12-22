@@ -1,7 +1,7 @@
 import { CRAFTS, CRAFT_IDS, SYMBOL_POOL, getDefaultPalette, isCraftId } from './presets.ts';
 import { normalizeGauge } from './gauge.ts';
 import { ChartError, LIMITS } from './types.ts';
-import type { ChartDoc, CraftId, GaugeSpec, PaletteColor, PatternSettings, StitchSpec } from './types.ts';
+import type { ChartDoc, ChartLayer, CraftId, GaugeSpec, PaletteColor, PatternSettings, StitchSpec } from './types.ts';
 
 /* ------------------------------------------------------------------ */
 /* Palette & validation helpers                                        */
@@ -184,6 +184,91 @@ export function createEmptyCells(width: number, height: number): number[][] {
   return Array.from({ length: height }, () => Array.from({ length: width }, () => -1));
 }
 
+export const BASE_LAYER_ID = 'base';
+
+/* ------------------------------------------------------------------ */
+/* Layers                                                              */
+/* ------------------------------------------------------------------ */
+
+export function baseLayer(cells: number[][], id = BASE_LAYER_ID, name = 'Base'): ChartLayer {
+  return { id, name, visible: true, locked: false, cells: cells.map((row) => row.slice()) };
+}
+
+export function generateLayerId(used: Iterable<string> = []): string {
+  const taken = new Set(used);
+  for (;;) {
+    const bytes = new Uint8Array(4);
+    crypto.getRandomValues(bytes);
+    let out = '';
+    for (const b of bytes) out += ID_ALPHABET[b % ID_ALPHABET.length];
+    const id = `layer-${out}`;
+    if (!taken.has(id)) return id;
+  }
+}
+
+/** Flatten layers bottom-to-top: topmost visible non-empty cell wins. */
+export function flattenLayers(layers: ChartLayer[], width: number, height: number): number[][] {
+  const out = createEmptyCells(width, height);
+  for (const layer of layers) {
+    if (!layer.visible) continue;
+    for (let r = 0; r < height; r++) {
+      const row = layer.cells[r];
+      if (!row) continue;
+      const outRow = out[r]!;
+      for (let c = 0; c < width; c++) {
+        const v = row[c];
+        if (v !== undefined && v >= 0) outRow[c] = v;
+      }
+    }
+  }
+  return out;
+}
+
+/** Resolve a chart's editable layers + active id, materializing a Base layer for old charts. */
+export function resolveChartLayers(doc: Pick<ChartDoc, 'cells' | 'layers' | 'activeLayerId'>): {
+  layers: ChartLayer[];
+  activeLayerId: string;
+} {
+  const layers: ChartLayer[] =
+    doc.layers && doc.layers.length > 0
+      ? doc.layers.map((layer, idx) => ({
+          id: typeof layer.id === 'string' && layer.id ? layer.id : `layer-${idx + 1}`,
+          name: typeof layer.name === 'string' && layer.name ? layer.name : idx === 0 ? 'Base' : `Layer ${idx + 1}`,
+          visible: layer.visible !== false,
+          locked: layer.locked === true,
+          cells: layer.cells.map((row) => row.slice()),
+        }))
+      : [baseLayer(doc.cells)];
+  const activeLayerId =
+    doc.activeLayerId && layers.some((l) => l.id === doc.activeLayerId)
+      ? doc.activeLayerId
+      : layers[layers.length - 1]!.id;
+  return { layers, activeLayerId };
+}
+
+/** Validate layers passed through PUT /state or snapshots. */
+export function validateChartLayers(input: unknown, width: number, height: number, paletteSize: number): ChartLayer[] {
+  if (!Array.isArray(input) || input.length === 0) {
+    throw new ChartError('layers must be a non-empty array of { id, name, visible?, locked?, cells } objects.');
+  }
+  const usedIds = new Set<string>();
+  return input.map((raw, idx) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new ChartError(`layers[${idx}] must be an object with id, name and cells.`);
+    }
+    const r = raw as Record<string, unknown>;
+    const id = r.id === undefined || r.id === null || String(r.id).trim() === '' ? `layer-${idx + 1}` : String(r.id).trim();
+    if (id.length > 60) throw new ChartError(`layers[${idx}].id must be 60 characters or fewer.`);
+    if (usedIds.has(id)) throw new ChartError(`Duplicate layer id "${id}".`);
+    usedIds.add(id);
+    const rawName = r.name === undefined || r.name === null ? '' : String(r.name).trim();
+    const name = (rawName || (idx === 0 ? 'Base' : `Layer ${idx + 1}`)).slice(0, 60);
+    if (r.cells === undefined) throw new ChartError(`layers[${idx}] ("${name}") needs a cells matrix.`);
+    const cells = validateCells(r.cells as number[][], width, height, paletteSize);
+    return { id, name, visible: r.visible !== false, locked: r.locked === true, cells };
+  });
+}
+
 function assertSide(value: unknown, label: string): number {
   if (typeof value !== 'number' || !Number.isInteger(value)) {
     throw new ChartError(`${label} must be a whole number between ${LIMITS.minSide} and ${LIMITS.maxSide}.`);
@@ -343,6 +428,8 @@ export function createChartDoc(input: CreateChartInput): ChartDoc {
     height,
     palette,
     cells,
+    layers: [baseLayer(cells)],
+    activeLayerId: BASE_LAYER_ID,
     version: 1,
     gauge: normalizeGauge(input.gauge ?? null),
     pattern: normalizePattern(input.pattern),
@@ -353,21 +440,28 @@ export function createChartDoc(input: CreateChartInput): ChartDoc {
 /* Ops                                                                 */
 /* ------------------------------------------------------------------ */
 
+type LayerTarget = {
+  /** Target layer id. Defaults to the chart's activeLayerId. */
+  layerId?: string;
+  /** Apply this operation to every layer (used by structural row/column shifts). */
+  allLayers?: boolean;
+};
+
 export type ChartOp =
-  | { type: 'set'; cells: Array<[number, number, string | null]> }
-  | { type: 'clear'; row1: number; col1: number; row2: number; col2: number }
-  | { type: 'rect'; row1: number; col1: number; row2: number; col2: number; color: string; outline?: boolean }
-  | { type: 'fill'; row: number; col: number; color: string }
-  | { type: 'line'; row1: number; col1: number; row2: number; col2: number; color: string }
-  | { type: 'stamp'; row: number; col: number; pattern: string[]; mapping?: Record<string, string | null> }
-  | { type: 'replaceColor'; from: string; to: string | null }
-  | { type: 'swapColors'; a: string; b: string }
+  | ({ type: 'set'; cells: Array<[number, number, string | null]> } & LayerTarget)
+  | ({ type: 'clear'; row1: number; col1: number; row2: number; col2: number } & LayerTarget)
+  | ({ type: 'rect'; row1: number; col1: number; row2: number; col2: number; color: string; outline?: boolean } & LayerTarget)
+  | ({ type: 'fill'; row: number; col: number; color: string } & LayerTarget)
+  | ({ type: 'line'; row1: number; col1: number; row2: number; col2: number; color: string } & LayerTarget)
+  | ({ type: 'stamp'; row: number; col: number; pattern: string[]; mapping?: Record<string, string | null> } & LayerTarget)
+  | ({ type: 'replaceColor'; from: string; to: string | null } & LayerTarget)
+  | ({ type: 'swapColors'; a: string; b: string } & LayerTarget)
   | { type: 'shift'; dRow: number; dCol: number }
   | { type: 'flip'; axis: 'horizontal' | 'vertical' }
-  | { type: 'moveRegion'; row1: number; col1: number; row2: number; col2: number; dRow: number; dCol: number; copy?: boolean }
-  | { type: 'flipRegion'; row1: number; col1: number; row2: number; col2: number; axis: 'horizontal' | 'vertical' }
-  | { type: 'rotateRegion'; row1: number; col1: number; row2: number; col2: number; direction: 'cw' | 'ccw' }
-  | {
+  | ({ type: 'moveRegion'; row1: number; col1: number; row2: number; col2: number; dRow: number; dCol: number; copy?: boolean } & LayerTarget)
+  | ({ type: 'flipRegion'; row1: number; col1: number; row2: number; col2: number; axis: 'horizontal' | 'vertical' } & LayerTarget)
+  | ({ type: 'rotateRegion'; row1: number; col1: number; row2: number; col2: number; direction: 'cw' | 'ccw' } & LayerTarget)
+  | ({
       type: 'tileRegion';
       row1: number;
       col1: number;
@@ -379,11 +473,18 @@ export type ChartOp =
       repeatRows?: number;
       gapCols?: number;
       gapRows?: number;
-    }
+    } & LayerTarget)
   | { type: 'resize'; width: number; height: number; offsetRow?: number; offsetCol?: number }
   | { type: 'paletteAdd'; color: PaletteInputColor }
   | { type: 'paletteUpdate'; id: string; name?: string; hex?: string; symbol?: string; stitch?: StitchSpec | null }
-  | { type: 'paletteRemove'; id: string };
+  | { type: 'paletteRemove'; id: string }
+  | { type: 'layerAdd'; id?: string; name?: string }
+  | { type: 'layerDuplicate'; id?: string; name?: string }
+  | { type: 'layerRename'; id?: string; name: string }
+  | { type: 'layerUpdate'; id?: string; visible?: boolean; locked?: boolean }
+  | { type: 'layerRemove'; id?: string }
+  | { type: 'layerReorder'; id?: string; toIndex: number }
+  | { type: 'layerActivate'; id: string };
 
 function intOrThrow(value: unknown, label: string): number {
   if (typeof value !== 'number' || !Number.isInteger(value)) {
@@ -414,10 +515,74 @@ function assertCell(doc: ChartDoc, row: number, col: number) {
 interface Work {
   doc: ChartDoc;
   palette: PaletteColor[];
+  layers: ChartLayer[];
+  activeLayerId: string;
+  /** Scratch reference to the cells matrix currently being edited. */
   cells: number[][];
 }
 
+const EDIT_OP_TYPES = new Set<string>([
+  'set',
+  'clear',
+  'rect',
+  'fill',
+  'line',
+  'stamp',
+  'replaceColor',
+  'swapColors',
+  'moveRegion',
+  'flipRegion',
+  'rotateRegion',
+  'tileRegion',
+]);
+
+function layerById(work: Work, id: unknown): ChartLayer {
+  const raw = id === undefined || id === null || String(id).trim() === '' ? work.activeLayerId : String(id).trim();
+  const layer = work.layers.find((l) => l.id === raw);
+  if (!layer) {
+    throw new ChartError(
+      `Unknown layer "${raw}". Available layers: ${work.layers.map((l) => `${l.id} ("${l.name}")`).join(', ')}.`,
+    );
+  }
+  return layer;
+}
+
+function resolveEditTargets(work: Work, op: ChartOp & LayerTarget): ChartLayer[] {
+  if (op.allLayers === true) return work.layers;
+  if (op.layerId !== undefined && typeof op.layerId !== 'string') {
+    throw new ChartError(`${op.type}: "layerId" must be a string.`);
+  }
+  const layer = layerById(work, op.layerId);
+  if (layer.locked) throw new ChartError(`Layer "${layer.name}" is locked. Unlock it before editing.`);
+  if (!layer.visible) throw new ChartError(`Layer "${layer.name}" is hidden. Show it before editing.`);
+  return [layer];
+}
+
+function uniqueLayerName(work: Work, base: string): string {
+  const names = new Set(work.layers.map((l) => l.name));
+  if (!names.has(base)) return base.slice(0, 60);
+  let n = 2;
+  while (names.has(`${base} ${n}`)) n++;
+  return `${base} ${n}`.slice(0, 60);
+}
+
 function applyOne(work: Work, op: ChartOp, opIndex: number): void {
+  if (!op || typeof op !== 'object' || typeof (op as { type?: unknown }).type !== 'string') {
+    throw new ChartError(`Op #${opIndex + 1} must be an object with a "type" field.`);
+  }
+  if (EDIT_OP_TYPES.has(op.type)) {
+    const targets = resolveEditTargets(work, op as ChartOp & LayerTarget);
+    for (const layer of targets) {
+      work.cells = layer.cells;
+      applyOneRaw(work, op, opIndex);
+      layer.cells = work.cells;
+    }
+    return;
+  }
+  applyOneRaw(work, op, opIndex);
+}
+
+function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
   if (!op || typeof op !== 'object' || typeof (op as { type?: unknown }).type !== 'string') {
     throw new ChartError(`Op #${opIndex + 1} must be an object with a "type" field.`);
   }
@@ -544,25 +709,29 @@ function applyOne(work: Work, op: ChartOp, opIndex: number): void {
     case 'shift': {
       const dRow = intOrThrow(op.dRow, 'dRow');
       const dCol = intOrThrow(op.dCol, 'dCol');
-      const next = createEmptyCells(width, height);
-      for (let r = 0; r < height; r++) {
-        for (let c = 0; c < width; c++) {
-          const nr = r + dRow;
-          const nc = c + dCol;
-          if (nr >= 0 && nr < height && nc >= 0 && nc < width) next[nr]![nc] = work.cells[r]![c]!;
+      for (const layer of work.layers) {
+        const next = createEmptyCells(width, height);
+        for (let r = 0; r < height; r++) {
+          for (let c = 0; c < width; c++) {
+            const nr = r + dRow;
+            const nc = c + dCol;
+            if (nr >= 0 && nr < height && nc >= 0 && nc < width) next[nr]![nc] = layer.cells[r]![c]!;
+          }
         }
+        layer.cells = next;
       }
-      work.cells = next;
       return;
     }
     case 'flip': {
       if (op.axis !== 'horizontal' && op.axis !== 'vertical') {
         throw new ChartError('flip: "axis" must be "horizontal" (left↔right) or "vertical" (top↔bottom).');
       }
-      if (op.axis === 'horizontal') {
-        work.cells = work.cells.map((row) => [...row].reverse());
-      } else {
-        work.cells = [...work.cells].reverse().map((row) => [...row]);
+      for (const layer of work.layers) {
+        if (op.axis === 'horizontal') {
+          layer.cells = layer.cells.map((row) => [...row].reverse());
+        } else {
+          layer.cells = [...layer.cells].reverse().map((row) => [...row]);
+        }
       }
       return;
     }
@@ -683,15 +852,17 @@ function applyOne(work: Work, op: ChartOp, opIndex: number): void {
       // Adding rows above = height + n with offsetRow: n · removing top rows = height − n with offsetRow: −n.
       const offR = op.offsetRow === undefined ? 0 : intOrThrow(op.offsetRow, 'offsetRow');
       const offC = op.offsetCol === undefined ? 0 : intOrThrow(op.offsetCol, 'offsetCol');
-      const next = createEmptyCells(newW, newH);
-      for (let r = 0; r < height; r++) {
-        for (let c = 0; c < width; c++) {
-          const nr = r + offR;
-          const nc = c + offC;
-          if (nr >= 0 && nr < newH && nc >= 0 && nc < newW) next[nr]![nc] = work.cells[r]![c]!;
+      for (const layer of work.layers) {
+        const next = createEmptyCells(newW, newH);
+        for (let r = 0; r < height; r++) {
+          for (let c = 0; c < width; c++) {
+            const nr = r + offR;
+            const nc = c + offC;
+            if (nr >= 0 && nr < newH && nc >= 0 && nc < newW) next[nr]![nc] = layer.cells[r]![c]!;
+          }
         }
+        layer.cells = next;
       }
-      work.cells = next;
       work.doc.width = newW;
       work.doc.height = newH;
       return;
@@ -766,19 +937,99 @@ function applyOne(work: Work, op: ChartOp, opIndex: number): void {
       if (work.palette.length <= 1) throw new ChartError('paletteRemove: a chart needs at least one color.');
       const idx = resolveColorIndex(work.palette, op.id ?? '');
       work.palette.splice(idx, 1);
-      for (let r = 0; r < height; r++) {
-        for (let c = 0; c < width; c++) {
-          const v = work.cells[r]![c]!;
-          if (v === idx) work.cells[r]![c] = -1;
-          else if (v > idx) work.cells[r]![c] = v - 1;
+      for (const layer of work.layers) {
+        for (let r = 0; r < height; r++) {
+          for (let c = 0; c < width; c++) {
+            const v = layer.cells[r]![c]!;
+            if (v === idx) layer.cells[r]![c] = -1;
+            else if (v > idx) layer.cells[r]![c] = v - 1;
+          }
         }
       }
+      return;
+    }
+    case 'layerAdd': {
+      const usedIds = work.layers.map((l) => l.id);
+      let id: string;
+      if (op.id !== undefined && op.id !== null && String(op.id).trim() !== '') {
+        id = String(op.id).trim().slice(0, 60);
+        if (usedIds.includes(id)) throw new ChartError(`layerAdd: layer id "${id}" already exists.`);
+      } else {
+        id = generateLayerId(usedIds);
+      }
+      const rawName = op.name === undefined || op.name === null ? '' : String(op.name).trim();
+      const name = uniqueLayerName(work, rawName || `Layer ${work.layers.length + 1}`);
+      const layer: ChartLayer = { id, name, visible: true, locked: false, cells: createEmptyCells(width, height) };
+      work.layers.push(layer);
+      work.activeLayerId = id;
+      return;
+    }
+    case 'layerDuplicate': {
+      const source = layerById(work, op.id);
+      const id = generateLayerId(work.layers.map((l) => l.id));
+      const rawName = op.name === undefined || op.name === null ? '' : String(op.name).trim();
+      const name = uniqueLayerName(work, rawName || `${source.name} copy`);
+      const copy: ChartLayer = {
+        id,
+        name,
+        visible: true,
+        locked: false,
+        cells: source.cells.map((row) => row.slice()),
+      };
+      const at = work.layers.indexOf(source);
+      work.layers.splice(at + 1, 0, copy);
+      work.activeLayerId = id;
+      return;
+    }
+    case 'layerRename': {
+      const layer = layerById(work, op.id);
+      const name = String(op.name ?? '').trim();
+      if (!name) throw new ChartError('layerRename: name cannot be empty.');
+      layer.name = name.slice(0, 60);
+      return;
+    }
+    case 'layerUpdate': {
+      const layer = layerById(work, op.id);
+      if (op.visible !== undefined) {
+        if (typeof op.visible !== 'boolean') throw new ChartError('layerUpdate: "visible" must be true or false.');
+        layer.visible = op.visible;
+      }
+      if (op.locked !== undefined) {
+        if (typeof op.locked !== 'boolean') throw new ChartError('layerUpdate: "locked" must be true or false.');
+        layer.locked = op.locked;
+      }
+      return;
+    }
+    case 'layerRemove': {
+      const layer = layerById(work, op.id);
+      if (work.layers.length <= 1) throw new ChartError('layerRemove: a chart needs at least one layer.');
+      const idx = work.layers.indexOf(layer);
+      work.layers.splice(idx, 1);
+      if (work.activeLayerId === layer.id) {
+        work.activeLayerId = work.layers[Math.min(idx, work.layers.length - 1)]!.id;
+      }
+      return;
+    }
+    case 'layerReorder': {
+      const layer = layerById(work, op.id);
+      const toIndex = intOrThrow(op.toIndex, 'toIndex');
+      if (toIndex < 0 || toIndex >= work.layers.length) {
+        throw new ChartError(`layerReorder: toIndex must be between 0 and ${work.layers.length - 1}.`);
+      }
+      const fromIndex = work.layers.indexOf(layer);
+      work.layers.splice(fromIndex, 1);
+      work.layers.splice(toIndex, 0, layer);
+      return;
+    }
+    case 'layerActivate': {
+      const layer = layerById(work, op.id);
+      work.activeLayerId = layer.id;
       return;
     }
     default: {
       const t = (op as { type: string }).type;
       throw new ChartError(
-        `Unknown op type "${t}". Supported ops: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, tileRegion, resize, paletteAdd, paletteUpdate, paletteRemove.`,
+        `Unknown op type "${t}". Supported ops: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, tileRegion, resize, paletteAdd, paletteUpdate, paletteRemove, layerAdd, layerDuplicate, layerRename, layerUpdate, layerRemove, layerReorder, layerActivate.`,
       );
     }
   }
@@ -813,13 +1064,17 @@ export function linePoints(row1: number, col1: number, row2: number, col2: numbe
 /** Apply a batch of ops atomically. Returns a new document (input is not mutated). */
 export function applyOps(doc: ChartDoc, ops: ChartOp[]): ChartDoc {
   if (!Array.isArray(ops)) throw new ChartError('"ops" must be an array of operations.');
+  const resolved = resolveChartLayers(doc);
   const work: Work = {
     doc: { ...doc, palette: doc.palette, cells: doc.cells },
     palette: doc.palette.map((c) => ({ ...c })),
+    layers: resolved.layers,
+    activeLayerId: resolved.activeLayerId,
     cells: doc.cells.map((row) => row.slice()),
   };
   ops.forEach((op, i) => applyOne(work, op, i));
-  return { ...work.doc, palette: work.palette, cells: work.cells };
+  const cells = flattenLayers(work.layers, work.doc.width, work.doc.height);
+  return { ...work.doc, palette: work.palette, cells, layers: work.layers, activeLayerId: work.activeLayerId };
 }
 
 /* ------------------------------------------------------------------ */
