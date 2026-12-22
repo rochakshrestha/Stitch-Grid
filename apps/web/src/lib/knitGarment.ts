@@ -1,0 +1,1197 @@
+import type { ChartRecord } from '@stitchgrid/core';
+import {
+  KNIT_BASE_YARN,
+  STITCH_ASPECT,
+  hash2,
+  luminance,
+  mixHex,
+  renderPomPomCanvas,
+  renderRibFabricCanvas,
+  renderStockinetteGridCanvas,
+  rgba,
+  type KnitPlacement,
+  type YarnStyle,
+} from './knitTile';
+import type { Garment } from '@/components/editor/KnitwearSvg';
+
+export const GARMENT_W = 640;
+export const GARMENT_H = 560;
+
+const SHADOW_INK = '#1d140e';
+const WARM_KEY = '#fff8ea';
+
+const ribCache = new Map<string, HTMLCanvasElement>();
+const pomCache = new Map<string, HTMLCanvasElement>();
+const plainSleeveCache = new Map<string, HTMLCanvasElement>();
+let linenTileCache: HTMLCanvasElement | null = null;
+let filmGrainCache: HTMLCanvasElement | null = null;
+
+function getLinenTile(): HTMLCanvasElement {
+  if (linenTileCache) return linenTileCache;
+  const size = 128;
+  const cv = document.createElement('canvas');
+  cv.width = size;
+  cv.height = size;
+  const ctx = cv.getContext('2d')!;
+  // Delicate alternating linen warp & weft threads with natural slubs
+  for (let y = 0; y < size; y += 2) {
+    const t = hash2(y, 17, 307);
+    ctx.fillStyle = t > 0.5 ? `rgba(255,252,244,${(0.06 + t * 0.06).toFixed(3)})` : `rgba(120,98,72,${(0.03 + t * 0.04).toFixed(3)})`;
+    ctx.fillRect(0, y, size, 1);
+  }
+  for (let x = 0; x < size; x += 2) {
+    const t = hash2(x, 43, 521);
+    ctx.fillStyle = t > 0.5 ? `rgba(255,252,244,${(0.05 + t * 0.05).toFixed(3)})` : `rgba(115,92,68,${(0.03 + t * 0.04).toFixed(3)})`;
+    ctx.fillRect(x, 0, 1, size);
+  }
+  // Tiny organic linen slub flecks
+  for (let i = 0; i < 42; i++) {
+    const sx = hash2(i, 1, 911) * size;
+    const sy = hash2(i, 2, 911) * size;
+    const sl = 4 + hash2(i, 3, 911) * 14;
+    ctx.fillStyle = hash2(i, 4, 911) > 0.5 ? 'rgba(130,104,76,0.065)' : 'rgba(255,252,245,0.07)';
+    if (hash2(i, 5, 911) > 0.5) ctx.fillRect(sx, sy, sl, 1);
+    else ctx.fillRect(sx, sy, 1, sl);
+  }
+  linenTileCache = cv;
+  return cv;
+}
+
+function getFilmGrainTile(): HTMLCanvasElement {
+  if (filmGrainCache) return filmGrainCache;
+  const size = 160;
+  const cv = document.createElement('canvas');
+  cv.width = size;
+  cv.height = size;
+  const ctx = cv.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  for (let i = 0; i < img.data.length; i += 4) {
+    const n = hash2(i, i >> 2, 7771);
+    const bright = n > 0.5 ? 255 : 26;
+    img.data[i] = bright;
+    img.data[i + 1] = bright === 255 ? 250 : 20;
+    img.data[i + 2] = bright === 255 ? 240 : 14;
+    img.data[i + 3] = Math.floor(hash2(i, 99, 7771) * 11);
+  }
+  ctx.putImageData(img, 0, 0);
+  filmGrainCache = cv;
+  return cv;
+}
+
+function getCachedRib(cols: number, rows: number, pw: number, ph: number, baseYarn: string, style: YarnStyle) {
+  const key = `${cols}x${rows}|${pw}x${ph}|${baseYarn.toLowerCase()}|${style}`;
+  let cv = ribCache.get(key);
+  if (!cv) {
+    cv = renderRibFabricCanvas(cols, rows, pw, ph, baseYarn, style);
+    if (ribCache.size > 40) ribCache.clear();
+    ribCache.set(key, cv);
+  }
+  return cv;
+}
+
+function getCachedPom(radiusPx: number, baseYarn: string, style: YarnStyle) {
+  const key = `${radiusPx}|${baseYarn.toLowerCase()}|${style}`;
+  let cv = pomCache.get(key);
+  if (!cv) {
+    cv = renderPomPomCanvas(radiusPx, baseYarn, style);
+    if (pomCache.size > 24) pomCache.clear();
+    pomCache.set(key, cv);
+  }
+  return cv;
+}
+
+function getCachedPlainFabric(cols: number, rows: number, pw: number, ph: number, baseYarn: string, style: YarnStyle) {
+  const key = `plain|${cols}x${rows}|${pw}x${ph}|${baseYarn.toLowerCase()}|${style}`;
+  let cv = plainSleeveCache.get(key);
+  if (!cv) {
+    cv = renderStockinetteGridCanvas(cols, rows, pw, ph, () => baseYarn, baseYarn, style);
+    if (plainSleeveCache.size > 24) plainSleeveCache.clear();
+    plainSleeveCache.set(key, cv);
+  }
+  return cv;
+}
+
+function chartColorAt(doc: ChartRecord, r: number, c: number, baseYarn: string): string {
+  const idx = doc.cells[r]?.[c] ?? -1;
+  if (idx >= 0 && idx < doc.palette.length) return doc.palette[idx]!.hex;
+  return baseYarn;
+}
+
+function samplePlacementHex(
+  doc: ChartRecord,
+  r: number,
+  c: number,
+  cols: number,
+  rows: number,
+  centerR: number,
+  centerC: number,
+  placement: KnitPlacement,
+  baseYarn: string,
+): string {
+  if (placement === 'repeat') {
+    const sr = ((r - Math.round(centerR - doc.height / 2)) % doc.height + doc.height) % doc.height;
+    const sc = ((c - Math.round(centerC - doc.width / 2)) % doc.width + doc.width) % doc.width;
+    return chartColorAt(doc, sr, sc, baseYarn);
+  }
+  const topR = Math.round(centerR - doc.height / 2);
+  if (placement === 'band') {
+    if (r >= topR && r < topR + doc.height) {
+      const sc = ((c - Math.round(centerC - doc.width / 2)) % doc.width + doc.width) % doc.width;
+      return chartColorAt(doc, r - topR, sc, baseYarn);
+    }
+    return baseYarn;
+  }
+  // 'motif' — centered chart surrounded by continuous base yarn
+  const leftC = Math.round(centerC - doc.width / 2);
+  if (r >= topR && r < topR + doc.height && c >= leftC && c < leftC + doc.width) {
+    return chartColorAt(doc, r - topR, c - leftC, baseYarn);
+  }
+  return baseYarn;
+}
+
+/**
+ * Draw subtle outer wool fuzz along a stroked silhouette path so the garment edge
+ * looks softly tactile and woven instead of sharply laser-cut.
+ */
+function strokeEdgeFuzz(
+  ctx: CanvasRenderingContext2D,
+  points: Array<[number, number]>,
+  baseYarn: string,
+  style: YarnStyle,
+  intensity = 1,
+) {
+  ctx.save();
+  ctx.lineCap = 'round';
+  const fuzzCol = mixHex(baseYarn, WARM_KEY, 0.25);
+  const darkCol = mixHex(baseYarn, SHADOW_INK, 0.35);
+  const perSeg = style === 'mohair' ? 5 : style === 'chunky' ? 3 : 2;
+  const maxLen = (style === 'mohair' ? 7.5 : style === 'chunky' ? 4.2 : 2.8) * intensity;
+
+  for (let i = 0; i < points.length - 1; i++) {
+    const [x0, y0] = points[i]!;
+    const [x1, y1] = points[i + 1]!;
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const len = Math.hypot(dx, dy);
+    if (len < 1) continue;
+    const nx = -dy / len;
+    const ny = dx / len;
+    const count = Math.max(1, Math.round((len / 9) * perSeg));
+    for (let k = 0; k < count; k++) {
+      const t = hash2(i, k, 701);
+      const px = x0 + dx * t;
+      const py = y0 + dy * t;
+      const hLen = (0.4 + hash2(i, k, 809) * 0.8) * maxLen;
+      const side = hash2(i, k, 313) > 0.25 ? 1 : -1;
+      const spread = (hash2(i, k, 619) - 0.5) * 1.1;
+      const ang = Math.atan2(ny * side, nx * side) + spread;
+      ctx.strokeStyle = hash2(i, k, 113) > 0.35 ? rgba(fuzzCol, style === 'mohair' ? 0.38 : 0.24) : rgba(darkCol, 0.16);
+      ctx.lineWidth = style === 'mohair' ? 0.75 : 0.65;
+      ctx.beginPath();
+      ctx.moveTo(px, py);
+      ctx.quadraticCurveTo(
+        px + Math.cos(ang + 0.3) * hLen * 0.55,
+        py + Math.sin(ang + 0.3) * hLen * 0.55,
+        px + Math.cos(ang) * hLen,
+        py + Math.sin(ang) * hLen,
+      );
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+
+/**
+ * Draw a fabric canvas warped gently onto a rounded vertical cylinder
+ * (compresses outer left/right columns and optionally adds subtle vertical drape slouch).
+ */
+function drawCylindricalFabric(
+  ctx: CanvasRenderingContext2D,
+  src: HTMLCanvasElement,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+  curveAmount: number, // 0..0.45
+  verticalSag = 0, // slight natural gravity droop in center
+  rippleAmp = 0, // subtle organic wool cloth drape undulation
+) {
+  const strips = Math.max(56, Math.min(160, Math.round(dw / 2.2)));
+  const stripW = dw / strips;
+  for (let i = 0; i < strips; i++) {
+    const u0 = i / strips;
+    const u1 = (i + 1) / strips;
+    const warp = (u: number) => {
+      const s = u * 2 - 1;
+      const asinLike = Math.sin(s * (Math.PI / 2)) * 0.62 + s * 0.38;
+      const mapped = s * (1 - curveAmount) + asinLike * curveAmount;
+      return mapped * 0.5 + 0.5;
+    };
+    const su0 = Math.max(0, Math.min(1, warp(u0)));
+    const su1 = Math.max(0, Math.min(1, warp(u1)));
+    const sx = su0 * src.width;
+    const sw = Math.max(0.5, (su1 - su0) * src.width);
+    const mid = (u0 + u1) * 0.5;
+    const sag = verticalSag * Math.sin(mid * Math.PI);
+    const ripple = rippleAmp * (Math.sin(mid * Math.PI * 3.0 + 0.6) * 0.65 + Math.cos(mid * Math.PI * 5.0 - 0.3) * 0.35);
+    const x = dx + i * stripW;
+    ctx.drawImage(src, sx, 0, sw, src.height, x, dy + sag + ripple, stripW + 0.72, dh);
+  }
+}
+
+/** Draw realistic woven linen photography tabletop with soft diffused window light. */
+function drawStudioBackdrop(ctx: CanvasRenderingContext2D) {
+  const bg = ctx.createLinearGradient(0, 0, GARMENT_W, GARMENT_H);
+  bg.addColorStop(0, '#f8f2e7');
+  bg.addColorStop(0.52, '#ede2cf');
+  bg.addColorStop(1, '#e1d3bc');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, GARMENT_W, GARMENT_H);
+
+  // Subtle woven linen tabletop texture
+  const linen = ctx.createPattern(getLinenTile(), 'repeat');
+  if (linen) {
+    ctx.save();
+    ctx.globalAlpha = 0.88;
+    ctx.fillStyle = linen;
+    ctx.fillRect(0, 0, GARMENT_W, GARMENT_H);
+    ctx.restore();
+  }
+
+  // Soft diffused window light pool from upper-left
+  const key = ctx.createRadialGradient(185, 118, 24, 290, 240, 480);
+  key.addColorStop(0, 'rgba(255,253,246,0.72)');
+  key.addColorStop(0.5, 'rgba(255,250,240,0.20)');
+  key.addColorStop(1, 'rgba(255,250,240,0)');
+  ctx.fillStyle = key;
+  ctx.fillRect(0, 0, GARMENT_W, GARMENT_H);
+
+  // Gentle studio edge falloff
+  const vig = ctx.createRadialGradient(320, 276, 175, 320, 280, 470);
+  vig.addColorStop(0, 'rgba(38,26,14,0)');
+  vig.addColorStop(1, 'rgba(42,28,16,0.16)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, GARMENT_W, GARMENT_H);
+}
+
+/** Subtle unifying photographic camera grain and gentle tonal curve. */
+function applyCameraGrade(ctx: CanvasRenderingContext2D) {
+  const grain = ctx.createPattern(getFilmGrainTile(), 'repeat');
+  if (grain) {
+    ctx.save();
+    ctx.globalAlpha = 0.82;
+    ctx.fillStyle = grain;
+    ctx.fillRect(0, 0, GARMENT_W, GARMENT_H);
+    ctx.restore();
+  }
+}
+
+/** Draw dashed hand-sewn seam welt stitches along a quadratic curve. */
+function drawSeamWelt(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  cx: number,
+  cy: number,
+  x1: number,
+  y1: number,
+  baseYarn: string,
+  width = 2.6,
+) {
+  ctx.save();
+  // Recessed seam shadow groove
+  ctx.strokeStyle = rgba(mixHex(baseYarn, SHADOW_INK, 0.72), 0.34);
+  ctx.lineWidth = width * 2.1;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.quadraticCurveTo(cx, cy, x1, y1);
+  ctx.stroke();
+
+  // Raised seam welt
+  ctx.strokeStyle = rgba(mixHex(baseYarn, WARM_KEY, 0.2), 0.38);
+  ctx.lineWidth = width * 0.65;
+  ctx.beginPath();
+  ctx.moveTo(x0 + 1.2, y0);
+  ctx.quadraticCurveTo(cx + 1.2, cy, x1 + 1.2, y1);
+  ctx.stroke();
+
+  // Tiny interlocking whip-stitches along the seam
+  const steps = 18;
+  ctx.strokeStyle = rgba(mixHex(baseYarn, SHADOW_INK, 0.6), 0.38);
+  ctx.lineWidth = 0.9;
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const mt = 1 - t;
+    const px = mt * mt * x0 + 2 * mt * t * cx + t * t * x1;
+    const py = mt * mt * y0 + 2 * mt * t * cy + t * t * y1;
+    const dx = 2 * mt * (cx - x0) + 2 * t * (x1 - cx);
+    const dy = 2 * mt * (cy - y0) + 2 * t * (y1 - cy);
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len;
+    const ny = dx / len;
+    ctx.beginPath();
+    ctx.moveTo(px - nx * 2.1, py - ny * 2.1);
+    ctx.lineTo(px + nx * 2.1, py + ny * 2.1);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** Add subtle soft diagonal cloth drape crease shadows inside current clip path. */
+function drawFoldCrease(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  radius: number,
+  darkAlpha: number,
+  lightAlpha: number,
+) {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const len = Math.hypot(dx, dy) || 1;
+  const nx = -dy / len;
+  const ny = dx / len;
+
+  const g = ctx.createLinearGradient(x0 - nx * radius, y0 - ny * radius, x0 + nx * radius, y0 + ny * radius);
+  g.addColorStop(0, 'rgba(0,0,0,0)');
+  g.addColorStop(0.36, `rgba(26,16,8,${darkAlpha})`);
+  g.addColorStop(0.55, `rgba(255,248,236,${lightAlpha})`);
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.save();
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(x0 - nx * radius, y0 - ny * radius);
+  ctx.lineTo(x1 - nx * radius, y1 - ny * radius);
+  ctx.lineTo(x1 + nx * radius, y1 + ny * radius);
+  ctx.lineTo(x0 + nx * radius, y0 + ny * radius);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+/**
+ * Draw the tailored crewneck knitted sweater with natural draped sleeves,
+ * set-in shoulder seams, cylindrical torso wrap, radial ribbed collar with interior purl
+ * back-neck & woven tag, cinched ribbed hem/cuffs, and realistic studio shadows.
+ */
+function drawSweater(
+  ctx: CanvasRenderingContext2D,
+  doc: ChartRecord,
+  baseYarn: string,
+  style: YarnStyle,
+  placement: KnitPlacement,
+  quality: 'live' | 'modal',
+) {
+  const maxSide = Math.max(doc.width, doc.height);
+  // Target display stitch height (in 640×560 SVG units)
+  const stitchDispH = Math.max(4.6, Math.min(9.4, 152 / Math.max(12, maxSide)));
+  const stitchDispW = stitchDispH * STITCH_ASPECT;
+
+  // Higher internal stitch pixel resolution in modal for crisp 6× wool macro zoom
+  const pxScale = quality === 'modal' ? 2.45 : 1.7;
+  const ph = Math.max(10, Math.min(30, Math.round(stitchDispH * pxScale)));
+  const pw = Math.max(12, Math.round(ph * STITCH_ASPECT));
+
+  // Torso bounding box (in 640×560 logical coordinates)
+  const torsoLeft = 188;
+  const torsoRight = 452;
+  const torsoTop = 88;
+  const torsoBottom = 460;
+  const torsoW = torsoRight - torsoLeft;
+  const torsoH = torsoBottom - torsoTop;
+
+  const torsoCols = Math.ceil(torsoW / stitchDispW) + 2;
+  const torsoRows = Math.ceil(torsoH / stitchDispH) + 2;
+  const centerR = torsoRows * 0.44;
+  const centerC = torsoCols * 0.5;
+
+  // Build torso stockinette canvas with pattern placement
+  const torsoFabric = renderStockinetteGridCanvas(
+    torsoCols,
+    torsoRows,
+    pw,
+    ph,
+    (r, c) => samplePlacementHex(doc, r, c, torsoCols, torsoRows, centerR, centerC, placement, baseYarn),
+    baseYarn,
+    style,
+  );
+
+  // Build sleeve stockinette canvas (plain base wool for motif/band, or tiled pattern for repeat)
+  const sleeveCols = Math.ceil(118 / stitchDispW) + 2;
+  const sleeveRows = Math.ceil(280 / stitchDispH) + 2;
+  const sleeveFabric =
+    placement === 'repeat'
+      ? renderStockinetteGridCanvas(
+          sleeveCols,
+          sleeveRows,
+          pw,
+          ph,
+          (r, c) => chartColorAt(doc, ((r % doc.height) + doc.height) % doc.height, ((c % doc.width) + doc.width) % doc.width, baseYarn),
+          baseYarn,
+          style,
+        )
+      : getCachedPlainFabric(sleeveCols, sleeveRows, pw, ph, baseYarn, style);
+
+  // Build dense 1×1 rib-knit canvas for hem, cuffs, and collar
+  const ribPh = Math.max(12, Math.round(ph * 0.92));
+  const ribPw = Math.max(10, Math.round(ribPh * 0.88));
+  const hemRib = getCachedRib(54, 12, ribPw, ribPh, baseYarn, style);
+  const cuffRib = getCachedRib(26, 10, ribPw, ribPh, baseYarn, style);
+  const neckRib = getCachedRib(18, 8, ribPw, ribPh, baseYarn, style);
+
+  // Organic garment paths
+  const leftSleevePath = (c: CanvasRenderingContext2D) => {
+    c.beginPath();
+    c.moveTo(202, 118); // shoulder top
+    c.bezierCurveTo(164, 126, 134, 152, 104, 214); // outer upper shoulder -> outer arm
+    c.bezierCurveTo(78, 270, 56, 336, 44, 388); // outer forearm -> wrist
+    c.quadraticCurveTo(78, 405, 112, 402); // wrist cuff line
+    c.bezierCurveTo(132, 344, 154, 286, 178, 240); // inner forearm -> elbow
+    c.quadraticCurveTo(192, 216, 200, 210); // armpit join
+    c.closePath();
+  };
+
+  const rightSleevePath = (c: CanvasRenderingContext2D) => {
+    c.beginPath();
+    c.moveTo(438, 118);
+    c.bezierCurveTo(476, 126, 506, 152, 536, 214);
+    c.bezierCurveTo(562, 270, 584, 336, 596, 388);
+    c.quadraticCurveTo(562, 405, 528, 402);
+    c.bezierCurveTo(508, 344, 486, 286, 462, 240);
+    c.quadraticCurveTo(448, 216, 440, 210);
+    c.closePath();
+  };
+
+  const torsoPath = (c: CanvasRenderingContext2D) => {
+    c.beginPath();
+    c.moveTo(256, 98); // left neck base
+    c.quadraticCurveTo(222, 108, 198, 118); // left shoulder slope
+    c.bezierCurveTo(194, 158, 195, 192, 198, 214); // left armhole drop
+    c.bezierCurveTo(195, 292, 193, 366, 200, 448); // left torso subtle taper/blouse
+    c.quadraticCurveTo(202, 462, 212, 466);
+    c.quadraticCurveTo(320, 476, 428, 466); // slight curved lower waist edge
+    c.quadraticCurveTo(438, 462, 440, 448);
+    c.bezierCurveTo(447, 366, 445, 292, 442, 214); // right torso
+    c.bezierCurveTo(445, 192, 446, 158, 442, 118); // right armhole
+    c.quadraticCurveTo(418, 108, 384, 98); // right shoulder slope
+    c.quadraticCurveTo(320, 126, 256, 98); // neck scoop dip
+    c.closePath();
+  };
+
+  const hemPath = (c: CanvasRenderingContext2D) => {
+    c.beginPath();
+    c.moveTo(203, 434);
+    c.quadraticCurveTo(320, 444, 437, 434);
+    c.lineTo(431, 480);
+    c.quadraticCurveTo(429, 490, 418, 492);
+    c.quadraticCurveTo(320, 502, 222, 492);
+    c.quadraticCurveTo(211, 490, 209, 480);
+    c.closePath();
+  };
+
+  const leftCuffPath = (c: CanvasRenderingContext2D) => {
+    c.beginPath();
+    c.moveTo(48, 370);
+    c.quadraticCurveTo(82, 386, 115, 385);
+    c.lineTo(106, 416);
+    c.quadraticCurveTo(103, 423, 94, 423);
+    c.quadraticCurveTo(70, 422, 49, 409);
+    c.quadraticCurveTo(41, 405, 42, 396);
+    c.closePath();
+  };
+
+  const rightCuffPath = (c: CanvasRenderingContext2D) => {
+    c.beginPath();
+    c.moveTo(592, 370);
+    c.quadraticCurveTo(558, 386, 525, 385);
+    c.lineTo(534, 416);
+    c.quadraticCurveTo(537, 423, 546, 423);
+    c.quadraticCurveTo(570, 422, 591, 409);
+    c.quadraticCurveTo(599, 405, 598, 396);
+    c.closePath();
+  };
+
+  // --- 1. Soft multi-layered studio drop shadow beneath flat-lay sweater ---
+  const castShadow = (fn: (c: CanvasRenderingContext2D) => void, blur: number, ox: number, oy: number, alpha: number) => {
+    ctx.save();
+    ctx.shadowColor = rgba(SHADOW_INK, alpha);
+    ctx.shadowBlur = blur;
+    ctx.shadowOffsetX = ox;
+    ctx.shadowOffsetY = oy;
+    ctx.fillStyle = mixHex(baseYarn, SHADOW_INK, 0.3);
+    fn(ctx);
+    ctx.fill();
+    ctx.restore();
+  };
+
+  castShadow(leftSleevePath, 26, 8, 16, 0.16);
+  castShadow(rightSleevePath, 26, 10, 18, 0.18);
+  castShadow(torsoPath, 30, 8, 18, 0.18);
+  castShadow(hemPath, 20, 4, 12, 0.18);
+
+  // --- 2. Left Sleeve (rotated knit grain flowing down the arm!) ---
+  ctx.save();
+  leftSleevePath(ctx);
+  ctx.clip();
+  ctx.fillStyle = mixHex(baseYarn, SHADOW_INK, 0.15);
+  ctx.fillRect(20, 100, 200, 340);
+
+  ctx.save();
+  ctx.translate(148, 250);
+  ctx.rotate(0.41); // Matches natural downward arm angle
+  drawCylindricalFabric(ctx, sleeveFabric, -62, -165, 124, 330, 0.32, 0);
+  ctx.restore();
+
+  // Cylindrical sleeve lighting (sunlit outer left edge, shaded inner/underarm)
+  const lsLight = ctx.createLinearGradient(68, 210, 186, 262);
+  lsLight.addColorStop(0, rgba(WARM_KEY, 0.18));
+  lsLight.addColorStop(0.32, 'rgba(255,255,255,0)');
+  lsLight.addColorStop(0.75, rgba(SHADOW_INK, 0.14));
+  lsLight.addColorStop(1, rgba(SHADOW_INK, 0.34));
+  ctx.fillStyle = lsLight;
+  ctx.fillRect(20, 100, 200, 340);
+
+  // Soft elbow crease shadow & wrist cinch shadow
+  drawFoldCrease(ctx, 90, 265, 170, 240, 22, 0.12, 0.05);
+  drawFoldCrease(ctx, 118, 308, 152, 290, 18, 0.10, 0.04);
+  const lsCuffAO = ctx.createLinearGradient(75, 360, 88, 396);
+  lsCuffAO.addColorStop(0, 'rgba(0,0,0,0)');
+  lsCuffAO.addColorStop(1, rgba(SHADOW_INK, 0.28));
+  ctx.fillStyle = lsCuffAO;
+  ctx.fillRect(30, 345, 120, 65);
+  // Subtle sleeve shoulder shadow under torso armhole
+  const lsArmShadow = ctx.createLinearGradient(178, 165, 206, 175);
+  lsArmShadow.addColorStop(0, 'rgba(0,0,0,0)');
+  lsArmShadow.addColorStop(1, rgba(SHADOW_INK, 0.26));
+  ctx.fillStyle = lsArmShadow;
+  ctx.fillRect(160, 105, 55, 145);
+  ctx.restore();
+
+  // --- 3. Right Sleeve (mirrored natural downward arm drape!) ---
+  ctx.save();
+  rightSleevePath(ctx);
+  ctx.clip();
+  ctx.fillStyle = mixHex(baseYarn, SHADOW_INK, 0.18);
+  ctx.fillRect(420, 100, 200, 340);
+
+  ctx.save();
+  ctx.translate(492, 250);
+  ctx.rotate(-0.41);
+  drawCylindricalFabric(ctx, sleeveFabric, -62, -165, 124, 330, 0.32, 0);
+  ctx.restore();
+
+  const rsLight = ctx.createLinearGradient(454, 262, 572, 210);
+  rsLight.addColorStop(0, rgba(SHADOW_INK, 0.32));
+  rsLight.addColorStop(0.28, rgba(SHADOW_INK, 0.10));
+  rsLight.addColorStop(0.68, rgba(WARM_KEY, 0.08));
+  rsLight.addColorStop(1, rgba(SHADOW_INK, 0.20));
+  ctx.fillStyle = rsLight;
+  ctx.fillRect(420, 100, 200, 340);
+
+  drawFoldCrease(ctx, 470, 240, 550, 265, 22, 0.12, 0.04);
+  const rsCuffAO = ctx.createLinearGradient(565, 360, 552, 396);
+  rsCuffAO.addColorStop(0, 'rgba(0,0,0,0)');
+  rsCuffAO.addColorStop(1, rgba(SHADOW_INK, 0.30));
+  ctx.fillStyle = rsCuffAO;
+  ctx.fillRect(490, 345, 120, 65);
+  const rsArmShadow = ctx.createLinearGradient(462, 165, 434, 175);
+  rsArmShadow.addColorStop(0, 'rgba(0,0,0,0)');
+  rsArmShadow.addColorStop(1, rgba(SHADOW_INK, 0.28));
+  ctx.fillStyle = rsArmShadow;
+  ctx.fillRect(425, 105, 55, 145);
+  ctx.restore();
+
+  // --- 4. Ribbed Cuffs (cinched & rotated perpendicular to wrist) ---
+  const drawCuff = (clipFn: (c: CanvasRenderingContext2D) => void, cx: number, cy: number, rot: number, shadowDir: number) => {
+    ctx.save();
+    clipFn(ctx);
+    ctx.clip();
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(rot);
+    drawCylindricalFabric(ctx, cuffRib, -42, -26, 84, 52, 0.34, 0);
+    // Cast-on bottom edge shadow + wrist lighting
+    const cg = ctx.createLinearGradient(-42, 0, 42, 0);
+    cg.addColorStop(0, rgba(SHADOW_INK, shadowDir > 0 ? 0.16 : 0.3));
+    cg.addColorStop(0.45, rgba(WARM_KEY, 0.12));
+    cg.addColorStop(1, rgba(SHADOW_INK, shadowDir > 0 ? 0.32 : 0.18));
+    ctx.fillStyle = cg;
+    ctx.fillRect(-44, -28, 88, 56);
+    const edgeG = ctx.createLinearGradient(0, -24, 0, 24);
+    edgeG.addColorStop(0, rgba(SHADOW_INK, 0.32));
+    edgeG.addColorStop(0.22, 'rgba(0,0,0,0)');
+    edgeG.addColorStop(0.75, 'rgba(0,0,0,0)');
+    edgeG.addColorStop(1, rgba(SHADOW_INK, 0.36));
+    ctx.fillStyle = edgeG;
+    ctx.fillRect(-44, -28, 88, 56);
+    ctx.restore();
+    ctx.restore();
+  };
+  drawCuff(leftCuffPath, 78, 398, 0.41, 1);
+  drawCuff(rightCuffPath, 562, 398, -0.41, -1);
+
+  // --- 5. Torso Body (with cylindrical horizontal wrap & natural cloth folds!) ---
+  ctx.save();
+  torsoPath(ctx);
+  ctx.clip();
+  ctx.fillStyle = mixHex(baseYarn, SHADOW_INK, 0.1);
+  ctx.fillRect(torsoLeft - 10, torsoTop - 10, torsoW + 20, torsoH + 20);
+
+  // Draw cylindrically wrapped stockinette torso fabric
+  drawCylindricalFabric(ctx, torsoFabric, torsoLeft, torsoTop, torsoW, torsoH, 0.24, 5.5, 1.4);
+
+  // Broad warm top-left studio lighting + cylindrical side wrap falloff
+  const cylLight = ctx.createLinearGradient(torsoLeft, 0, torsoRight, 0);
+  cylLight.addColorStop(0, rgba(SHADOW_INK, 0.26));
+  cylLight.addColorStop(0.16, rgba(SHADOW_INK, 0.06));
+  cylLight.addColorStop(0.36, rgba(WARM_KEY, 0.14));
+  cylLight.addColorStop(0.65, 'rgba(255,255,255,0)');
+  cylLight.addColorStop(0.86, rgba(SHADOW_INK, 0.10));
+  cylLight.addColorStop(1, rgba(SHADOW_INK, 0.30));
+  ctx.fillStyle = cylLight;
+  ctx.fillRect(torsoLeft, torsoTop, torsoW, torsoH);
+
+  // Subtle vertical body drape lighting (soft chest loft, gentle shadow above ribbed hem)
+  const vLight = ctx.createLinearGradient(0, torsoTop, 0, torsoBottom);
+  vLight.addColorStop(0, rgba(WARM_KEY, 0.12));
+  vLight.addColorStop(0.38, rgba(WARM_KEY, 0.04));
+  vLight.addColorStop(0.76, 'rgba(0,0,0,0)');
+  vLight.addColorStop(1, rgba(SHADOW_INK, 0.24));
+  ctx.fillStyle = vLight;
+  ctx.fillRect(torsoLeft, torsoTop, torsoW, torsoH);
+
+  // Subtle diagonal cloth folds radiating softly from both underarms & mid-torso
+  drawFoldCrease(ctx, 198, 224, 268, 286, 26, 0.09, 0.04);
+  drawFoldCrease(ctx, 442, 224, 372, 286, 26, 0.10, 0.035);
+  drawFoldCrease(ctx, 212, 396, 290, 422, 22, 0.075, 0.035);
+  drawFoldCrease(ctx, 428, 392, 344, 422, 22, 0.085, 0.035);
+
+  // Subtle contact shadow directly under the folded ribbed collar
+  const neckCast = ctx.createRadialGradient(320, 128, 36, 320, 134, 96);
+  neckCast.addColorStop(0, rgba(SHADOW_INK, 0.30));
+  neckCast.addColorStop(0.65, rgba(SHADOW_INK, 0.10));
+  neckCast.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = neckCast;
+  ctx.fillRect(210, 90, 220, 110);
+
+  // Soft transition shadow right above the cinched ribbed hem
+  ctx.save();
+  ctx.strokeStyle = rgba(SHADOW_INK, 0.34);
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.moveTo(200, 435);
+  ctx.quadraticCurveTo(320, 445, 440, 435);
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.restore();
+
+  // --- 6. Raised Set-In Shoulder / Armhole Seam Welts ---
+  drawSeamWelt(ctx, 199, 121, 193, 168, 199, 213, baseYarn, 2.2);
+  drawSeamWelt(ctx, 441, 121, 447, 168, 441, 213, baseYarn, 2.2);
+
+  // --- 7. Ribbed Waistband / Hem (cinched tubular 1×1 rib-knit!) ---
+  ctx.save();
+  hemPath(ctx);
+  ctx.clip();
+  drawCylindricalFabric(ctx, hemRib, 200, 432, 240, 70, 0.28, 5, 1.1);
+  const hemCyl = ctx.createLinearGradient(200, 0, 440, 0);
+  hemCyl.addColorStop(0, rgba(SHADOW_INK, 0.28));
+  hemCyl.addColorStop(0.18, rgba(SHADOW_INK, 0.06));
+  hemCyl.addColorStop(0.42, rgba(WARM_KEY, 0.12));
+  hemCyl.addColorStop(0.8, rgba(SHADOW_INK, 0.08));
+  hemCyl.addColorStop(1, rgba(SHADOW_INK, 0.30));
+  ctx.fillStyle = hemCyl;
+  ctx.fillRect(198, 428, 244, 80);
+
+  const hemV = ctx.createLinearGradient(0, 434, 0, 496);
+  hemV.addColorStop(0, rgba(SHADOW_INK, 0.34));
+  hemV.addColorStop(0.18, rgba(WARM_KEY, 0.10));
+  hemV.addColorStop(0.75, 'rgba(0,0,0,0)');
+  hemV.addColorStop(1, rgba(SHADOW_INK, 0.36));
+  ctx.fillStyle = hemV;
+  ctx.fillRect(198, 428, 244, 80);
+  ctx.restore();
+
+  // Subtle rolled highlight right at top of ribbed hem transition
+  ctx.save();
+  ctx.strokeStyle = rgba(WARM_KEY, 0.24);
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(205, 435.5);
+  ctx.quadraticCurveTo(320, 445.5, 435, 435.5);
+  ctx.stroke();
+  ctx.restore();
+
+  // --- 8. Double-Folded Ribbed Crewneck Collar + Back-Neck Cavity + Woven Tag ---
+  // Outer thick tubular collar ring
+  const outerCollarPath = (c: CanvasRenderingContext2D) => {
+    c.beginPath();
+    c.ellipse(320, 108, 72, 34, 0, 0, Math.PI * 2);
+  };
+  const innerNeckPath = (c: CanvasRenderingContext2D) => {
+    c.beginPath();
+    c.ellipse(320, 106, 54, 22, 0, 0, Math.PI * 2);
+  };
+
+  // Collar drop shadow onto upper chest
+  ctx.save();
+  ctx.shadowColor = rgba(SHADOW_INK, 0.3);
+  ctx.shadowBlur = 9;
+  ctx.shadowOffsetY = 4;
+  ctx.fillStyle = mixHex(baseYarn, SHADOW_INK, 0.3);
+  outerCollarPath(ctx);
+  ctx.fill();
+  ctx.restore();
+
+  // Radially oriented ribbed collar wedges around the crewneck ellipse!
+  ctx.save();
+  outerCollarPath(ctx);
+  ctx.clip();
+  ctx.fillStyle = mixHex(baseYarn, SHADOW_INK, 0.14);
+  ctx.fillRect(240, 66, 160, 88);
+
+  const collarSegments = 36;
+  const ribPairW = Math.max(12, Math.round(ribPw * 2));
+  for (let i = 0; i < collarSegments; i++) {
+    const a0 = (i / collarSegments) * Math.PI * 2;
+    const a1 = ((i + 1) / collarSegments) * Math.PI * 2;
+    const amid = (a0 + a1) * 0.5;
+    const rx = 63;
+    const ry = 28;
+    const px = 320 + Math.cos(amid) * rx;
+    const py = 108 + Math.sin(amid) * ry;
+    const rot = Math.atan2(Math.sin(amid) / (ry * ry), Math.cos(amid) / (rx * rx)) + Math.PI / 2;
+    ctx.save();
+    ctx.translate(px, py);
+    ctx.rotate(rot);
+    // Align each wedge to one exact knit+purl rib repeat for seamless tubular ribbing
+    const sw = Math.min(ribPairW, neckRib.width);
+    ctx.drawImage(neckRib, 0, 0, sw, neckRib.height, -7, -14, 14, 28);
+    ctx.restore();
+  }
+
+  // Collar tubular shading (sunlit left/front rim, deeper outer fold seam)
+  const collarShade = ctx.createLinearGradient(252, 74, 388, 142);
+  collarShade.addColorStop(0, rgba(WARM_KEY, 0.16));
+  collarShade.addColorStop(0.45, 'rgba(0,0,0,0)');
+  collarShade.addColorStop(1, rgba(SHADOW_INK, 0.30));
+  ctx.fillStyle = collarShade;
+  ctx.fillRect(240, 66, 160, 88);
+  ctx.restore();
+
+  // Outer collar seam stitching ring
+  ctx.save();
+  outerCollarPath(ctx);
+  ctx.strokeStyle = rgba(SHADOW_INK, 0.34);
+  ctx.lineWidth = 1.6;
+  ctx.stroke();
+  ctx.restore();
+
+  // Inner back-neck hollow (reverse stockinette / purl shadow + tiny woven cream neck label!)
+  ctx.save();
+  innerNeckPath(ctx);
+  ctx.clip();
+  const neckInside = getCachedPlainFabric(24, 10, Math.round(pw * 0.72), Math.round(ph * 0.72), mixHex(baseYarn, SHADOW_INK, 0.25), style);
+  ctx.drawImage(neckInside, 260, 78, 120, 60);
+
+  const cavityGrad = ctx.createRadialGradient(320, 96, 8, 320, 108, 62);
+  cavityGrad.addColorStop(0, rgba(SHADOW_INK, 0.56));
+  cavityGrad.addColorStop(0.52, rgba(SHADOW_INK, 0.28));
+  cavityGrad.addColorStop(1, rgba(SHADOW_INK, 0.08));
+  ctx.fillStyle = cavityGrad;
+  ctx.fillRect(256, 76, 128, 60);
+
+  // Subtle woven cream neck label tucked inside the back neckline
+  ctx.save();
+  ctx.fillStyle = rgba('#f8f1e4', luminance(baseYarn) > 0.7 ? 0.88 : 0.78);
+  ctx.shadowColor = 'rgba(0,0,0,0.22)';
+  ctx.shadowBlur = 3;
+  ctx.shadowOffsetY = 1;
+  ctx.beginPath();
+  ctx.roundRect(298, 92, 44, 13, 2);
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  // Minimal stitch dots on label corners (no distracting text)
+  ctx.strokeStyle = rgba('#6b5b49', 0.55);
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  ctx.moveTo(301, 95);
+  ctx.lineTo(301, 102);
+  ctx.moveTo(339, 95);
+  ctx.lineTo(339, 102);
+  ctx.stroke();
+  // Tiny subtle emblem line inside tag
+  ctx.fillStyle = rgba('#22736c', 0.36);
+  ctx.fillRect(309, 97.5, 22, 1.8);
+  ctx.restore();
+  ctx.restore();
+
+  // Inner collar lip edge
+  ctx.save();
+  innerNeckPath(ctx);
+  ctx.strokeStyle = rgba(SHADOW_INK, 0.38);
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.restore();
+
+  // --- 9. Subtle outer wool fuzz halo around the garment silhouette ---
+  strokeEdgeFuzz(
+    ctx,
+    [
+      [256, 98], [218, 110], [198, 118], [160, 134], [122, 180], [82, 260], [50, 360],
+      [44, 396], [68, 418], [104, 418], [140, 316], [196, 212], [195, 320], [202, 442],
+      [212, 488], [320, 498], [428, 488], [438, 442], [445, 320], [444, 212], [500, 316],
+      [536, 418], [572, 418], [596, 396], [590, 360], [558, 260], [518, 180], [480, 134],
+      [442, 118], [422, 110], [384, 98],
+    ],
+    baseYarn,
+    style,
+    1.0,
+  );
+}
+
+/**
+ * Draw the classic cuffed fisherman beanie with spherical crown decrease warping,
+ * curved cylindrical ribbed cuff/brim, realistic fold shadows, and fluffy radiating wool pom-pom.
+ */
+function drawBeanie(
+  ctx: CanvasRenderingContext2D,
+  doc: ChartRecord,
+  baseYarn: string,
+  style: YarnStyle,
+  placement: KnitPlacement,
+  quality: 'live' | 'modal',
+) {
+  const maxSide = Math.max(doc.width, doc.height);
+  const stitchDispH = Math.max(5.6, Math.min(11.4, 198 / Math.max(12, maxSide)));
+  const stitchDispW = stitchDispH * STITCH_ASPECT;
+  const pxScale = quality === 'modal' ? 2.55 : 1.75;
+  const ph = Math.max(11, Math.min(32, Math.round(stitchDispH * pxScale)));
+  const pw = Math.max(13, Math.round(ph * STITCH_ASPECT));
+
+  const crownTop = 128;
+  const crownBottom = 388;
+  const crownH = crownBottom - crownTop;
+  const crownMaxW = 344; // width at brim join
+
+  const crownCols = Math.ceil(crownMaxW / stitchDispW) + 2;
+  const crownRows = Math.ceil(crownH / stitchDispH) + 2;
+  const centerR = crownRows * 0.56;
+  const centerC = crownCols * 0.5;
+
+  const crownFabric = renderStockinetteGridCanvas(
+    crownCols,
+    crownRows,
+    pw,
+    ph,
+    (r, c) => samplePlacementHex(doc, r, c, crownCols, crownRows, centerR, centerC, placement, baseYarn),
+    baseYarn,
+    style,
+  );
+
+  const ribPh = Math.max(14, Math.round(ph * 1.0));
+  const ribPw = Math.max(12, Math.round(ribPh * 0.90));
+  const brimRib = getCachedRib(42, 16, ribPw, ribPh, baseYarn, style);
+
+  const crownPath = (c: CanvasRenderingContext2D) => {
+    c.beginPath();
+    c.moveTo(148, 392);
+    c.bezierCurveTo(146, 252, 186, 134, 320, 128);
+    c.bezierCurveTo(454, 134, 494, 252, 492, 392);
+    c.quadraticCurveTo(320, 412, 148, 392);
+    c.closePath();
+  };
+
+  const brimPath = (c: CanvasRenderingContext2D) => {
+    c.beginPath();
+    c.moveTo(138, 384);
+    c.quadraticCurveTo(320, 399, 502, 384); // soft upward-hugging front curve
+    c.bezierCurveTo(510, 422, 506, 456, 494, 474);
+    c.quadraticCurveTo(488, 483, 476, 484);
+    c.quadraticCurveTo(320, 500, 164, 484);
+    c.quadraticCurveTo(152, 483, 146, 474);
+    c.bezierCurveTo(134, 456, 130, 422, 138, 384);
+    c.closePath();
+  };
+
+  // --- 1. Ground contact shadow ---
+  ctx.save();
+  ctx.fillStyle = rgba(SHADOW_INK, 0.16);
+  ctx.filter = 'blur(8px)';
+  ctx.beginPath();
+  ctx.ellipse(324, 496, 178, 16, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // --- 2. Beanie Crown with true spherical decrease warp! ---
+  ctx.save();
+  ctx.shadowColor = rgba(SHADOW_INK, 0.18);
+  ctx.shadowBlur = 28;
+  ctx.shadowOffsetX = 6;
+  ctx.shadowOffsetY = 14;
+  ctx.fillStyle = baseYarn;
+  crownPath(ctx);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  crownPath(ctx);
+  ctx.clip();
+  ctx.fillStyle = mixHex(baseYarn, SHADOW_INK, 0.12);
+  ctx.fillRect(130, 118, 380, 290);
+
+  // Render row-by-row from top to bottom with gentle dome width taper & horizontal curvature!
+  const rowSlices = 84;
+  const sliceH = crownH / rowSlices;
+  for (let s = 0; s < rowSlices; s++) {
+    const v = s / rowSlices; // 0 apex .. 1 brim line
+    const y = crownTop + v * crownH;
+    // Width of beanie dome at height v (follows organic crown decrease curvature)
+    const domeWidthFactor = Math.pow(Math.sin(Math.min(1, v * 0.95 + 0.05) * Math.PI * 0.5), 0.65);
+    const drawW = 48 + (crownMaxW - 48) * domeWidthFactor;
+    const xLeft = 320 - drawW / 2;
+    const sy = v * crownFabric.height;
+    const sh = Math.max(1, crownFabric.height / rowSlices + 1.2);
+
+    // Sub-slice horizontally for subtle cylinder wrap around the curved sides of the head
+    const hSlices = 42;
+    const hW = drawW / hSlices;
+    for (let i = 0; i < hSlices; i++) {
+      const u0 = i / hSlices;
+      const u1 = (i + 1) / hSlices;
+      const mapU = (u: number) => {
+        const z = u * 2 - 1;
+        const curved = Math.sin(z * Math.PI * 0.5) * 0.52 + z * 0.48;
+        return (z * 0.64 + curved * 0.36) * 0.5 + 0.5;
+      };
+      const su0 = mapU(u0);
+      const su1 = mapU(u1);
+      // Slight gentle downward arch across the center front of the crown
+      const uMid = (u0 + u1) * 0.5;
+      const latBow = Math.sin(uMid * Math.PI) * 9 * (1 - v * 0.45);
+      ctx.drawImage(
+        crownFabric,
+        su0 * crownFabric.width,
+        sy,
+        Math.max(0.5, (su1 - su0) * crownFabric.width),
+        sh,
+        xLeft + i * hW,
+        y + latBow - 4,
+        hW + 0.75,
+        sliceH + 1.2,
+      );
+    }
+  }
+
+  // Subtle radial crown decrease shaping lines converging gently toward the pom-pom apex
+  for (let d = -2; d <= 2; d++) {
+    if (d === 0) continue;
+    ctx.save();
+    ctx.strokeStyle = rgba(SHADOW_INK, 0.14);
+    ctx.lineWidth = 6;
+    ctx.filter = 'blur(3px)';
+    ctx.beginPath();
+    ctx.moveTo(320 + d * 12, 130);
+    ctx.quadraticCurveTo(320 + d * 54, 210, 320 + d * 80, 310);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 3D Dome Lighting (broad soft studio light upper-left, wrap shadow around right flank)
+  const domeCyl = ctx.createLinearGradient(148, 0, 492, 0);
+  domeCyl.addColorStop(0, rgba(SHADOW_INK, 0.30));
+  domeCyl.addColorStop(0.18, rgba(SHADOW_INK, 0.06));
+  domeCyl.addColorStop(0.38, rgba(WARM_KEY, 0.18));
+  domeCyl.addColorStop(0.66, 'rgba(0,0,0,0)');
+  domeCyl.addColorStop(0.86, rgba(SHADOW_INK, 0.14));
+  domeCyl.addColorStop(1, rgba(SHADOW_INK, 0.36));
+  ctx.fillStyle = domeCyl;
+  ctx.fillRect(140, 118, 360, 290);
+
+  // Top highlight & soft contact shadow directly beneath the pom-pom
+  const pomShadow = ctx.createRadialGradient(320, 146, 6, 320, 152, 54);
+  pomShadow.addColorStop(0, rgba(SHADOW_INK, 0.42));
+  pomShadow.addColorStop(0.55, rgba(SHADOW_INK, 0.14));
+  pomShadow.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = pomShadow;
+  ctx.fillRect(250, 118, 140, 90);
+
+  // Upward cast shadow from the thick turned-up brim fold
+  const brimCast = ctx.createLinearGradient(0, 362, 0, 398);
+  brimCast.addColorStop(0, 'rgba(0,0,0,0)');
+  brimCast.addColorStop(1, rgba(SHADOW_INK, 0.34));
+  ctx.fillStyle = brimCast;
+  ctx.fillRect(140, 358, 360, 44);
+  ctx.restore();
+
+  // --- 3. Thick Folded Ribbed Brim / Cuff ---
+  ctx.save();
+  ctx.shadowColor = rgba(SHADOW_INK, 0.24);
+  ctx.shadowBlur = 22;
+  ctx.shadowOffsetX = 4;
+  ctx.shadowOffsetY = 12;
+  ctx.fillStyle = baseYarn;
+  brimPath(ctx);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  brimPath(ctx);
+  ctx.clip();
+  ctx.fillStyle = mixHex(baseYarn, SHADOW_INK, 0.1);
+  ctx.fillRect(128, 376, 384, 130);
+
+  // Cylindrically foreshortened vertical rib-knit wrapping smoothly around the cuff!
+  drawCylindricalFabric(ctx, brimRib, 132, 378, 376, 118, 0.34, 8, 1.6);
+
+  // Cuff horizontal cylindrical lighting
+  const brimCyl = ctx.createLinearGradient(132, 0, 508, 0);
+  brimCyl.addColorStop(0, rgba(SHADOW_INK, 0.34));
+  brimCyl.addColorStop(0.15, rgba(SHADOW_INK, 0.08));
+  brimCyl.addColorStop(0.38, rgba(WARM_KEY, 0.16));
+  brimCyl.addColorStop(0.66, 'rgba(0,0,0,0)');
+  brimCyl.addColorStop(0.86, rgba(SHADOW_INK, 0.16));
+  brimCyl.addColorStop(1, rgba(SHADOW_INK, 0.38));
+  ctx.fillStyle = brimCyl;
+  ctx.fillRect(128, 376, 384, 130);
+
+  // Plush top rounded roll highlight & bottom cast-on shadow
+  const brimV = ctx.createLinearGradient(0, 382, 0, 492);
+  brimV.addColorStop(0, rgba(WARM_KEY, 0.20));
+  brimV.addColorStop(0.22, 'rgba(0,0,0,0)');
+  brimV.addColorStop(0.76, 'rgba(0,0,0,0)');
+  brimV.addColorStop(1, rgba(SHADOW_INK, 0.38));
+  ctx.fillStyle = brimV;
+  ctx.fillRect(128, 376, 384, 130);
+  ctx.restore();
+
+  // Subtle top-fold crease highlight along the brim roll
+  ctx.save();
+  ctx.strokeStyle = rgba(WARM_KEY, 0.30);
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(144, 386.5);
+  ctx.quadraticCurveTo(320, 401.5, 496, 386.5);
+  ctx.stroke();
+  ctx.restore();
+
+  // Subtle scalloped bottom cast-on shadow edge grounding the ribbed cuff
+  ctx.save();
+  ctx.strokeStyle = rgba(SHADOW_INK, 0.28);
+  ctx.lineWidth = 2.0;
+  ctx.setLineDash([4.5, 3.2]);
+  ctx.beginPath();
+  ctx.moveTo(156, 483.5);
+  ctx.quadraticCurveTo(320, 498.5, 484, 483.5);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.restore();
+
+  // Minimalist folded suede/linen maker tab sewn neatly on the lower-right cuff edge
+  ctx.save();
+  ctx.translate(426, 470);
+  ctx.rotate(-0.08);
+  ctx.shadowColor = rgba(SHADOW_INK, 0.32);
+  ctx.shadowBlur = 4;
+  ctx.shadowOffsetX = 1;
+  ctx.shadowOffsetY = 2;
+  ctx.fillStyle = luminance(baseYarn) > 0.45 ? '#b99672' : '#d2c2a8';
+  ctx.beginPath();
+  ctx.roundRect(-17, -11, 34, 21, 3);
+  ctx.fill();
+  ctx.shadowColor = 'transparent';
+  // Subtle leather/linen top bevel highlight
+  ctx.strokeStyle = 'rgba(255,248,236,0.34)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(-16, -10, 32, 19, 2.5);
+  ctx.stroke();
+  // Crisp stitched corner bar-tacks
+  ctx.strokeStyle = rgba(mixHex(baseYarn, '#f5ebd8', 0.4), 0.85);
+  ctx.lineWidth = 1.25;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-12.5, -6.5);
+  ctx.lineTo(-12.5, 3.5);
+  ctx.moveTo(12.5, -6.5);
+  ctx.lineTo(12.5, 3.5);
+  ctx.stroke();
+  // Tiny subtle embossed mark (clean horizontal stitch dash)
+  ctx.strokeStyle = rgba(SHADOW_INK, 0.25);
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.moveTo(-6, -1);
+  ctx.lineTo(6, -1);
+  ctx.stroke();
+  ctx.restore();
+
+  // --- 4. Subtle outer wool fuzz silhouette ---
+  strokeEdgeFuzz(
+    ctx,
+    [
+      [148, 384], [150, 290], [184, 198], [244, 144], [320, 128], [396, 144],
+      [456, 198], [490, 290], [492, 384], [504, 434], [490, 478], [320, 494],
+      [150, 478], [136, 434], [148, 384],
+    ],
+    baseYarn,
+    style,
+    1.15,
+  );
+
+  // --- 5. Fluffy Radiating Wool Pom-Pom ---
+  const pomScale = quality === 'modal' ? 2.25 : 1.55;
+  const pomRadius = 40;
+  const pomCv = getCachedPom(Math.round(pomRadius * pomScale), baseYarn, style);
+  const pomDrawSize = pomCv.width / pomScale;
+  ctx.save();
+  ctx.shadowColor = rgba(SHADOW_INK, 0.24);
+  ctx.shadowBlur = 16;
+  ctx.shadowOffsetX = 3;
+  ctx.shadowOffsetY = 9;
+  ctx.drawImage(pomCv, 320 - pomDrawSize / 2, 114 - pomDrawSize / 2, pomDrawSize, pomDrawSize);
+  ctx.restore();
+}
+
+/**
+ * Render the entire photorealistic knitwear mockup to a PNG data URL.
+ * Embedded cleanly inside KnitwearSvg so zoom/pan and SVG download work seamlessly.
+ */
+export function renderGarmentDataUrl(
+  doc: ChartRecord,
+  garment: Garment,
+  opts: {
+    quality?: 'live' | 'modal';
+    baseYarn?: string;
+    yarnStyle?: YarnStyle;
+    placement?: KnitPlacement;
+  } = {},
+): string {
+  if (typeof document === 'undefined') return '';
+  const quality = opts.quality ?? 'live';
+  const baseYarn = opts.baseYarn ?? KNIT_BASE_YARN;
+  const yarnStyle = opts.yarnStyle ?? 'merino';
+  const placement = opts.placement ?? 'motif';
+
+  const dpr = quality === 'modal' ? 2.25 : 1.55;
+  const cv = document.createElement('canvas');
+  cv.width = Math.round(GARMENT_W * dpr);
+  cv.height = Math.round(GARMENT_H * dpr);
+  const ctx = cv.getContext('2d');
+  if (!ctx) return '';
+
+  ctx.scale(dpr, dpr);
+  drawStudioBackdrop(ctx);
+
+  if (garment === 'sweater') {
+    drawSweater(ctx, doc, baseYarn, yarnStyle, placement, quality);
+  } else {
+    drawBeanie(ctx, doc, baseYarn, yarnStyle, placement, quality);
+  }
+
+  applyCameraGrade(ctx);
+  return cv.toDataURL('image/png');
+}

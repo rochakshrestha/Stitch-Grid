@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Maximize2, Minus, Plus } from 'lucide-react';
 import type { ChartRecord } from '@stitchgrid/core';
 import { KnitwearSvg, type Garment } from './KnitwearSvg';
+import type { KnitPlacement, YarnStyle } from '@/lib/knitTile';
 import { cn } from '@/lib/utils';
 
 const VB_W = 640;
@@ -10,13 +11,16 @@ const MIN_ZOOM = 1;
 const MAX_ZOOM = 6;
 
 function defaultFocus(garment: Garment): { x: number; y: number } {
-  return garment === 'sweater' ? { x: 320, y: 300 } : { x: 320, y: 310 };
+  return garment === 'sweater' ? { x: 320, y: 278 } : { x: 320, y: 292 };
 }
 
 interface KnitwearStageProps {
   doc: ChartRecord;
   garment: Garment;
   quality?: 'live' | 'modal';
+  yarnStyle?: YarnStyle;
+  baseYarn?: string;
+  placement?: KnitPlacement;
   initialZoom?: number;
   className?: string;
   svgRef?: React.Ref<SVGSVGElement>;
@@ -27,7 +31,18 @@ interface KnitwearStageProps {
  * Zoomable / pannable knitwear preview stage.
  * Zoom buttons, double-click to zoom toward the cursor, drag to pan while zoomed.
  */
-export function KnitwearStage({ doc, garment, quality = 'live', initialZoom = 1, className, svgRef, showControls = true }: KnitwearStageProps) {
+export function KnitwearStage({
+  doc,
+  garment,
+  quality = 'live',
+  yarnStyle,
+  baseYarn,
+  placement,
+  initialZoom = 1,
+  className,
+  svgRef,
+  showControls = true,
+}: KnitwearStageProps) {
   const [zoom, setZoom] = useState(() => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, initialZoom)));
   const [focus, setFocus] = useState(() => defaultFocus(garment));
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -135,7 +150,17 @@ export function KnitwearStage({ doc, garment, quality = 'live', initialZoom = 1,
         onDoubleClick={onDoubleClick}
         title={zoom > 1 ? 'Drag to pan · double-click to zoom' : 'Double-click or use + to zoom in'}
       >
-        <KnitwearSvg svgRef={svgRef} doc={doc} garment={garment} quality={quality} viewBox={viewBox} className={cn('block h-auto w-full', className)} />
+        <KnitwearSvg
+          svgRef={svgRef}
+          doc={doc}
+          garment={garment}
+          quality={quality}
+          yarnStyle={yarnStyle}
+          baseYarn={baseYarn}
+          placement={placement}
+          viewBox={viewBox}
+          className={cn('block h-auto w-full', className)}
+        />
       </div>
 
       {showControls && (
