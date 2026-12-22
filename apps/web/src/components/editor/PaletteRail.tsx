@@ -1,9 +1,185 @@
-import { useState } from 'react';
-import { MousePointer2, Plus, Trash2 } from 'lucide-react';
-import type { ChartOp, ChartRecord, computeStats } from '@stitchgrid/core';
-import { cn } from '@/lib/utils';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeftRight,
+  Check,
+  Merge,
+  MousePointer2,
+  Pencil,
+  Plus,
+  Replace,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  LIMITS,
+  resolveChartLayers,
+  type ChartOp,
+  type ChartRecord,
+  type PaletteColor,
+  type computeStats,
+} from '@stitchgrid/core';
+import { colorDistance } from '@/lib/selection';
+import { cn, contrastText } from '@/lib/utils';
 
 type ChartStats = ReturnType<typeof computeStats>;
+
+interface PopoverAnchor {
+  x: number;
+  y: number;
+}
+
+type ActivePopover =
+  | { kind: 'edit'; colorId: string; anchor: PopoverAnchor }
+  | { kind: 'add'; anchor: PopoverAnchor }
+  | { kind: 'dedupe'; anchor: PopoverAnchor }
+  | null;
+
+interface DuplicateGroup {
+  keep: PaletteColor;
+  remove: PaletteColor[];
+  totalStitches: number;
+}
+
+/** Count how many cells each palette color occupies across ALL layers (including hidden/covered). */
+function countAcrossAllLayers(doc: ChartRecord): Map<string, number> {
+  const counts = new Array<number>(doc.palette.length).fill(0);
+  const { layers } = resolveChartLayers(doc);
+  for (const layer of layers) {
+    for (const row of layer.cells) {
+      for (const idx of row) {
+        if (idx >= 0 && idx < counts.length) counts[idx]!++;
+      }
+    }
+  }
+  const map = new Map<string, number>();
+  doc.palette.forEach((c, i) => map.set(c.id, counts[i] ?? 0));
+  return map;
+}
+
+/** Group near-duplicate shades greedily, keeping the most-used color in each cluster. */
+function findDuplicateGroups(
+  palette: PaletteColor[],
+  allLayerCounts: Map<string, number>,
+  threshold: number,
+): DuplicateGroup[] {
+  if (palette.length < 2 || threshold <= 0) return [];
+  // Highest stitch count first, preserving palette order on ties.
+  const order = palette
+    .map((c, idx) => ({ c, idx, count: allLayerCounts.get(c.id) ?? 0 }))
+    .sort((a, b) => b.count - a.count || a.idx - b.idx);
+
+  const claimed = new Set<string>();
+  const groups: DuplicateGroup[] = [];
+
+  for (const anchor of order) {
+    if (claimed.has(anchor.c.id)) continue;
+    claimed.add(anchor.c.id);
+    const members: PaletteColor[] = [];
+    for (const candidate of order) {
+      if (claimed.has(candidate.c.id)) continue;
+      if (colorDistance(anchor.c.hex, candidate.c.hex) <= threshold) {
+        claimed.add(candidate.c.id);
+        members.push(candidate.c);
+      }
+    }
+    if (members.length > 0) {
+      const totalStitches =
+        anchor.count + members.reduce((sum, m) => sum + (allLayerCounts.get(m.id) ?? 0), 0);
+      groups.push({ keep: anchor.c, remove: members, totalStitches });
+    }
+  }
+  return groups;
+}
+
+function normalizeHexDraft(raw: string): string | null {
+  const trimmed = raw.trim().replace(/^#/, '');
+  if (/^[0-9a-fA-F]{3}$/.test(trimmed)) {
+    const [r, g, b] = trimmed.split('');
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  if (/^[0-9a-fA-F]{6}$/.test(trimmed)) {
+    return `#${trimmed.toLowerCase()}`;
+  }
+  return null;
+}
+
+function FloatingCard({
+  anchor,
+  preferAbove = false,
+  onClose,
+  title,
+  widthClass = 'w-[272px]',
+  children,
+}: {
+  anchor: PopoverAnchor;
+  preferAbove?: boolean;
+  onClose: () => void;
+  title: string;
+  widthClass?: string;
+  children: React.ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState({ left: anchor.x, top: anchor.y });
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    const margin = 10;
+    const w = el?.offsetWidth ?? 272;
+    const h = el?.offsetHeight ?? 280;
+    let left = preferAbove ? anchor.x - w / 2 : anchor.x;
+    let top = preferAbove ? anchor.y - h - 10 : anchor.y;
+    left = Math.min(Math.max(margin, left), Math.max(margin, window.innerWidth - w - margin));
+    top = Math.min(Math.max(margin, top), Math.max(margin, window.innerHeight - h - margin));
+    setPos({ left, top });
+  }, [anchor.x, anchor.y, preferAbove]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [onClose]);
+
+  return (
+    <>
+      <div
+        className="fixed inset-0 z-[65]"
+        onMouseDown={(e) => {
+          e.preventDefault();
+          onClose();
+        }}
+      />
+      <div
+        ref={ref}
+        role="dialog"
+        aria-label={title}
+        style={{ left: pos.left, top: pos.top }}
+        className={cn(
+          'card animate-pop fixed z-[66] max-h-[calc(100dvh-20px)] overflow-y-auto rounded-2xl border-line bg-cream p-3 shadow-pop',
+          widthClass,
+        )}
+      >
+        <div className="mb-2.5 flex items-center justify-between gap-2">
+          <span className="truncate text-[12px] font-semibold text-ink">{title}</span>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-ink-soft transition hover:bg-ink/7 hover:text-ink cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+        {children}
+      </div>
+    </>
+  );
+}
 
 export function PaletteRail({
   orientation,
@@ -13,6 +189,7 @@ export function PaletteRail({
   onSelectColor,
   onOps,
   onSelectColorStitches,
+  onNotify,
 }: {
   orientation: 'vertical' | 'horizontal';
   doc: ChartRecord;
@@ -21,121 +198,786 @@ export function PaletteRail({
   onSelectColor: (id: string) => void;
   onOps: (ops: ChartOp[], note: string) => void;
   onSelectColorStitches: (colorId: string) => void;
+  onNotify?: (text: string, kind?: 'info' | 'success' | 'error') => void;
 }) {
-  const [adding, setAdding] = useState(false);
-  const [name, setName] = useState('');
-  const [hex, setHex] = useState('#e76f51');
+  const [popover, setPopover] = useState<ActivePopover>(null);
 
-  const countById = new Map<string, number>();
-  for (const p of stats.palette) countById.set(p.id, p.count);
+  // Add color form
+  const [newName, setNewName] = useState('');
+  const [newHex, setNewHex] = useState('#e76f51');
 
-  const addColor = () => {
-    const cleanName = name.trim() || `Color ${doc.palette.length + 1}`;
-    onOps([{ type: 'paletteAdd', color: { name: cleanName, hex } }], `Add color ${cleanName}`);
-    setName('');
-    setAdding(false);
+  // Edit / merge / swap form
+  const [editName, setEditName] = useState('');
+  const [editHex, setEditHex] = useState('#000000');
+  const [editSymbol, setEditSymbol] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [targetId, setTargetId] = useState('');
+  const [swapId, setSwapId] = useState('');
+
+  // Auto-merge near-duplicates slider
+  const [threshold, setThreshold] = useState(22);
+
+  const visibleCountById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of stats.palette) map.set(p.id, p.count);
+    return map;
+  }, [stats.palette]);
+
+  const allLayerCountById = useMemo(() => countAcrossAllLayers(doc), [doc]);
+
+  const unusedColors = useMemo(
+    () => doc.palette.filter((c) => (allLayerCountById.get(c.id) ?? 0) === 0),
+    [doc.palette, allLayerCountById],
+  );
+  // Always keep at least one color in the palette.
+  const removableUnusedCount =
+    unusedColors.length >= doc.palette.length
+      ? Math.max(0, doc.palette.length - 1)
+      : unusedColors.length;
+
+  const duplicateGroups = useMemo(
+    () => findDuplicateGroups(doc.palette, allLayerCountById, threshold),
+    [doc.palette, allLayerCountById, threshold],
+  );
+  const duplicateRemoveCount = duplicateGroups.reduce((sum, g) => sum + g.remove.length, 0);
+
+  const editingColor =
+    popover?.kind === 'edit' ? doc.palette.find((c) => c.id === popover.colorId) ?? null : null;
+
+  // Close edit popover if the color was removed externally (undo, etc.)
+  useEffect(() => {
+    if (popover?.kind === 'edit' && !editingColor) setPopover(null);
+  }, [popover, editingColor]);
+
+  const openEditPopover = (color: PaletteColor, el: HTMLElement) => {
+    const rect = el.getBoundingClientRect();
+    const anchor =
+      orientation === 'horizontal'
+        ? { x: rect.left + rect.width / 2, y: rect.top }
+        : { x: rect.right + 10, y: rect.top - 6 };
+    const others = doc.palette.filter((c) => c.id !== color.id);
+    setEditName(color.name);
+    setEditHex(color.hex);
+    setEditSymbol(color.symbol);
+    setEditError(null);
+    setTargetId(others[0]?.id ?? '');
+    setSwapId(others[0]?.id ?? '');
+    setPopover({ kind: 'edit', colorId: color.id, anchor });
+  };
+
+  const openAddPopover = (el: HTMLElement) => {
+    const rect = el.getBoundingClientRect();
+    const anchor =
+      orientation === 'horizontal'
+        ? { x: rect.left + rect.width / 2, y: rect.top }
+        : { x: rect.right + 10, y: rect.top - 6 };
+    setNewName('');
+    setNewHex('#e0603c');
+    setPopover({ kind: 'add', anchor });
+  };
+
+  const openDedupePopover = (el: HTMLElement) => {
+    const rect = el.getBoundingClientRect();
+    const anchor =
+      orientation === 'horizontal'
+        ? { x: rect.left + rect.width / 2, y: rect.top }
+        : { x: rect.right + 10, y: rect.top - 40 };
+    setPopover({ kind: 'dedupe', anchor });
+  };
+
+  const handleSwatchClick = (color: PaletteColor, el: HTMLElement) => {
+    if (color.id === selectedColorId) {
+      if (popover?.kind === 'edit' && popover.colorId === color.id) setPopover(null);
+      else openEditPopover(color, el);
+    } else {
+      onSelectColor(color.id);
+      if (popover?.kind === 'edit') setPopover(null);
+    }
+  };
+
+  const handleAddColor = () => {
+    const normalized = normalizeHexDraft(newHex);
+    if (!normalized) {
+      onNotify?.('Enter a valid hex color like #e0603c.', 'error');
+      return;
+    }
+    const cleanName = newName.trim() || `Color ${doc.palette.length + 1}`;
+    onOps([{ type: 'paletteAdd', color: { name: cleanName, hex: normalized } }], `Add color ${cleanName}`);
+    setPopover(null);
+  };
+
+  const handleSaveEdit = () => {
+    if (!editingColor) return;
+    const cleanName = editName.trim();
+    if (!cleanName) {
+      setEditError('Name cannot be empty.');
+      return;
+    }
+    const normalizedHex = normalizeHexDraft(editHex);
+    if (!normalizedHex) {
+      setEditError('Use a valid hex code (e.g. #22736c).');
+      return;
+    }
+    const sym = [...editSymbol.trim()][0] ?? '';
+    if (!sym) {
+      setEditError('Enter a 1-character symbol.');
+      return;
+    }
+    const clash = doc.palette.find((c) => c.id !== editingColor.id && c.symbol === sym);
+    if (clash) {
+      setEditError(`"${sym}" is already used by ${clash.name}.`);
+      return;
+    }
+    setEditError(null);
+    const patch: { name?: string; hex?: string; symbol?: string } = {};
+    if (cleanName !== editingColor.name) patch.name = cleanName;
+    if (normalizedHex !== editingColor.hex.toLowerCase()) patch.hex = normalizedHex;
+    if (sym !== editingColor.symbol) patch.symbol = sym;
+    if (Object.keys(patch).length > 0) {
+      onOps([{ type: 'paletteUpdate', id: editingColor.id, ...patch }], `Edit color ${cleanName}`);
+      onNotify?.(`Updated ${cleanName}.`, 'success');
+    }
+    setPopover(null);
+  };
+
+  const handleReplace = (removeSource: boolean) => {
+    if (!editingColor || !targetId || targetId === editingColor.id) return;
+    const target = doc.palette.find((c) => c.id === targetId);
+    if (!target) return;
+    const ops: ChartOp[] = [
+      { type: 'replaceColor', from: editingColor.id, to: target.id, allLayers: true },
+    ];
+    if (removeSource && doc.palette.length > 1) {
+      ops.push({ type: 'paletteRemove', id: editingColor.id });
+    }
+    onOps(ops, removeSource ? `Merge ${editingColor.name} into ${target.name}` : `Replace ${editingColor.name} with ${target.name}`);
+    if (removeSource && selectedColorId === editingColor.id) {
+      onSelectColor(target.id);
+    }
+    onNotify?.(
+      removeSource
+        ? `Merged ${editingColor.name} into ${target.name} across all layers.`
+        : `Replaced ${editingColor.name} with ${target.name} across all layers.`,
+      'success',
+    );
+    setPopover(null);
+  };
+
+  const handleSwap = () => {
+    if (!editingColor || !swapId || swapId === editingColor.id) return;
+    const other = doc.palette.find((c) => c.id === swapId);
+    if (!other) return;
+    onOps(
+      [{ type: 'swapColors', a: editingColor.id, b: other.id, allLayers: true }],
+      `Swap ${editingColor.name} & ${other.name}`,
+    );
+    onNotify?.(`Swapped ${editingColor.name} and ${other.name} across all layers.`, 'success');
+    setPopover(null);
+  };
+
+  const handleRemoveSingle = () => {
+    if (!editingColor || doc.palette.length <= 1) return;
+    const fallback = doc.palette.find((c) => c.id !== editingColor.id);
+    const totalUsed = allLayerCountById.get(editingColor.id) ?? 0;
+    onOps([{ type: 'paletteRemove', id: editingColor.id }], `Remove color ${editingColor.name}`);
+    if (selectedColorId === editingColor.id && fallback) onSelectColor(fallback.id);
+    onNotify?.(
+      totalUsed > 0
+        ? `Removed ${editingColor.name} and cleared ${totalUsed} ${totalUsed === 1 ? 'stitch' : 'stitches'}.`
+        : `Removed unused color ${editingColor.name}.`,
+      'success',
+    );
+    setPopover(null);
+  };
+
+  const handleRemoveUnused = () => {
+    if (removableUnusedCount === 0) {
+      onNotify?.('Every color in the palette is currently used.', 'info');
+      return;
+    }
+    const toRemove =
+      unusedColors.length >= doc.palette.length
+        ? unusedColors.slice(1)
+        : unusedColors;
+    const removeIds = new Set(toRemove.map((c) => c.id));
+    onOps(
+      toRemove.map((c) => ({ type: 'paletteRemove', id: c.id })),
+      `Remove ${toRemove.length} unused ${toRemove.length === 1 ? 'color' : 'colors'}`,
+    );
+    if (removeIds.has(selectedColorId)) {
+      const keep = doc.palette.find((c) => !removeIds.has(c.id));
+      if (keep) onSelectColor(keep.id);
+    }
+    onNotify?.(
+      `Removed ${toRemove.length} unused ${toRemove.length === 1 ? 'color' : 'colors'}.`,
+      'success',
+    );
+  };
+
+  const handleMergeDuplicates = () => {
+    if (duplicateGroups.length === 0) return;
+    const ops: ChartOp[] = [];
+    const removedIds = new Set<string>();
+    const redirectById = new Map<string, string>();
+    for (const g of duplicateGroups) {
+      for (const rem of g.remove) {
+        ops.push({ type: 'replaceColor', from: rem.id, to: g.keep.id, allLayers: true });
+        ops.push({ type: 'paletteRemove', id: rem.id });
+        removedIds.add(rem.id);
+        redirectById.set(rem.id, g.keep.id);
+      }
+    }
+    onOps(
+      ops,
+      `Merge ${duplicateRemoveCount} similar ${duplicateRemoveCount === 1 ? 'shade' : 'shades'}`,
+    );
+    const redirected = redirectById.get(selectedColorId);
+    if (redirected) onSelectColor(redirected);
+    else if (removedIds.has(selectedColorId) && doc.palette[0]) onSelectColor(doc.palette[0].id);
+    onNotify?.(
+      `Merged ${duplicateRemoveCount} near-duplicate ${duplicateRemoveCount === 1 ? 'shade' : 'shades'} into ${duplicateGroups.length} ${duplicateGroups.length === 1 ? 'color' : 'colors'}.`,
+      'success',
+    );
+    setPopover(null);
+  };
+
+  const renderPopovers = () => {
+    if (!popover) return null;
+    const preferAbove = orientation === 'horizontal';
+
+    if (popover.kind === 'add') {
+      return (
+        <FloatingCard anchor={popover.anchor} preferAbove={preferAbove} onClose={() => setPopover(null)} title="Add palette color" widthClass="w-[244px]">
+          <form
+            className="space-y-2.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleAddColor();
+            }}
+          >
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold text-ink-soft">Color name</label>
+              <input
+                autoFocus
+                className="input rounded-lg px-2.5 py-1.5 text-xs"
+                placeholder={`Color ${doc.palette.length + 1}`}
+                maxLength={40}
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-semibold text-ink-soft">Hex color</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="color"
+                  className="h-8 w-10 shrink-0 cursor-pointer rounded-lg border border-line bg-white p-0.5"
+                  value={normalizeHexDraft(newHex) ?? '#e0603c'}
+                  onChange={(e) => setNewHex(e.target.value)}
+                />
+                <input
+                  className="input flex-1 rounded-lg px-2.5 py-1.5 font-mono text-xs"
+                  value={newHex}
+                  onChange={(e) => setNewHex(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="flex gap-1.5 pt-0.5">
+              <button type="submit" className="btn btn-primary h-8 flex-1 py-0 text-xs shadow-[0_2px_0_#a53f23]">
+                Add color
+              </button>
+              <button type="button" onClick={() => setPopover(null)} className="btn btn-outline h-8 px-3 py-0 text-xs">
+                Cancel
+              </button>
+            </div>
+          </form>
+        </FloatingCard>
+      );
+    }
+
+    if (popover.kind === 'dedupe') {
+      return (
+        <FloatingCard
+          anchor={popover.anchor}
+          preferAbove={preferAbove}
+          onClose={() => setPopover(null)}
+          title="Merge similar shades"
+          widthClass="w-[288px]"
+        >
+          <div className="space-y-3">
+            <div>
+              <div className="mb-1 flex items-center justify-between text-[11px] font-medium text-ink-soft">
+                <span>Similarity threshold</span>
+                <span className="font-semibold text-ink tabular-nums">{threshold}</span>
+              </div>
+              <input
+                type="range"
+                min={5}
+                max={60}
+                step={1}
+                value={threshold}
+                onChange={(e) => setThreshold(Number(e.target.value))}
+                aria-label="Color similarity threshold"
+                className="h-1.5 w-full cursor-pointer accent-[#22736c]"
+              />
+              <div className="mt-1 flex justify-between text-[10px] text-ink-soft/75">
+                <span>Strict</span>
+                <span>Broad</span>
+              </div>
+            </div>
+
+            {duplicateGroups.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-line-strong bg-paper/50 px-3 py-3 text-center text-[11.5px] text-ink-soft">
+                No near-duplicate colors at this threshold. Raise the slider to group wider shades.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="max-h-44 space-y-1.5 overflow-y-auto pr-0.5 thin-scroll">
+                  {duplicateGroups.map((g) => (
+                    <div key={g.keep.id} className="rounded-xl border border-line bg-paper/60 p-2">
+                      <div className="flex items-center gap-1.5">
+                        <div className="flex -space-x-1">
+                          {g.remove.map((rem) => (
+                            <span
+                              key={rem.id}
+                              title={`${rem.name} (${rem.hex})`}
+                              className="inline-block h-5 w-5 rounded-md border border-cream ring-1 ring-ink/15"
+                              style={{ background: rem.hex }}
+                            />
+                          ))}
+                        </div>
+                        <span className="text-[11px] text-ink-soft">→</span>
+                        <span
+                          className="inline-block h-5 w-5 shrink-0 rounded-md border border-ink/30"
+                          style={{ background: g.keep.hex }}
+                        />
+                        <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-ink">{g.keep.name}</span>
+                        <span className="shrink-0 text-[10px] font-medium text-ink-soft tabular-nums">
+                          {g.totalStitches}
+                        </span>
+                      </div>
+                      <div className="mt-1 truncate text-[10.5px] text-ink-soft">
+                        Merges {g.remove.map((r) => r.name).join(', ')}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleMergeDuplicates}
+                  className="btn btn-dark h-8 w-full py-0 text-xs shadow-[0_2px_0_#0a1517]"
+                >
+                  <Merge className="h-3.5 w-3.5" />
+                  Merge {duplicateRemoveCount} {duplicateRemoveCount === 1 ? 'shade' : 'shades'} across all layers
+                </button>
+              </div>
+            )}
+          </div>
+        </FloatingCard>
+      );
+    }
+
+    if (!editingColor) return null;
+    const otherColors = doc.palette.filter((c) => c.id !== editingColor.id);
+    const totalUsed = allLayerCountById.get(editingColor.id) ?? 0;
+    const visibleUsed = visibleCountById.get(editingColor.id) ?? 0;
+
+    return (
+      <FloatingCard
+        anchor={popover.anchor}
+        preferAbove={preferAbove}
+        onClose={() => setPopover(null)}
+        title={`Edit · ${editingColor.name}`}
+        widthClass="w-[280px]"
+      >
+        <div className="space-y-3">
+          {/* Edit name / hex / symbol */}
+          <form
+            className="space-y-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSaveEdit();
+            }}
+          >
+            <div className="flex items-center gap-2">
+              <div className="min-w-0 flex-1">
+                <label className="mb-0.5 block text-[10.5px] font-semibold text-ink-soft">Name</label>
+                <input
+                  className="input rounded-lg px-2 py-1 text-xs"
+                  maxLength={40}
+                  value={editName}
+                  onChange={(e) => {
+                    setEditName(e.target.value);
+                    setEditError(null);
+                  }}
+                />
+              </div>
+              <div className="w-14 shrink-0">
+                <label className="mb-0.5 block text-[10.5px] font-semibold text-ink-soft">Symbol</label>
+                <input
+                  className="input rounded-lg px-2 py-1 text-center text-xs font-bold"
+                  value={editSymbol}
+                  onChange={(e) => {
+                    const chars = [...e.target.value];
+                    setEditSymbol(chars[chars.length - 1] ?? '');
+                    setEditError(null);
+                  }}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="mb-0.5 block text-[10.5px] font-semibold text-ink-soft">Color</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="color"
+                  className="h-8 w-10 shrink-0 cursor-pointer rounded-lg border border-line bg-white p-0.5"
+                  value={normalizeHexDraft(editHex) ?? editingColor.hex}
+                  onChange={(e) => {
+                    setEditHex(e.target.value);
+                    setEditError(null);
+                  }}
+                />
+                <input
+                  className="input flex-1 rounded-lg px-2 py-1 font-mono text-xs"
+                  value={editHex}
+                  onChange={(e) => {
+                    setEditHex(e.target.value);
+                    setEditError(null);
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="btn btn-primary h-8 shrink-0 px-2.5 py-0 text-xs shadow-[0_2px_0_#a53f23]"
+                >
+                  <Check className="h-3.5 w-3.5" /> Save
+                </button>
+              </div>
+            </div>
+            {editError && <div className="text-[11px] font-medium text-coral-dark">{editError}</div>}
+          </form>
+
+          <div className="flex items-center justify-between border-t border-line pt-2 text-[11px] text-ink-soft">
+            <span className="tabular-nums">
+              {totalUsed === 0
+                ? 'Unused across all layers'
+                : totalUsed === visibleUsed
+                  ? `${totalUsed} ${totalUsed === 1 ? 'stitch' : 'stitches'}`
+                  : `${visibleUsed} visible · ${totalUsed} total`}
+            </span>
+            {visibleUsed > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectColorStitches(editingColor.id);
+                  setPopover(null);
+                }}
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-teal-dark transition hover:bg-teal-soft cursor-pointer"
+              >
+                <MousePointer2 className="h-3 w-3" /> Select all
+              </button>
+            )}
+          </div>
+
+          {otherColors.length > 0 && (
+            <>
+              {/* Merge / Replace into another color */}
+              <div className="space-y-1.5 border-t border-line pt-2">
+                <div className="text-[10.5px] font-semibold text-ink-soft">Replace or merge into</div>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className="h-6 w-6 shrink-0 rounded-md border border-line-strong"
+                    style={{ background: otherColors.find((c) => c.id === targetId)?.hex }}
+                  />
+                  <select
+                    className="input h-7 flex-1 rounded-lg px-2 py-0 text-xs"
+                    value={targetId}
+                    onChange={(e) => setTargetId(e.target.value)}
+                    aria-label="Target color to merge or replace into"
+                  >
+                    {otherColors.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({allLayerCountById.get(c.id) ?? 0})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={totalUsed === 0}
+                    onClick={() => handleReplace(false)}
+                    className="btn btn-outline h-7 px-2 py-0 text-[11px]"
+                    title="Recolor stitches without removing this swatch"
+                  >
+                    <Replace className="h-3 w-3" /> Replace
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleReplace(true)}
+                    className="btn btn-dark h-7 px-2 py-0 text-[11px] shadow-[0_2px_0_#0a1517]"
+                    title="Recolor stitches across all layers and delete this swatch"
+                  >
+                    <Merge className="h-3 w-3" /> Merge &amp; drop
+                  </button>
+                </div>
+              </div>
+
+              {/* Swap with another color */}
+              <div className="space-y-1.5 border-t border-line pt-2">
+                <div className="text-[10.5px] font-semibold text-ink-soft">Swap stitches with</div>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className="h-6 w-6 shrink-0 rounded-md border border-line-strong"
+                    style={{ background: otherColors.find((c) => c.id === swapId)?.hex }}
+                  />
+                  <select
+                    className="input h-7 flex-1 rounded-lg px-2 py-0 text-xs"
+                    value={swapId}
+                    onChange={(e) => setSwapId(e.target.value)}
+                    aria-label="Color to swap with"
+                  >
+                    {otherColors.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({allLayerCountById.get(c.id) ?? 0})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleSwap}
+                    className="btn btn-outline h-7 shrink-0 px-2.5 py-0 text-[11px]"
+                  >
+                    <ArrowLeftRight className="h-3 w-3" /> Swap
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+
+          {doc.palette.length > 1 && (
+            <div className="border-t border-line pt-2">
+              <button
+                type="button"
+                onClick={handleRemoveSingle}
+                className="flex h-7 w-full items-center justify-center gap-1.5 rounded-lg text-[11.5px] font-semibold text-coral-dark transition hover:bg-coral-soft cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {totalUsed > 0 ? `Remove & clear ${totalUsed} ${totalUsed === 1 ? 'stitch' : 'stitches'}` : 'Remove unused color'}
+              </button>
+            </div>
+          )}
+        </div>
+      </FloatingCard>
+    );
   };
 
   if (orientation === 'horizontal') {
+    const activeColor = doc.palette.find((c) => c.id === selectedColorId) ?? doc.palette[0];
     return (
-      <div className="thin-scroll flex items-center gap-1.5 overflow-x-auto px-2 py-1.5">
-        {doc.palette.map((c) => {
-          const active = c.id === selectedColorId;
-          return (
+      <>
+        <div className="flex items-center gap-1 px-1 py-1">
+          <div className="thin-scroll flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto px-1 py-0.5">
+            {doc.palette.map((c) => {
+              const active = c.id === selectedColorId;
+              const unused = (allLayerCountById.get(c.id) ?? 0) === 0;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={(e) => handleSwatchClick(c, e.currentTarget)}
+                  title={`${c.name} (${c.symbol})${active ? ' · tap again to edit' : ''}`}
+                  className={cn(
+                    'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border text-[10px] font-bold transition cursor-pointer',
+                    active
+                      ? 'border-ink ring-2 ring-coral/60 scale-105'
+                      : unused
+                        ? 'border-dashed border-line-strong opacity-80'
+                        : 'border-line-strong',
+                  )}
+                  style={{ background: c.hex, color: contrastText(c.hex) }}
+                >
+                  {active ? <Pencil className="h-3 w-3 opacity-85" /> : null}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex shrink-0 items-center gap-1 border-l border-line pl-1.5">
+            {activeColor && (
+              <button
+                type="button"
+                onClick={(e) => openEditPopover(activeColor, e.currentTarget)}
+                title={`Edit ${activeColor.name}`}
+                aria-label={`Edit ${activeColor.name}`}
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-paper text-ink-soft transition hover:text-ink cursor-pointer"
+              >
+                <Pencil className="h-3.5 w-3.5" />
+              </button>
+            )}
             <button
-              key={c.id}
               type="button"
-              onClick={() => onSelectColor(c.id)}
-              title={`${c.name} (${c.symbol})`}
-              className={cn(
-                'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border text-[10px] font-bold transition cursor-pointer',
-                active ? 'border-ink ring-2 ring-coral/50 scale-105' : 'border-line-strong',
-              )}
-              style={{ background: c.hex }}
-            />
-          );
-        })}
-      </div>
+              disabled={doc.palette.length >= LIMITS.maxPalette}
+              onClick={(e) => openAddPopover(e.currentTarget)}
+              title="Add color"
+              aria-label="Add color"
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-dashed border-line-strong text-ink-soft transition hover:border-ink hover:text-ink cursor-pointer disabled:opacity-35"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+            {removableUnusedCount > 0 && (
+              <button
+                type="button"
+                onClick={handleRemoveUnused}
+                title={`Remove ${removableUnusedCount} unused ${removableUnusedCount === 1 ? 'color' : 'colors'}`}
+                aria-label={`Remove ${removableUnusedCount} unused colors`}
+                className="relative flex h-8 w-8 items-center justify-center rounded-lg border border-coral/35 bg-coral-soft text-coral-dark transition hover:bg-coral hover:text-white cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span className="absolute -top-1 -right-1 rounded-full bg-coral-dark px-1 text-[9px] leading-[13px] font-bold text-white tabular-nums">
+                  {removableUnusedCount}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+        {renderPopovers()}
+      </>
     );
   }
 
   return (
-    <aside className="thin-scroll hidden w-[64px] shrink-0 flex-col items-center gap-1.5 overflow-y-auto border-r border-line bg-cream/90 px-1.5 py-2 md:flex">
-      {doc.palette.map((c) => {
-        const active = c.id === selectedColorId;
-        const count = countById.get(c.id) ?? 0;
-        return (
-          <div key={c.id} className="group relative flex w-full flex-col items-center">
+    <>
+      <aside className="hidden w-[58px] shrink-0 flex-col border-r border-line bg-cream/90 sm:flex md:w-[66px]">
+        <div className="thin-scroll flex min-h-0 flex-1 flex-col items-center gap-1.5 overflow-y-auto px-1.5 py-2">
+          {doc.palette.map((c) => {
+            const active = c.id === selectedColorId;
+            const visibleCount = visibleCountById.get(c.id) ?? 0;
+            const allCount = allLayerCountById.get(c.id) ?? 0;
+            const unused = allCount === 0;
+            return (
+              <div key={c.id} className="group relative flex w-full flex-col items-center">
+                <button
+                  type="button"
+                  onClick={(e) => handleSwatchClick(c, e.currentTarget)}
+                  title={`${c.name} (${c.symbol}) · ${visibleCount}${allCount !== visibleCount ? `/${allCount}` : ''} stitches${active ? ' · click to edit, merge, or swap' : ''}`}
+                  aria-label={`${c.name} (${c.symbol}), ${allCount} stitches`}
+                  aria-pressed={active}
+                  className={cn(
+                    'relative flex h-8 w-8 items-center justify-center rounded-lg border text-[10px] font-bold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/45',
+                    active
+                      ? 'border-ink ring-2 ring-coral/60 scale-105'
+                      : unused
+                        ? 'border-dashed border-line-strong opacity-80 hover:opacity-100 hover:scale-105'
+                        : 'border-line-strong hover:scale-105',
+                  )}
+                  style={{ background: c.hex, color: contrastText(c.hex) }}
+                >
+                  <span className="opacity-75">{c.symbol}</span>
+                </button>
+                <span className={cn('mt-0.5 text-[9px] font-medium tabular-nums', unused ? 'text-ink-soft/55' : 'text-ink-soft')}>
+                  {visibleCount}
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const swatch = e.currentTarget.parentElement?.querySelector<HTMLElement>('button[aria-pressed]') ?? e.currentTarget;
+                    openEditPopover(c, swatch);
+                  }}
+                  title={`Edit ${c.name}`}
+                  aria-label={`Edit ${c.name}`}
+                  className="absolute -top-1 -left-0.5 hidden h-4 w-4 items-center justify-center rounded-full border border-line bg-cream text-ink shadow-xs group-hover:flex cursor-pointer"
+                >
+                  <Pencil className="h-2.5 w-2.5" />
+                </button>
+                {visibleCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectColorStitches(c.id);
+                    }}
+                    title={`Select all ${c.name} stitches`}
+                    aria-label={`Select all ${c.name} stitches`}
+                    className="absolute -top-1 -right-0.5 hidden h-4 w-4 items-center justify-center rounded-full border border-line bg-cream text-ink shadow-xs group-hover:flex cursor-pointer"
+                  >
+                    <MousePointer2 className="h-2.5 w-2.5" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Sticky palette actions footer */}
+        <div className="flex shrink-0 flex-col items-center gap-1.5 border-t border-line bg-cream px-1.5 py-2">
+          <button
+            type="button"
+            disabled={doc.palette.length >= LIMITS.maxPalette}
+            onClick={(e) => openAddPopover(e.currentTarget)}
+            title="Add color"
+            aria-label="Add color"
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-dashed border-line-strong text-ink-soft transition hover:border-ink hover:bg-white hover:text-ink cursor-pointer disabled:opacity-35"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+
+          {doc.palette.length >= 2 && (
             <button
               type="button"
-              onClick={() => onSelectColor(c.id)}
-              title={`${c.name} (${c.symbol}) · ${count} stitches`}
+              onClick={(e) => openDedupePopover(e.currentTarget)}
+              title="Merge near-duplicate shades"
+              aria-label="Merge near-duplicate shades"
               className={cn(
-                'h-8 w-8 rounded-lg border transition cursor-pointer',
-                active ? 'border-ink ring-2 ring-coral/60 scale-105' : 'border-line-strong hover:scale-105',
+                'relative flex h-8 w-8 items-center justify-center rounded-lg border transition cursor-pointer',
+                popover?.kind === 'dedupe'
+                  ? 'border-ink bg-ink text-cream'
+                  : duplicateRemoveCount > 0
+                    ? 'border-teal/35 bg-teal-soft text-teal-dark hover:bg-teal hover:text-white'
+                    : 'border-transparent text-ink-soft hover:bg-ink/7 hover:text-ink',
               )}
-              style={{ background: c.hex }}
-            />
-            <span className="mt-0.5 text-[9px] font-medium text-ink-soft tabular-nums">{count}</span>
-            {count > 0 && (
-              <button
-                type="button"
-                onClick={() => onSelectColorStitches(c.id)}
-                title={`Select all ${c.name} stitches`}
-                className="absolute -top-1 -right-0.5 hidden h-4 w-4 items-center justify-center rounded-full border border-line bg-white text-ink shadow-xs group-hover:flex cursor-pointer"
-              >
-                <MousePointer2 className="h-2.5 w-2.5" />
-              </button>
-            )}
-          </div>
-        );
-      })}
-
-      <button
-        type="button"
-        onClick={() => setAdding((v) => !v)}
-        title="Add color"
-        className="mt-1 flex h-8 w-8 items-center justify-center rounded-lg border border-dashed border-line-strong text-ink-soft transition hover:border-ink hover:text-ink cursor-pointer"
-      >
-        <Plus className="h-4 w-4" />
-      </button>
-
-      {adding && (
-        <div className="fixed left-28 top-24 z-40 card w-52 space-y-2 p-3 shadow-pop">
-          <div className="text-[11px] font-semibold text-ink">Add palette color</div>
-          <input className="input px-2 py-1 text-xs" placeholder="Color name" value={name} onChange={(e) => setName(e.target.value)} />
-          <div className="flex items-center gap-2">
-            <input type="color" className="h-7 w-9 cursor-pointer rounded border border-line" value={hex} onChange={(e) => setHex(e.target.value)} />
-            <input className="input flex-1 px-2 py-1 font-mono text-xs" value={hex} onChange={(e) => setHex(e.target.value)} />
-          </div>
-          <div className="flex gap-1.5">
-            <button type="button" onClick={addColor} className="btn btn-primary flex-1 py-1 text-xs">
-              Add
+            >
+              <Merge className="h-3.5 w-3.5" />
+              {duplicateRemoveCount > 0 && (
+                <span className="absolute -top-1 -right-1 rounded-full bg-teal-dark px-1 text-[9px] leading-[13px] font-bold text-white tabular-nums">
+                  {duplicateRemoveCount}
+                </span>
+              )}
             </button>
-            <button type="button" onClick={() => setAdding(false)} className="btn btn-outline py-1 text-xs">
-              Cancel
+          )}
+
+          {doc.palette.length > 1 && (
+            <button
+              type="button"
+              disabled={removableUnusedCount === 0}
+              onClick={handleRemoveUnused}
+              title={
+                removableUnusedCount > 0
+                  ? `Remove ${removableUnusedCount} unused ${removableUnusedCount === 1 ? 'color' : 'colors'}`
+                  : 'No unused colors to remove'
+              }
+              aria-label={
+                removableUnusedCount > 0
+                  ? `Remove ${removableUnusedCount} unused colors`
+                  : 'No unused colors'
+              }
+              className={cn(
+                'relative flex h-8 w-8 items-center justify-center rounded-lg border transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-30',
+                removableUnusedCount > 0
+                  ? 'border-coral/35 bg-coral-soft text-coral-dark hover:bg-coral hover:text-white'
+                  : 'border-transparent text-ink-soft',
+              )}
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              {removableUnusedCount > 0 && (
+                <span className="absolute -top-1 -right-1 rounded-full bg-coral-dark px-1 text-[9px] leading-[13px] font-bold text-white tabular-nums">
+                  {removableUnusedCount}
+                </span>
+              )}
             </button>
-          </div>
+          )}
         </div>
-      )}
-
-      {doc.palette.length > 1 && (
-        <button
-          type="button"
-          title="Remove unused colors"
-          onClick={() => {
-            const unused = doc.palette.filter((c) => (countById.get(c.id) ?? 0) === 0);
-            if (unused.length === 0 || unused.length === doc.palette.length) return;
-            onOps(
-              unused.map((c) => ({ type: 'paletteRemove', id: c.id })),
-              'Remove unused colors',
-            );
-          }}
-          className="mt-1 flex h-7 w-7 items-center justify-center rounded-lg text-ink-soft/70 transition hover:bg-coral-soft hover:text-coral-dark cursor-pointer"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
-      )}
-    </aside>
+      </aside>
+      {renderPopovers()}
+    </>
   );
 }
