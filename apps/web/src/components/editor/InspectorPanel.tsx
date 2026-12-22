@@ -7,9 +7,11 @@ interface InspectorPanelProps {
   doc: ChartRecord;
   stats: ChartStats;
   onCopyAgentPrompt: () => void;
+  /** Remove outer padding when nested inside an accordion section. */
+  embedded?: boolean;
 }
 
-export function InspectorPanel({ doc, stats, onCopyAgentPrompt }: InspectorPanelProps) {
+export function InspectorPanel({ doc, stats, onCopyAgentPrompt, embedded = false }: InspectorPanelProps) {
   const [copiedId, setCopiedId] = useState(false);
 
   async function copyId() {
@@ -21,7 +23,7 @@ export function InspectorPanel({ doc, stats, onCopyAgentPrompt }: InspectorPanel
   }
 
   return (
-    <div className="flex flex-col gap-4 p-4">
+    <div className={embedded ? 'flex flex-col gap-4' : 'flex flex-col gap-4 p-4'}>
       {/* Stats */}
       <div className="grid grid-cols-3 gap-2">
         {[

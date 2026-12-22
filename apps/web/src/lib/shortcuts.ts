@@ -67,6 +67,8 @@ export const editorShortcutGroups: ShortcutGroup[] = [
       { label: 'Pan with mouse', text: 'Space + drag or middle-button drag' },
       { label: 'Zoom at the pointer', text: 'Pinch or Ctrl/⌘ + scroll' },
       { label: 'Pick a color from any tool', text: 'Alt-click a cell' },
+      { label: 'Add to a wand selection', text: 'Shift-click a color with the wand or pixel-set selection active' },
+      { label: 'Subtract from a wand selection', text: 'Alt-click a color with the wand or pixel-set selection active' },
       { label: 'Select whole rows or columns', text: 'Click or drag row/column numbers' },
       { label: 'Select the whole chart', text: 'Click a corner square' },
     ],

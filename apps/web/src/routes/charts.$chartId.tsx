@@ -43,11 +43,13 @@ import {
   RotateCcw,
   RotateCw,
   Rows3,
+  Ruler,
   Scaling,
   ScanSearch,
   Scissors,
   Shirt,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Trash2,
   Type,
@@ -80,6 +82,7 @@ import { api, instructionsUrl, offlineChartUrl, renderUrl } from '@/lib/api';
 import { EditorCanvas, type ClipboardData, type Tool } from '@/components/editor/EditorCanvas';
 import { PaletteRail } from '@/components/editor/PaletteRail';
 import { LayersPanel } from '@/components/editor/LayersPanel';
+import { SidebarAccordion } from '@/components/editor/SidebarAccordion';
 import { InspectorPanel } from '@/components/editor/InspectorPanel';
 import { InstructionsDrawer } from '@/components/editor/InstructionsDrawer';
 import { PatternCheckDrawer } from '@/components/editor/PatternCheckDrawer';
@@ -112,9 +115,14 @@ import {
   removeLineOps,
   selectionBounds,
   shiftSelectionForInsert,
+  SIMILAR_COLOR_MAX,
+  SIMILAR_COLOR_THRESHOLD,
   similarColorIds,
+  subtractCellKeys,
   transformCellsKeys,
+  unionCellKeys,
   type CellsSelection,
+  type CellsSelectionMode,
   type RectSelection,
   type Selection,
   type WandMode,
@@ -195,6 +203,31 @@ function extractRegion(doc: ChartRecord, sel: RectSelection, cells = doc.cells):
   return { width, height, cells: out };
 }
 
+/** Snapshot an irregular pixel-set selection as a masked clipboard block. */
+function extractCellsSelection(doc: ChartRecord, sel: CellsSelection, cells = doc.cells): ClipboardData {
+  const bounds = selectionBounds(sel);
+  if (!bounds) return { width: 0, height: 0, cells: [] };
+  const wanted = new Set(sel.cells);
+  const out: Array<Array<string | null>> = [];
+  const mask: string[] = [];
+  for (let r = bounds.row1; r <= bounds.row2; r++) {
+    const row: Array<string | null> = [];
+    for (let c = bounds.col1; c <= bounds.col2; c++) {
+      if (wanted.has(keyOf(r, c))) {
+        const idx = cells[r - 1]?.[c - 1] ?? -1;
+        row.push(idx >= 0 ? (doc.palette[idx]?.id ?? null) : null);
+        mask.push(`${r - bounds.row1},${c - bounds.col1}`);
+      } else {
+        row.push(null);
+      }
+    }
+    out.push(row);
+  }
+  const width = bounds.col2 - bounds.col1 + 1;
+  const height = bounds.row2 - bounds.row1 + 1;
+  return { width, height, cells: out, mask, mode: sel.mode, colorId: sel.colorId, colorIds: sel.colorIds, label: sel.label };
+}
+
 const TOOLS: Array<{ id: Tool; icon: typeof Pencil; label: string; key: string }> = [
   { id: 'draw', icon: Pencil, label: 'Draw', key: 'B' },
   { id: 'erase', icon: Eraser, label: 'Erase', key: 'E' },
@@ -264,7 +297,29 @@ function EditorPage() {
     }
   });
   const [liveStroke, setLiveStroke] = useState<Array<{ row: number; col: number; colorId: string | null }> | null>(null);
-  const [wandMode, setWandMode] = useState<WandMode>('same');
+  const [wandMode, setWandMode] = useState<WandMode>(() => {
+    try {
+      const saved = window.localStorage.getItem('stitchgrid:wand-mode');
+      if (saved === 'same' || saved === 'similar' || saved === 'connected') return saved;
+    } catch {
+      /* ignore */
+    }
+    return 'same';
+  });
+  const [wandTolerance, setWandTolerance] = useState<number>(() => {
+    try {
+      const saved = window.localStorage.getItem('stitchgrid:wand-tolerance');
+      if (saved !== null) {
+        const n = Number(saved);
+        if (Number.isFinite(n)) return Math.max(0, Math.min(SIMILAR_COLOR_MAX, Math.round(n)));
+      }
+    } catch {
+      /* ignore */
+    }
+    return SIMILAR_COLOR_THRESHOLD;
+  });
+  /** Swatches the user clicked to exclude for the currently previewed base color. */
+  const [wandExcluded, setWandExcluded] = useState<{ baseId: string; ids: string[] }>({ baseId: '', ids: [] });
   const [selectionBarVertical, setSelectionBarVertical] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('stitchgrid:selection-bar-vertical') === '1';
@@ -812,11 +867,28 @@ function EditorPage() {
   const selectTool = useCallback((t: Tool) => {
     setTool(t);
     if (t !== 'select') {
-      setSelection(null);
+      // Keep a pixel-set selection when switching to the wand so Shift/Alt clicks can add/subtract.
+      const keepCells = t === 'wand' && selectionRef.current && isCellsSelection(selectionRef.current);
+      if (!keepCells) setSelection(null);
       setPasteMode(false);
       setPasteNewLayer(false);
     }
   }, []);
+
+  /** Apply a map of cell key → palette color id (or null to erase) as one atomic `set` op. */
+  const applyCellSet = useCallback(
+    (changes: Map<string, string | null>, label: string) => {
+      const cells: Array<[number, number, string | null]> = [];
+      for (const [k, colorId] of changes) {
+        const [r, c] = parseKey(k);
+        cells.push([r, c, colorId]);
+      }
+      if (cells.length === 0) return false;
+      applyOpsAndSave([{ type: 'set', cells }], label);
+      return true;
+    },
+    [applyOpsAndSave],
+  );
 
   /* --------------------------- Section selection ---------------------------- */
 
@@ -824,19 +896,43 @@ function EditorPage() {
     (silent = false): boolean => {
       const cur = docRef.current;
       const sel = selectionRef.current;
-      if (!cur || !sel || isCellsSelection(sel)) return false;
-      const data = extractRegion(cur, sel, activeCellsOf(cur, activeLayerIdRef.current));
+      if (!cur || !sel) return false;
+      const activeCells = activeCellsOf(cur, activeLayerIdRef.current);
+      let data: ClipboardData;
+      let what: string;
+      if (isCellsSelection(sel)) {
+        if (sel.cells.length === 0) return false;
+        data = extractCellsSelection(cur, sel, activeCells);
+        what = `${data.mask?.length ?? sel.cells.length} cells`;
+      } else {
+        data = extractRegion(cur, sel, activeCells);
+        what = `${data.width}×${data.height} section`;
+      }
       clipboardRef.current = data;
       setClipboard(data);
-      if (!silent) notify(`Copied ${data.width}×${data.height} section — press ⌘V or Paste to place it.`);
+      if (!silent) notify(`Copied ${what} — press ⌘V or Paste to place it.`);
       return true;
     },
     [notify],
   );
 
   const cutSelection = useCallback(() => {
+    const cur = docRef.current;
     const sel = selectionRef.current;
-    if (!sel || isCellsSelection(sel)) return;
+    if (!cur || !sel) return;
+    if (isCellsSelection(sel)) {
+      if (sel.cells.length === 0) return;
+      if (!copySelection(true)) return;
+      const cells: Array<[number, number, string | null]> = [];
+      for (const k of sel.cells) {
+        const [r, c] = parseKey(k);
+        cells.push([r, c, null]);
+      }
+      applyOpsAndSave([{ type: 'set', cells }], 'Cut cells');
+      setSelection(null);
+      notify(`Cut ${sel.cells.length} ${sel.cells.length === 1 ? 'cell' : 'cells'} to the clipboard — press ⌘V to paste.`);
+      return;
+    }
     if (!copySelection(true)) return;
     applyOpsAndSave([{ type: 'clear', row1: sel.row1, col1: sel.col1, row2: sel.row2, col2: sel.col2 }], 'Cut section');
     setSelection(null);
@@ -846,7 +942,7 @@ function EditorPage() {
   const enterPasteMode = useCallback(
     (newLayer = false) => {
       if (!clipboardRef.current) {
-        notify('Nothing to paste yet — select a section and copy it first.', 'error');
+        notify('Nothing to paste yet — select a section or color group and copy it first.', 'error');
         return;
       }
       setTool('select');
@@ -866,26 +962,59 @@ function EditorPage() {
       const clip = clipboardRef.current;
       if (!cur || !clip) return;
       const cells: Array<[number, number, string | null]> = [];
-      for (let i = 0; i < clip.height; i++) {
-        for (let j = 0; j < clip.width; j++) {
+      const pastedKeys: string[] = [];
+      const mask = clip.mask;
+      if (mask) {
+        for (const m of mask) {
+          const [i, j] = parseKey(m);
           const r = row + i;
           const c = col + j;
           if (r < 1 || r > cur.height || c < 1 || c > cur.width) continue;
           const raw = clip.cells[i]?.[j] ?? null;
           const cid = raw && cur.palette.some((p) => p.id === raw) ? raw : null;
           cells.push([r, c, cid]);
+          pastedKeys.push(keyOf(r, c));
+        }
+      } else {
+        for (let i = 0; i < clip.height; i++) {
+          for (let j = 0; j < clip.width; j++) {
+            const r = row + i;
+            const c = col + j;
+            if (r < 1 || r > cur.height || c < 1 || c > cur.width) continue;
+            const raw = clip.cells[i]?.[j] ?? null;
+            const cid = raw && cur.palette.some((p) => p.id === raw) ? raw : null;
+            cells.push([r, c, cid]);
+          }
         }
       }
       if (cells.length === 0) {
         notify('That spot is outside the grid.', 'error');
         return;
       }
-      const sel: Selection = {
-        row1: Math.max(1, row),
-        col1: Math.max(1, col),
-        row2: Math.min(cur.height, row + clip.height - 1),
-        col2: Math.min(cur.width, col + clip.width - 1),
-      };
+      const what = mask ? `${cells.length} ${cells.length === 1 ? 'cell' : 'cells'}` : `${clip.width}×${clip.height} section`;
+      let sel: Selection;
+      if (mask) {
+        const colorId = clip.colorId && cur.palette.some((p) => p.id === clip.colorId) ? clip.colorId : undefined;
+        const colorIds = clip.colorIds?.filter((id) => cur.palette.some((p) => p.id === id));
+        const wantMode: CellsSelectionMode = clip.mode === 'pattern' || !clip.mode ? 'combined' : clip.mode;
+        const mode: CellsSelectionMode =
+          (wantMode === 'color' || wantMode === 'similar') && !colorId ? 'combined' : wantMode;
+        sel = {
+          kind: 'cells',
+          cells: pastedKeys,
+          mode,
+          ...(colorId ? { colorId } : {}),
+          ...(colorIds && colorIds.length > 0 ? { colorIds } : {}),
+          label: clip.label ? `Pasted · ${clip.label}` : 'Pasted selection',
+        };
+      } else {
+        sel = {
+          row1: Math.max(1, row),
+          col1: Math.max(1, col),
+          row2: Math.min(cur.height, row + clip.height - 1),
+          col2: Math.min(cur.width, col + clip.width - 1),
+        };
+      }
       const toNewLayer = pasteNewLayerRef.current;
       setPasteMode(false);
       setPasteNewLayer(false);
@@ -900,10 +1029,10 @@ function EditorPage() {
           ],
           'Paste to new layer',
         );
-        notify(`Pasted ${clip.width}×${clip.height} section onto a new layer — drag it to reposition.`, 'success');
+        notify(`Pasted ${what} onto a new layer — drag it to reposition.`, 'success');
       } else {
-        applyOpsAndSave([{ type: 'set', cells }], 'Paste section');
-        notify(`Pasted ${clip.width}×${clip.height} section — drag it to reposition.`, 'success');
+        applyOpsAndSave([{ type: 'set', cells }], mask ? 'Paste cells' : 'Paste section');
+        notify(`Pasted ${what} — drag it to reposition.`, 'success');
       }
       setSelection(sel);
     },
@@ -949,7 +1078,45 @@ function EditorPage() {
   const duplicateSelection = useCallback(() => {
     const cur = docRef.current;
     const sel = selectionRef.current;
-    if (!cur || !sel || isCellsSelection(sel)) return;
+    if (!cur || !sel) return;
+    if (isCellsSelection(sel)) {
+      if (sel.cells.length === 0) return;
+      const bounds = selectionBounds(sel);
+      if (!bounds) return;
+      const placement = findDuplicateOffset(bounds, cur.width, cur.height);
+      if (!placement) {
+        notify('No room to duplicate — the selection fills the chart.', 'error');
+        return;
+      }
+      const { dRow, dCol, adjacent, direction } = placement;
+      const activeCells = activeCellsOf(cur, activeLayerIdRef.current);
+      const changes = new Map<string, string | null>();
+      const newKeys: string[] = [];
+      for (const k of sel.cells) {
+        const [r, c] = parseKey(k);
+        const idx = activeCells[r - 1]?.[c - 1] ?? -1;
+        if (idx < 0 || idx >= cur.palette.length) continue;
+        const nr = r + dRow;
+        const nc = c + dCol;
+        if (nr < 1 || nr > cur.height || nc < 1 || nc > cur.width) continue;
+        const nk = keyOf(nr, nc);
+        changes.set(nk, cur.palette[idx]!.id);
+        newKeys.push(nk);
+      }
+      if (newKeys.length === 0) {
+        notify('The selection has no stitches on the active layer to duplicate.', 'error');
+        return;
+      }
+      if (!applyCellSet(changes, 'Duplicate cells')) return;
+      setSelection({ ...sel, cells: newKeys });
+      notify(
+        adjacent
+          ? `Duplicated ${direction} as a full copy — drag it to reposition.`
+          : 'Not enough free space for a separate copy — placed overlapping, drag it away from the original.',
+        adjacent ? 'success' : 'info',
+      );
+      return;
+    }
     const placement = findDuplicateOffset(sel, cur.width, cur.height);
     if (!placement) {
       notify('No room to duplicate — the selection fills the chart.', 'error');
@@ -964,7 +1131,7 @@ function EditorPage() {
         : 'Not enough free space for a separate copy — placed overlapping, drag it away from the original.',
       adjacent ? 'success' : 'info',
     );
-  }, [applyOpsAndSave, notify]);
+  }, [applyCellSet, applyOpsAndSave, notify]);
 
   const repeatSelection = useCallback(
     (opts: { repeatCols: number; repeatRows: number; gapCols: number; gapRows: number }) => {
@@ -985,21 +1152,6 @@ function EditorPage() {
 
   /* ------------------ Pixel-set selections (color / pattern) ------------------ */
 
-  /** Apply a map of cell key → palette color id (or null to erase) as one atomic `set` op. */
-  const applyCellSet = useCallback(
-    (changes: Map<string, string | null>, label: string) => {
-      const cells: Array<[number, number, string | null]> = [];
-      for (const [k, colorId] of changes) {
-        const [r, c] = parseKey(k);
-        cells.push([r, c, colorId]);
-      }
-      if (cells.length === 0) return false;
-      applyOpsAndSave([{ type: 'set', cells }], label);
-      return true;
-    },
-    [applyOpsAndSave],
-  );
-
   const startSelectionTool = useCallback(() => {
     setTool('select');
     setPasteMode(false);
@@ -1007,21 +1159,26 @@ function EditorPage() {
     setArrangeOpen(false);
   }, []);
 
-  const buildColorCells = useCallback((colorId: string, similar: boolean): CellsSelection | null => {
-    const cur = docRef.current;
-    if (!cur) return null;
-    const color = cur.palette.find((c) => c.id === colorId);
-    if (!color) return null;
-    const colorIds = similar ? similarColorIds(cur.palette, colorId) : [colorId];
-    const scoped = { ...cur, cells: activeCellsOf(cur, activeLayerIdRef.current) };
-    const cells = cellsOfColorIds(scoped, colorIds);
-    const label = colorIds.length > 1 ? `${color.name} + ${colorIds.length - 1} similar` : color.name;
-    return { kind: 'cells', cells, mode: similar ? 'similar' : 'color', colorId, colorIds, label };
-  }, []);
+  const buildColorCells = useCallback(
+    (colorId: string, similar: boolean, threshold = SIMILAR_COLOR_THRESHOLD, excludedIds: string[] = []): CellsSelection | null => {
+      const cur = docRef.current;
+      if (!cur) return null;
+      const color = cur.palette.find((c) => c.id === colorId);
+      if (!color) return null;
+      const colorIds = similar
+        ? similarColorIds(cur.palette, colorId, threshold).filter((id) => id === colorId || !excludedIds.includes(id))
+        : [colorId];
+      const scoped = { ...cur, cells: activeCellsOf(cur, activeLayerIdRef.current) };
+      const cells = cellsOfColorIds(scoped, colorIds);
+      const label = colorIds.length > 1 ? `${color.name} + ${colorIds.length - 1} similar` : color.name;
+      return { kind: 'cells', cells, mode: similar ? 'similar' : 'color', colorId, colorIds, label };
+    },
+    [],
+  );
 
   /** Wand click: select all stitches of the clicked color, similar shades, or the connected shape. */
   const handleColorWand = useCallback(
-    (row: number, col: number) => {
+    (row: number, col: number, modifiers?: { add?: boolean; subtract?: boolean }) => {
       const cur = docRef.current;
       if (!cur) return;
       const scoped = { ...cur, cells: activeCellsOf(cur, activeLayerIdRef.current) };
@@ -1031,21 +1188,72 @@ function EditorPage() {
         return;
       }
       const color = cur.palette[idx]!;
+      let picked: CellsSelection | null;
       if (wandMode === 'connected') {
         const res = findConnectedCells(scoped, row, col);
         if (!res || res.cells.length === 0) return;
+        picked = { kind: 'cells', cells: res.cells, mode: 'connected', colorId: color.id, colorIds: [color.id], label: `Connected · ${color.name}` };
+      } else {
+        const excluded = wandMode === 'similar' && wandExcluded.baseId === color.id ? wandExcluded.ids : [];
+        picked = buildColorCells(color.id, wandMode === 'similar', wandTolerance, excluded);
+      }
+      if (!picked) return;
+
+      const prev = selectionRef.current;
+      const add = Boolean(modifiers?.add);
+      const subtract = Boolean(modifiers?.subtract);
+      if ((add || subtract) && prev && isCellsSelection(prev) && prev.cells.length > 0) {
+        if (add) {
+          const prevSet = new Set(prev.cells);
+          const fresh = picked.cells.filter((k) => !prevSet.has(k));
+          if (fresh.length === 0) {
+            notify(`All ${picked.cells.length} matching ${picked.cells.length === 1 ? 'cell is' : 'cells are'} already selected.`, 'info');
+            return;
+          }
+          const merged = unionCellKeys(prev.cells, picked.cells);
+          const next: CellsSelection = {
+            kind: 'cells',
+            cells: merged,
+            mode: 'combined',
+            colorId: prev.colorId,
+            colorIds: [...new Set([...(prev.colorIds ?? []), ...(picked.colorIds ?? [])])],
+            label: `${prev.label ?? 'Selection'} + ${picked.label ?? 'selection'}`,
+          };
+          startSelectionTool();
+          setSelection(next);
+          notify(`Added ${fresh.length} ${fresh.length === 1 ? 'cell' : 'cells'} — ${merged.length} selected.`);
+          return;
+        }
+        const kept = subtractCellKeys(prev.cells, picked.cells);
+        const removed = prev.cells.length - kept.length;
+        if (removed === 0) {
+          notify('None of those matching cells were selected — nothing to subtract.', 'info');
+          return;
+        }
         startSelectionTool();
-        setSelection({ kind: 'cells', cells: res.cells, mode: 'connected', colorId: color.id, colorIds: [color.id], label: `Connected · ${color.name}` });
-        notify(`Selected the connected ${color.name} shape (${res.cells.length} cells).`);
+        if (kept.length === 0) {
+          setSelection(null);
+          notify(`Removed all ${removed} selected ${removed === 1 ? 'cell' : 'cells'} — selection cleared.`);
+          return;
+        }
+        const next: CellsSelection = {
+          kind: 'cells',
+          cells: kept,
+          mode: 'combined',
+          colorId: prev.colorId,
+          colorIds: prev.colorIds,
+          label: prev.label ? `${prev.label} − ${picked.label ?? 'selection'}` : undefined,
+        };
+        setSelection(next);
+        notify(`Removed ${removed} ${removed === 1 ? 'cell' : 'cells'} — ${kept.length} selected.`);
         return;
       }
-      const sel = buildColorCells(color.id, wandMode === 'similar');
-      if (!sel) return;
+
       startSelectionTool();
-      setSelection(sel);
-      notify(sel.cells.length === 0 ? `No ${color.name} stitches on the chart yet.` : `Selected ${sel.cells.length} cells · ${sel.label}.`);
+      setSelection(picked);
+      notify(picked.cells.length === 0 ? `No ${color.name} stitches on the chart yet.` : `Selected ${picked.cells.length} cells · ${picked.label}.`);
     },
-    [buildColorCells, notify, startSelectionTool, wandMode],
+    [buildColorCells, notify, startSelectionTool, wandExcluded, wandMode, wandTolerance],
   );
 
   /** Palette panel row action: select every stitch of one color. */
@@ -1070,7 +1278,7 @@ function EditorPage() {
   const toggleSimilarCells = useCallback(() => {
     const sel = selectionRef.current;
     if (!sel || !isCellsSelection(sel) || !sel.colorId) return;
-    const next = buildColorCells(sel.colorId, sel.mode !== 'similar');
+    const next = buildColorCells(sel.colorId, sel.mode !== 'similar', wandTolerance);
     if (!next) return;
     setSelection(next);
     notify(
@@ -1078,7 +1286,7 @@ function EditorPage() {
         ? `Included similar shades — ${next.cells.length} cells selected (${next.label}).`
         : `Back to the exact color — ${next.cells.length} cells selected.`,
     );
-  }, [buildColorCells, notify]);
+  }, [buildColorCells, notify, wandTolerance]);
 
   /** Rect toolbar action: find every exact copy of the selected pattern in the chart. */
   const patternSelectMatches = useCallback(() => {
@@ -1513,6 +1721,22 @@ function EditorPage() {
     }
   }, [selectionBarLabels]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('stitchgrid:wand-mode', wandMode);
+    } catch {
+      /* ignore */
+    }
+  }, [wandMode]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('stitchgrid:wand-tolerance', String(wandTolerance));
+    } catch {
+      /* ignore */
+    }
+  }, [wandTolerance]);
+
   /** Insert as many blank rows above / columns left or right of the selection as it spans. */
   const addRowOrColumn = useCallback(
     (axis: 'row' | 'col', side: 'before' | 'after' = 'before') => {
@@ -1614,10 +1838,6 @@ function EditorPage() {
   };
 
   // Keyboard shortcuts
-  const rectSelection = () => {
-    const cur = selectionRef.current;
-    return cur && !isCellsSelection(cur) ? cur : null;
-  };
   useHotkeys(
     [
       {
@@ -1644,7 +1864,7 @@ function EditorPage() {
       {
         hotkey: 'Mod+C',
         callback: (e) => {
-          if (!rectSelection()) return;
+          if (!selectionRef.current) return;
           e.preventDefault();
           copySelection();
         },
@@ -1652,7 +1872,7 @@ function EditorPage() {
       {
         hotkey: 'Mod+X',
         callback: (e) => {
-          if (!rectSelection()) return;
+          if (!selectionRef.current) return;
           e.preventDefault();
           cutSelection();
         },
@@ -1668,7 +1888,7 @@ function EditorPage() {
         hotkey: 'Mod+D',
         callback: (e) => {
           e.preventDefault();
-          if (rectSelection()) duplicateSelection();
+          if (selectionRef.current) duplicateSelection();
         },
       },
       {
@@ -1958,19 +2178,74 @@ function EditorPage() {
   activeLayerIdRef.current = visibleActiveLayerId;
   const activeLayer = resolvedLayers.layers.find((l) => l.id === visibleActiveLayerId) ?? resolvedLayers.layers[resolvedLayers.layers.length - 1]!;
 
+  // Hover preview for the wand's Similar colors mode: which palette swatches are within tolerance.
+  const wandPreview = (() => {
+    if (tool !== 'wand' || wandMode !== 'similar' || !hoverCell) return null;
+    const cells = activeCellsOf(doc, visibleActiveLayerId);
+    const idx = cells[hoverCell.row - 1]?.[hoverCell.col - 1] ?? -1;
+    const color = idx >= 0 && idx < doc.palette.length ? doc.palette[idx] : null;
+    if (!color) return null;
+    const within = similarColorIds(doc.palette, color.id, wandTolerance);
+    const excluded = wandExcluded.baseId === color.id ? wandExcluded.ids : [];
+    return { color, within, excluded };
+  })();
+
+  const renderWandSwatches = () => {
+    if (wandMode !== 'similar' || !wandPreview) return null;
+    const baseId = wandPreview.color.id;
+    const excluded = wandPreview.excluded;
+    const matchedCount = wandPreview.within.filter((id) => id === baseId || !excluded.includes(id)).length;
+    return (
+      <div className="mx-1 flex shrink-0 items-center gap-1">
+        <span className="text-[11px] whitespace-nowrap text-ink-soft">Palette:</span>
+        {wandPreview.within.map((id) => {
+          const color = doc.palette.find((c) => c.id === id);
+          if (!color) return null;
+          const isBase = id === baseId;
+          const isExcluded = !isBase && excluded.includes(id);
+          return (
+            <button
+              key={id}
+              type="button"
+              disabled={isBase}
+              aria-pressed={!isExcluded}
+              aria-label={`${color.name}${isBase ? ' (base color)' : isExcluded ? ' — click to include' : ' — click to exclude'}`}
+              title={isBase ? `${color.name} (base color)` : isExcluded ? `${color.name} — click to include` : `${color.name} — click to exclude`}
+              onClick={() => {
+                if (isBase) return;
+                setWandExcluded((prev) => {
+                  const ids = prev.baseId === baseId ? prev.ids : [];
+                  const nextIds = ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
+                  return { baseId, ids: nextIds };
+                });
+              }}
+              className={cn(
+                'h-5 w-5 shrink-0 rounded-full border-2 transition',
+                isBase ? 'cursor-default border-ink' : 'cursor-pointer border-white shadow-sm hover:scale-110',
+                isExcluded && 'opacity-30 saturate-0',
+              )}
+              style={{ backgroundColor: color.hex }}
+            />
+          );
+        })}
+        <span className="text-[10.5px] whitespace-nowrap text-ink-soft">{matchedCount} colors</span>
+      </div>
+    );
+  };
+
   const toolHint: Record<Tool, string> = {
     draw: 'Click or drag to paint cells',
     erase: 'Click or drag to erase cells',
     select: cellsSel
       ? cellsSel.mode === 'pattern'
-        ? 'Drag a selected cell to move all matches · arrows nudge · ⌫ deletes · Fill recolors'
-        : 'Drag a selected cell to move them · arrows nudge · H/V mirror · Rotate · Fill recolors · ⌫ deletes'
+        ? 'Drag a selected cell to move all matches · arrows nudge · ⌘C copy · ⌘D duplicate · ⌫ deletes · Fill recolors'
+        : 'Drag a selected cell to move them · Shift-click adds · Alt-click subtracts · ⌘C copy · ⌘D duplicate · ⌫ deletes'
       : rectSel
         ? 'Drag inside the selection to move it · arrows nudge · H/V mirror · ⌘C copy · ⌘D duplicate'
         : pasteMode
           ? 'Click a cell to place the copied section · Esc cancels'
           : 'Drag to select a section, or click / drag the row & column numbers to select whole lines',
-    wand: 'Click a cell to select its stitches — pick Same color, Similar colors or Connected shape above the canvas',
+    wand: 'Click a cell to select its stitches · Shift-click adds · Alt-click subtracts — pick a mode above the canvas',
     fill: 'Click to flood-fill a connected area',
     line: 'Drag to draw a straight line',
     rect: 'Drag to draw a filled rectangle',
@@ -2095,6 +2370,12 @@ function EditorPage() {
     </div>
   ) : cellsSel ? (
     <div className={selectionBarCardCls} role="toolbar" aria-label="Selection actions" aria-orientation={selectionBarVertical ? 'vertical' : 'horizontal'}>
+      <SelectionAction icon={Copy} label="Copy" hint="⌘C" showLabel={selectionBarLabels} onClick={() => copySelection()} />
+      <SelectionAction icon={Scissors} label="Cut" hint="⌘X" showLabel={selectionBarLabels} onClick={cutSelection} />
+      <SelectionAction icon={ClipboardPaste} label="Paste" hint="⌘V · paste onto the active layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode()} />
+      <SelectionAction icon={Layers} label="Paste new" hint="paste onto a new layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode(true)} />
+      <SelectionAction icon={CopyPlus} label="Duplicate" hint="⌘D" showLabel={selectionBarLabels} onClick={() => duplicateSelection()} />
+      <ToolbarSep vertical={selectionBarVertical} />
       {(cellsSel.mode === 'color' || cellsSel.mode === 'similar') && (
         <SelectionAction
           icon={Wand2}
@@ -2648,8 +2929,25 @@ function EditorPage() {
                     {label}
                   </button>
                 ))}
-                <span className="mx-1.5 hidden shrink-0 text-[11px] whitespace-nowrap text-ink-soft md:inline">
-                  Click a cell to select matching stitches
+                {wandMode === 'similar' && (
+                  <label className="flex shrink-0 items-center gap-1.5 rounded-lg bg-white/75 px-2 py-1 text-[11px] font-semibold text-ink-soft">
+                    Tolerance
+                    <input
+                      type="range"
+                      min={0}
+                      max={SIMILAR_COLOR_MAX}
+                      step={1}
+                      value={wandTolerance}
+                      onChange={(e) => setWandTolerance(Number(e.target.value))}
+                      aria-label="Color similarity tolerance"
+                      className="h-1 w-20 cursor-pointer accent-[#0f766e]"
+                    />
+                    <span className="w-5 text-right tabular-nums text-ink">{wandTolerance}</span>
+                  </label>
+                )}
+                {renderWandSwatches()}
+                <span className="mx-1.5 hidden shrink-0 text-[11px] whitespace-nowrap text-ink-soft lg:inline">
+                  Click a cell · Shift-click adds · Alt-click subtracts
                 </span>
               </div>
             </div>
@@ -2661,7 +2959,8 @@ function EditorPage() {
               <div className="card pointer-events-auto flex max-w-full items-center gap-3 overflow-x-auto rounded-2xl bg-ink px-4 py-2.5 text-cream shadow-pop">
                 <ClipboardPaste className="h-4 w-4 shrink-0 text-butter" />
                 <span className="text-[12.5px] font-semibold whitespace-nowrap">
-                  Click a cell to place the copied {clipboard.width}×{clipboard.height} section
+                  Click a cell to place the copied{' '}
+                  {clipboard.mask ? `${clipboard.mask.length} ${clipboard.mask.length === 1 ? 'cell' : 'cells'}` : `${clipboard.width}×${clipboard.height} section`}
                 </span>
                 <span className="hidden text-[11px] whitespace-nowrap text-cream/65 md:inline">anchored at its top-left corner</span>
                 <button
@@ -2784,25 +3083,35 @@ function EditorPage() {
         {/* Right panel */}
         {showPanel && (
           <aside className="thin-scroll absolute top-0 right-0 bottom-0 z-20 w-[min(300px,88vw)] shrink-0 overflow-y-auto border-l border-line bg-cream shadow-pop lg:static lg:z-auto lg:w-[300px] lg:shadow-none">
-            <div className="border-b border-line p-3">
+            <SidebarAccordion
+              storageKey="layers"
+              title="Layers"
+              icon={Layers}
+              badge={`${resolvedLayers.layers.length}`}
+              defaultOpen
+            >
               <LayersPanel
                 doc={doc}
                 activeLayerId={visibleActiveLayerId}
                 onSelectLayer={selectLayer}
                 onOps={applyOpsAndSave}
+                embedded
               />
-            </div>
-            <div className="border-b border-line p-3">
+            </SidebarAccordion>
+            <SidebarAccordion storageKey="swatch" title="Swatch & finished size" icon={Ruler} badge={doc.gauge ? 'On' : 'Off'}>
               <GaugeSettingCard
                 value={doc.gauge ?? null}
                 cols={doc.width}
                 rows={doc.height}
-                title="Swatch & finished size"
-                description="Count a yarn swatch (e.g. 10 × 10 cm = 21 stitches × 30 rows) to convert this grid into finished centimetres."
+                title=""
+                description=""
+                embedded
                 onSave={saveGauge}
               />
-            </div>
-            <InspectorPanel doc={doc} stats={stats} onCopyAgentPrompt={() => void copyAgentPrompt()} />
+            </SidebarAccordion>
+            <SidebarAccordion storageKey="inspector" title="Stats & agent" icon={Sparkles} badge={`${stats.totalStitches} st`}>
+              <InspectorPanel doc={doc} stats={stats} onCopyAgentPrompt={() => void copyAgentPrompt()} embedded />
+            </SidebarAccordion>
           </aside>
         )}
       </div>

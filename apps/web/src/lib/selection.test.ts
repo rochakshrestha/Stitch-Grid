@@ -9,10 +9,13 @@ import {
   findPatternMatches,
   insertLineOps,
   mapCellKeys,
+  perceptualColorDistance,
   removeLineOps,
   shiftSelectionForInsert,
   similarColorIds,
+  subtractCellKeys,
   transformCellsKeys,
+  unionCellKeys,
 } from './selection.ts';
 
 function doc(rows: string[]): ChartRecord {
@@ -65,12 +68,24 @@ describe('duplicate offset', () => {
 });
 
 describe('color & pattern helpers', () => {
-  test('similar colors use RGB distance threshold', () => {
+  test('similar colors use perceptual distance and a tunable threshold', () => {
     const d = doc(['......']);
+    // RGB distance stays available; similarity uses CIELAB ΔE instead.
     expect(colorDistance('#e53935', '#ec407a')).toBeLessThan(80);
+    expect(perceptualColorDistance('#e53935', '#ec407a')).toBeGreaterThan(20);
+    expect(perceptualColorDistance('#e53935', '#ec407a')).toBeLessThan(40);
+    expect(perceptualColorDistance('#e53935', '#1e88e5')).toBeGreaterThan(80);
     expect(similarColorIds(d.palette, 'red')).toEqual(['red', 'pink']);
+    expect(similarColorIds(d.palette, 'red', 20)).toEqual(['red']);
+    expect(similarColorIds(d.palette, 'red', 0)).toEqual(['red']);
     expect(similarColorIds(d.palette, 'blue')).toEqual(['blue']);
     expect(cellsOfColorIds(d, ['blue'])).toEqual([]);
+  });
+
+  test('pixel-set union and subtraction preserve keys and deduplicate', () => {
+    expect(unionCellKeys(['1,1', '1,2'], ['1,2', '2,1'])).toEqual(['1,1', '1,2', '2,1']);
+    expect(subtractCellKeys(['1,1', '1,2', '2,1'], ['1,2', '9,9'])).toEqual(['1,1', '2,1']);
+    expect(subtractCellKeys(['1,1'], ['1,1'])).toEqual([]);
   });
 
   test('connected region only includes the contiguous blob', () => {
