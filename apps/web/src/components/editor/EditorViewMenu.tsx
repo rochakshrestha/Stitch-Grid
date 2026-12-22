@@ -37,16 +37,30 @@ function ViewCheck({
   onChange: (value: boolean) => void;
 }) {
   return (
-    <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl px-2.5 py-1.5 transition hover:bg-paper">
+    <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 transition hover:bg-paper focus-within:ring-2 focus-within:ring-teal/40">
       <span className="min-w-0">
         <span className="block text-[12.5px] font-semibold text-ink">{label}</span>
         {description && <span className="block text-[10.5px] leading-snug text-ink-soft">{description}</span>}
+      </span>
+      <span
+        aria-hidden="true"
+        className={cn(
+          'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-150',
+          checked ? 'bg-teal' : 'bg-ink/15',
+        )}
+      >
+        <span
+          className={cn(
+            'inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform duration-150',
+            checked ? 'translate-x-[18px]' : 'translate-x-[3px]',
+          )}
+        />
       </span>
       <input
         type="checkbox"
         checked={checked}
         onChange={(e) => onChange(e.target.checked)}
-        className="h-4 w-4 shrink-0 accent-[#0f766e]"
+        className="sr-only"
       />
     </label>
   );

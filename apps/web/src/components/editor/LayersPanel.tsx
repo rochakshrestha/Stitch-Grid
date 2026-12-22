@@ -11,6 +11,7 @@ import {
   LockOpen,
   Pencil,
   Plus,
+  SquareStack,
   Trash2,
   X,
 } from 'lucide-react';
@@ -24,9 +25,24 @@ interface LayersPanelProps {
   onOps: (ops: ChartOp[], label: string) => void;
   /** Hide the panel title when rendered inside a SidebarAccordion header. */
   embedded?: boolean;
+  /** Show the layer-from-selection actions when the chart has an active selection. */
+  hasSelection?: boolean;
+  selectionLabel?: string;
+  onMoveSelectionToLayer?: () => void;
+  onCopySelectionToLayer?: () => void;
 }
 
-export function LayersPanel({ doc, activeLayerId, onSelectLayer, onOps, embedded = false }: LayersPanelProps) {
+export function LayersPanel({
+  doc,
+  activeLayerId,
+  onSelectLayer,
+  onOps,
+  embedded = false,
+  hasSelection = false,
+  selectionLabel,
+  onMoveSelectionToLayer,
+  onCopySelectionToLayer,
+}: LayersPanelProps) {
   const { layers } = resolveChartLayers(doc);
   const active = layers.find((l) => l.id === activeLayerId) ?? layers[layers.length - 1]!;
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -90,6 +106,37 @@ export function LayersPanel({ doc, activeLayerId, onSelectLayer, onOps, embedded
           </button>
         </div>
       </div>
+
+      {hasSelection && (onMoveSelectionToLayer || onCopySelectionToLayer) && (
+        <div className="space-y-1.5 rounded-xl border border-teal/25 bg-teal-soft/55 p-2">
+          <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-teal-dark">
+            <span>New layer from selection</span>
+            {selectionLabel && <span className="font-medium opacity-80 tabular-nums">{selectionLabel}</span>}
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {onMoveSelectionToLayer && (
+              <button
+                type="button"
+                onClick={onMoveSelectionToLayer}
+                className="inline-flex h-8 items-center justify-center gap-1 rounded-lg bg-teal px-2 text-[11.5px] font-semibold text-white transition hover:bg-teal-dark cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/50"
+                title="Move selected stitches onto a new layer above"
+              >
+                <Layers className="h-3.5 w-3.5 shrink-0" /> Move
+              </button>
+            )}
+            {onCopySelectionToLayer && (
+              <button
+                type="button"
+                onClick={onCopySelectionToLayer}
+                className="inline-flex h-8 items-center justify-center gap-1 rounded-lg border border-teal/35 bg-cream px-2 text-[11.5px] font-semibold text-teal-dark transition hover:bg-white cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/50"
+                title="Copy selected stitches onto a new layer above"
+              >
+                <SquareStack className="h-3.5 w-3.5 shrink-0" /> Copy
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="space-y-1">
         {display.map(({ layer, index }) => {

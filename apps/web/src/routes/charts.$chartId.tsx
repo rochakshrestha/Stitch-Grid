@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ClipboardPaste,
+  ClipboardPlus,
   Columns3,
   Copy,
   CopyPlus,
@@ -39,6 +40,7 @@ import {
   PanelRight,
   Pencil,
   Pipette,
+  Plus,
   Redo2,
   RotateCcw,
   RotateCw,
@@ -51,6 +53,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  SquareStack,
   Trash2,
   Type,
   Undo2,
@@ -80,6 +83,7 @@ import {
 } from '@stitchgrid/core';
 import { api, instructionsUrl, offlineChartUrl, renderUrl } from '@/lib/api';
 import { EditorCanvas, type ClipboardData, type Tool } from '@/components/editor/EditorCanvas';
+import { CanvasContextMenu, type ContextMenuEntry } from '@/components/editor/CanvasContextMenu';
 import { PaletteRail } from '@/components/editor/PaletteRail';
 import { LayersPanel } from '@/components/editor/LayersPanel';
 import { SidebarAccordion } from '@/components/editor/SidebarAccordion';
@@ -280,6 +284,7 @@ function EditorPage() {
   const [resizeOpen, setResizeOpen] = useState(false);
   const [shiftOpen, setShiftOpen] = useState(false);
   const [repeatOpen, setRepeatOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; cell: { row: number; col: number } | null } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [spaceHeld, setSpaceHeld] = useState(false);
@@ -1682,6 +1687,58 @@ function EditorPage() {
     notify(`Moved ${moved.length} ${moved.length === 1 ? 'stitch' : 'stitches'} to a new layer.`, 'success');
   }, [applyOpsAndSave, notify]);
 
+  /** Copy the selected stitches from the active layer onto a brand-new layer above it. */
+  const copySelectionToNewLayer = useCallback(() => {
+    const cur = docRef.current;
+    const sel = selectionRef.current;
+    if (!cur || !sel) return;
+    const resolved = resolveChartLayers(cur);
+    const sourceId = activeLayerIdRef.current || resolved.activeLayerId;
+    const sourceLayer = resolved.layers.find((l) => l.id === sourceId);
+    if (sourceLayer?.locked) {
+      notify(`Layer "${sourceLayer.name}" is locked — unlock it before copying its stitches.`, 'error');
+      return;
+    }
+    if (sourceLayer && !sourceLayer.visible) {
+      notify(`Layer "${sourceLayer.name}" is hidden — show it before copying its stitches.`, 'error');
+      return;
+    }
+    const sourceCells = activeCellsOf(cur, sourceId);
+    const copied: Array<[number, number, string]> = [];
+    const collect = (r: number, c: number) => {
+      const idx = sourceCells[r - 1]?.[c - 1] ?? -1;
+      if (idx < 0) return;
+      const colorId = cur.palette[idx]?.id;
+      if (!colorId) return;
+      copied.push([r, c, colorId]);
+    };
+    if (isCellsSelection(sel)) {
+      for (const k of sel.cells) {
+        const [r, c] = parseKey(k);
+        collect(r, c);
+      }
+    } else {
+      const bounds = selectionBounds(sel);
+      if (!bounds) return;
+      for (let r = bounds.row1; r <= bounds.row2; r++) {
+        for (let c = bounds.col1; c <= bounds.col2; c++) collect(r, c);
+      }
+    }
+    if (copied.length === 0) {
+      notify('No stitches from the active layer in this selection.', 'info');
+      return;
+    }
+    const newId = generateLayerId(resolved.layers.map((l) => l.id));
+    applyOpsAndSave(
+      [
+        { type: 'layerAdd', id: newId, name: 'Copied' },
+        { type: 'set', layerId: newId, cells: copied },
+      ],
+      'Copy to new layer',
+    );
+    notify(`Copied ${copied.length} ${copied.length === 1 ? 'stitch' : 'stitches'} to a new layer.`, 'success');
+  }, [applyOpsAndSave, notify]);
+
   /** Show / hide the docked live knit preview and remember the choice. */
   const setLivePreview = useCallback((open: boolean) => {
     setLivePreviewOpen(open);
@@ -2254,6 +2311,11 @@ function EditorPage() {
 
   const selW = rectSel ? rectSel.col2 - rectSel.col1 + 1 : 0;
   const selH = rectSel ? rectSel.row2 - rectSel.row1 + 1 : 0;
+  const selectionSummary = rectSel
+    ? `${selW} × ${selH}`
+    : cellsSel
+      ? `${cellsSel.cells.length} cells${cellsSel.label ? ` · ${cellsSel.label}` : ''}`
+      : undefined;
 
   // Live knit preview document: includes the in-progress stroke / shape on the active layer while dragging.
   let previewDoc: ChartRecord = doc;
@@ -2411,6 +2473,153 @@ function EditorPage() {
       />
     </div>
   ) : null;
+
+  const contextMenuTitle = contextMenu
+    ? rectSel || cellsSel
+      ? 'Selection'
+      : contextMenu.cell
+        ? `Row ${gridRowLabel(contextMenu.cell.row, doc.height, viewOptions.startRow)} · Col ${gridColLabel(contextMenu.cell.col, doc.width, viewOptions.startCol)}`
+        : 'Canvas'
+    : undefined;
+  const contextMenuSubtitle = contextMenu && (rectSel || cellsSel) ? selectionSummary : undefined;
+
+  const contextMenuEntries: ContextMenuEntry[] = (() => {
+    if (!contextMenu) return [];
+    const cell = contextMenu.cell;
+    if (rectSel) {
+      const items: ContextMenuEntry[] = [
+        { kind: 'label', id: 'lbl-layer', text: 'Layers' },
+        { kind: 'item', id: 'move-layer', label: 'Move to new layer', icon: Layers, accent: 'teal', onSelect: moveSelectionToNewLayer },
+        { kind: 'item', id: 'copy-layer', label: 'Copy to new layer', icon: SquareStack, accent: 'teal', onSelect: copySelectionToNewLayer },
+        { kind: 'separator', id: 'sep-edit' },
+        { kind: 'item', id: 'copy', label: 'Copy', icon: Copy, shortcut: '⌘C', onSelect: () => copySelection() },
+        { kind: 'item', id: 'cut', label: 'Cut', icon: Scissors, shortcut: '⌘X', onSelect: cutSelection },
+        { kind: 'item', id: 'dup', label: 'Duplicate', icon: CopyPlus, shortcut: '⌘D', onSelect: () => duplicateSelection() },
+        { kind: 'item', id: 'paste', label: 'Paste', icon: ClipboardPaste, shortcut: '⌘V', disabled: !clipboard, onSelect: () => enterPasteMode() },
+        { kind: 'item', id: 'paste-new', label: 'Paste to new layer', icon: ClipboardPlus, disabled: !clipboard, onSelect: () => enterPasteMode(true) },
+        { kind: 'separator', id: 'sep-transform' },
+        { kind: 'item', id: 'flip-h', label: 'Mirror horizontally', icon: FlipHorizontal2, shortcut: 'H', onSelect: () => mirrorSelection('horizontal') },
+        { kind: 'item', id: 'flip-v', label: 'Mirror vertically', icon: FlipVertical2, shortcut: 'V', onSelect: () => mirrorSelection('vertical') },
+      ];
+      if (showRotate) {
+        items.push(
+          { kind: 'item', id: 'rot-l', label: 'Rotate left', icon: RotateCcw, onSelect: () => rotateSelection('ccw') },
+          { kind: 'item', id: 'rot-r', label: 'Rotate right', icon: RotateCw, onSelect: () => rotateSelection('cw') },
+        );
+      }
+      items.push(
+        { kind: 'separator', id: 'sep-region' },
+        { kind: 'item', id: 'fill', label: `Fill with ${currentColor.name}`, icon: PaintBucket, onSelect: fillSelection },
+        { kind: 'item', id: 'border', label: `Outline border (${currentColor.name})`, icon: Frame, onSelect: addBorder },
+        { kind: 'item', id: 'repeat', label: 'Repeat & tile…', icon: LayoutGrid, onSelect: () => setRepeatOpen(true) },
+        { kind: 'item', id: 'matches', label: 'Select matching patterns', icon: ScanSearch, onSelect: patternSelectMatches },
+        { kind: 'item', id: 'crop', label: 'Crop chart to selection', icon: Crop, onSelect: cropToSelection },
+        { kind: 'separator', id: 'sep-end' },
+        { kind: 'item', id: 'delete', label: isRowSelection ? 'Delete row(s)' : isColumnSelection ? 'Delete column(s)' : 'Delete selection', icon: Trash2, shortcut: '⌫', danger: true, onSelect: deleteSelection },
+        { kind: 'item', id: 'deselect', label: 'Deselect', icon: X, shortcut: 'Esc', onSelect: clearSelection },
+      );
+      return items;
+    }
+    if (cellsSel) {
+      const items: ContextMenuEntry[] = [
+        { kind: 'label', id: 'lbl-layer', text: 'Layers' },
+        { kind: 'item', id: 'move-layer', label: 'Move to new layer', icon: Layers, accent: 'teal', onSelect: moveSelectionToNewLayer },
+        { kind: 'item', id: 'copy-layer', label: 'Copy to new layer', icon: SquareStack, accent: 'teal', onSelect: copySelectionToNewLayer },
+        { kind: 'separator', id: 'sep-edit' },
+        { kind: 'item', id: 'copy', label: 'Copy', icon: Copy, shortcut: '⌘C', onSelect: () => copySelection() },
+        { kind: 'item', id: 'cut', label: 'Cut', icon: Scissors, shortcut: '⌘X', onSelect: cutSelection },
+        { kind: 'item', id: 'dup', label: 'Duplicate', icon: CopyPlus, shortcut: '⌘D', onSelect: () => duplicateSelection() },
+        { kind: 'item', id: 'paste', label: 'Paste', icon: ClipboardPaste, shortcut: '⌘V', disabled: !clipboard, onSelect: () => enterPasteMode() },
+        { kind: 'item', id: 'paste-new', label: 'Paste to new layer', icon: ClipboardPlus, disabled: !clipboard, onSelect: () => enterPasteMode(true) },
+      ];
+      if (cellsSel.mode === 'color' || cellsSel.mode === 'similar') {
+        items.push({
+          kind: 'item',
+          id: 'similar',
+          label: cellsSel.mode === 'similar' ? 'Exact color only' : 'Add similar colors',
+          icon: Wand2,
+          onSelect: toggleSimilarCells,
+        });
+      }
+      if (cellsSel.mode !== 'pattern') {
+        items.push(
+          { kind: 'separator', id: 'sep-transform' },
+          { kind: 'item', id: 'flip-h', label: 'Mirror horizontally', icon: FlipHorizontal2, shortcut: 'H', onSelect: () => mirrorSelection('horizontal') },
+          { kind: 'item', id: 'flip-v', label: 'Mirror vertically', icon: FlipVertical2, shortcut: 'V', onSelect: () => mirrorSelection('vertical') },
+          { kind: 'item', id: 'rot-l', label: 'Rotate left', icon: RotateCcw, onSelect: () => transformCellsSelection('rotate-ccw') },
+          { kind: 'item', id: 'rot-r', label: 'Rotate right', icon: RotateCw, onSelect: () => transformCellsSelection('rotate-cw') },
+        );
+      }
+      items.push(
+        { kind: 'separator', id: 'sep-region' },
+        { kind: 'item', id: 'fill', label: `Fill with ${currentColor.name}`, icon: PaintBucket, onSelect: fillCellsSelection },
+        { kind: 'item', id: 'crop', label: 'Crop chart to cells', icon: Crop, onSelect: cropCellsSelection },
+        { kind: 'separator', id: 'sep-end' },
+        { kind: 'item', id: 'delete', label: 'Delete selected cells', icon: Trash2, shortcut: '⌫', danger: true, onSelect: deleteCellsSelection },
+        { kind: 'item', id: 'deselect', label: 'Deselect', icon: X, shortcut: 'Esc', onSelect: clearSelection },
+      );
+      return items;
+    }
+
+    const clickedIdx = cell ? (doc.cells[cell.row - 1]?.[cell.col - 1] ?? -1) : -1;
+    const clickedColor = clickedIdx >= 0 ? doc.palette[clickedIdx] : undefined;
+    const items: ContextMenuEntry[] = [];
+    if (cell) {
+      if (clickedColor) {
+        items.push(
+          { kind: 'item', id: 'pick', label: `Pick ${clickedColor.name}`, icon: Pipette, onSelect: () => handlePickColor(clickedIdx) },
+          { kind: 'item', id: 'select-color', label: `Select all ${clickedColor.name}`, icon: Wand2, onSelect: () => handleColorWand(cell.row, cell.col) },
+        );
+      }
+      items.push({
+        kind: 'item',
+        id: 'fill-area',
+        label: `Fill area with ${currentColor.name}`,
+        icon: PaintBucket,
+        disabled: clickedColor?.id === currentColor.id,
+        onSelect: () => applyOpsAndSave([{ type: 'fill', row: cell.row, col: cell.col, color: currentColor.id }], 'Fill'),
+      });
+      items.push({ kind: 'separator', id: 'sep-clip' });
+    }
+    items.push(
+      { kind: 'item', id: 'paste', label: 'Paste', icon: ClipboardPaste, shortcut: '⌘V', disabled: !clipboard, onSelect: () => enterPasteMode() },
+      { kind: 'item', id: 'paste-new', label: 'Paste to new layer', icon: ClipboardPlus, disabled: !clipboard, onSelect: () => enterPasteMode(true) },
+    );
+    if (cell) {
+      items.push(
+        { kind: 'separator', id: 'sep-grid' },
+        {
+          kind: 'item',
+          id: 'ins-row',
+          label: 'Insert blank row above',
+          icon: BetweenHorizontalStart,
+          disabled: doc.height >= 200,
+          onSelect: () => applyOpsAndSave(insertLineOps('row', doc.width, doc.height, cell.row, 1), 'Add row'),
+        },
+        {
+          kind: 'item',
+          id: 'ins-col',
+          label: 'Insert blank column left',
+          icon: BetweenVerticalStart,
+          disabled: doc.width >= 200,
+          onSelect: () => applyOpsAndSave(insertLineOps('col', doc.width, doc.height, cell.col, 1), 'Add column'),
+        },
+      );
+    }
+    items.push(
+      { kind: 'separator', id: 'sep-layer' },
+      {
+        kind: 'item',
+        id: 'add-layer',
+        label: 'Add blank layer',
+        icon: Plus,
+        accent: 'teal',
+        onSelect: () => applyOpsAndSave([{ type: 'layerAdd', name: `Layer ${resolvedLayers.layers.length + 1}` }], 'Add layer'),
+      },
+      { kind: 'item', id: 'fit', label: 'Fit chart to screen', icon: Maximize2, shortcut: '0', onSelect: fitToScreen },
+    );
+    return items;
+  })();
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-paper text-ink">
@@ -2994,6 +3203,12 @@ function EditorPage() {
               onPasteAt={handlePasteAt}
               onColorWand={handleColorWand}
               onLiveStroke={setLiveStroke}
+              onContextMenu={({ clientX, clientY, cell }) => {
+                setViewOpen(false);
+                setArrangeOpen(false);
+                setExportOpen(false);
+                setContextMenu({ x: clientX, y: clientY, cell });
+              }}
               gestureActive={pinching}
             />
           </div>
@@ -3095,6 +3310,10 @@ function EditorPage() {
                 activeLayerId={visibleActiveLayerId}
                 onSelectLayer={selectLayer}
                 onOps={applyOpsAndSave}
+                hasSelection={Boolean(rectSel || cellsSel)}
+                selectionLabel={selectionSummary}
+                onMoveSelectionToLayer={moveSelectionToNewLayer}
+                onCopySelectionToLayer={copySelectionToNewLayer}
                 embedded
               />
             </SidebarAccordion>
@@ -3168,6 +3387,16 @@ function EditorPage() {
         title={doc.title}
         version={doc.version}
       />
+      <CanvasContextMenu
+        open={Boolean(contextMenu)}
+        x={contextMenu?.x ?? 0}
+        y={contextMenu?.y ?? 0}
+        title={contextMenuTitle}
+        subtitle={contextMenuSubtitle}
+        entries={contextMenuEntries}
+        onClose={() => setContextMenu(null)}
+      />
+
       <HistoryDrawer
         open={historyOpen}
         onClose={() => setHistoryOpen(false)}
