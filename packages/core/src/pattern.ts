@@ -1,11 +1,10 @@
-import { CRAFTS, usesStitchSemantics } from './presets.ts';
-import type { ChartDoc, CraftId, PaletteColor, PatternMode, PatternSettings, StitchSpec } from './types.ts';
+import type { ChartDoc, PaletteColor, PatternMode, StitchSpec } from './types.ts';
 
 export interface EffectivePattern {
   mode: PatternMode;
   start: 'left' | 'right';
   rowWord: string;
-  notes: string | null;
+  notes?: string;
 }
 
 export interface EffectiveStitch {
@@ -16,129 +15,86 @@ export interface EffectiveStitch {
   noStitch: boolean;
 }
 
-/** Resolved written-pattern settings for a chart. */
-export function effectivePattern(doc: Pick<ChartDoc, 'craft' | 'pattern'>): EffectivePattern {
-  const raw = doc.pattern ?? {};
-  const mode: PatternMode = raw.mode ?? 'flat';
-  const start = raw.start ?? 'left';
-  const rowWord = raw.rowWord?.trim() || (mode === 'round' ? 'Rnd' : 'Row');
-  return { mode, start, rowWord, notes: raw.notes?.trim() || null };
-}
-
-/** Resolved stitch semantics for a palette entry, with sensible fallbacks for colored charts. */
-export function effectiveStitch(color: PaletteColor): EffectiveStitch {
-  const spec: StitchSpec | undefined = color.stitch;
-  if (spec) {
-    return {
-      code: spec.code,
-      label: spec.label?.trim() || color.name,
-      consumes: spec.noStitch ? 0 : (spec.consumes ?? 1),
-      produces: spec.noStitch ? 0 : (spec.produces ?? 1),
-      noStitch: Boolean(spec.noStitch),
-    };
-  }
-  const fallbackCode = color.symbol.trim() || color.id;
-  return { code: fallbackCode, label: color.name, consumes: 1, produces: 1, noStitch: false };
-}
-
-export function paletteHasStitchMetadata(doc: Pick<ChartDoc, 'palette'>): boolean {
-  return doc.palette.some((c) => c.stitch !== undefined);
-}
-
-export function isStitchAware(doc: Pick<ChartDoc, 'craft' | 'palette'>): boolean {
-  return usesStitchSemantics(doc.craft) || paletteHasStitchMetadata(doc);
-}
-
-export type PatternIssueSeverity = 'error' | 'warning' | 'info';
-
-export interface PatternIssue {
-  severity: PatternIssueSeverity;
-  code: string;
+export interface PatternCheckIssue {
+  severity: 'error' | 'warning' | 'info';
   row?: number;
+  label?: string;
+  code: string;
   message: string;
 }
 
-export interface PatternCheckRow {
+export interface PatternCheckRowSummary {
   row: number;
-  /** Number of filled cells in the row (including no-stitch spacers). */
+  label: string;
   stitches: number;
-  /** Worked stitches consumed from the previous row, from stitch metadata. */
   used: number;
-  /** Worked stitches produced for the next row. */
   produced: number;
-  /** Value the previous row produced (null for row 1). */
-  expected: number | null;
-  /** used − expected (null for row 1). */
   diff: number | null;
-  colorsUsed: number;
-  empty: number;
-  issues: string[];
+  colors: number;
 }
 
 export interface PatternCheckResult {
-  craft: CraftId;
-  craftName: string;
-  /** True when this craft has stitch semantics (knitting/crochet). */
-  applicable: boolean;
-  /** True when at least one palette entry carries stitch metadata. */
-  stitchAware: boolean;
   ok: boolean;
+  craft: string;
+  stitchAware: boolean;
+  mode: PatternMode;
   errorCount: number;
   warningCount: number;
-  issues: PatternIssue[];
-  rows: PatternCheckRow[];
-  summary: {
-    rows: number;
-    stitches: number;
-    colorsUsed: number;
-    maxColorsInRow: number;
-    rowWord: string;
-    mode: PatternMode;
+  issues: PatternCheckIssue[];
+  rows: PatternCheckRowSummary[];
+}
+
+export function effectivePattern(doc: Pick<ChartDoc, 'craft' | 'pattern'>): EffectivePattern {
+  const p = doc.pattern ?? {};
+  const mode: PatternMode = p.mode === 'round' || p.mode === 'c2c' || p.mode === 'flat' ? p.mode : 'flat';
+  const start: 'left' | 'right' = p.start === 'left' || p.start === 'right' ? p.start : doc.craft === 'knitting' ? 'right' : 'left';
+  const rowWord = (p.rowWord?.trim() || (mode === 'round' ? 'Rnd' : mode === 'c2c' ? 'Diagonal' : 'Row')).slice(0, 24);
+  return { mode, start, rowWord, ...(p.notes ? { notes: p.notes } : {}) };
+}
+
+export function effectiveStitch(color: Pick<PaletteColor, 'name' | 'symbol' | 'stitch'> | { name: string; symbol: string; stitch?: StitchSpec }): EffectiveStitch {
+  const st = color.stitch;
+  if (!st) {
+    return { code: color.symbol, label: color.name, consumes: 1, produces: 1, noStitch: false };
+  }
+  return {
+    code: st.code,
+    label: st.label ?? color.name,
+    consumes: st.noStitch ? 0 : (st.consumes ?? 1),
+    produces: st.noStitch ? 0 : (st.produces ?? 1),
+    noStitch: Boolean(st.noStitch),
   };
 }
 
-/**
- * Check a chart for stitch-count errors and craft hygiene issues.
- *
- * For knitting/crochet (and any chart whose palette defines stitch metadata) each row's
- * consumed stitch count is compared with the previous row's produced count, accounting for
- * increases, decreases, yarn overs and no-stitch spacers. For other crafts the check still
- * reports row stats and empty-row warnings.
- */
-export function checkPattern(doc: ChartDoc): PatternCheckResult {
-  const stitchAware = isStitchAware(doc);
-  const applicable = stitchAware;
-  const pattern = effectivePattern(doc);
-  const issues: PatternIssue[] = [];
-  const rows: PatternCheckRow[] = [];
-  const colorUsage = new Set<number>();
-  let totalStitches = 0;
-  let anyStitches = false;
-  let previousProduced: number | null = null;
+export function isStitchAware(doc: Pick<ChartDoc, 'craft' | 'palette'>): boolean {
+  if (doc.craft === 'knitting' || doc.craft === 'crochet') return true;
+  return doc.palette.some((c) => Boolean(c.stitch));
+}
 
-  // Check rows in working order from the bottom row up (row 1 = bottom, Stitch Fiddle numbering).
-  for (let step = 0; step < doc.height; step++) {
-    const r = doc.height - 1 - step;
-    const rowNumber = step + 1;
-    const rowCells = doc.cells[r] ?? [];
+export function checkPattern(doc: ChartDoc): PatternCheckResult {
+  const pattern = effectivePattern(doc);
+  const stitchAware = isStitchAware(doc);
+  const issues: PatternCheckIssue[] = [];
+  const rows: PatternCheckRowSummary[] = [];
+  let prevProduced: number | null = null;
+
+  for (let i = 0; i < doc.height; i++) {
+    const rIdx = doc.height - 1 - i;
+    const rowNum = i + 1;
+    const label = `${pattern.rowWord} ${rowNum}`;
+    const cells = doc.cells[rIdx] ?? [];
+    let stitches = 0;
     let used = 0;
     let produced = 0;
-    let stitches = 0;
-    let empty = 0;
-    const colors = new Set<number>();
-    for (let c = 0; c < doc.width; c++) {
-      const v = rowCells[c] ?? -1;
-      if (v < 0 || v >= doc.palette.length) {
-        empty++;
-        continue;
-      }
-      stitches++;
-      totalStitches++;
-      anyStitches = true;
-      colors.add(v);
-      colorUsage.add(v);
+    const colorSet = new Set<number>();
+
+    for (const v of cells) {
+      if (v < 0 || v >= doc.palette.length) continue;
+      const color = doc.palette[v]!;
+      colorSet.add(v);
+      stitches += 1;
       if (stitchAware) {
-        const st = effectiveStitch(doc.palette[v]!);
+        const st = effectiveStitch(color);
         if (!st.noStitch) {
           used += st.consumes;
           produced += st.produces;
@@ -148,65 +104,44 @@ export function checkPattern(doc: ChartDoc): PatternCheckResult {
         produced += 1;
       }
     }
-    const rowIssues: string[] = [];
-    const expected = step === 0 ? null : previousProduced;
-    const diff = expected === null ? null : used - expected;
-    if (applicable && diff !== null && diff !== 0) {
-      const sign = diff > 0 ? '+' : '';
-      const message = `Row ${rowNumber} uses ${used} stitches, but row ${step} produced ${expected} (${sign}${diff}).`;
-      issues.push({ severity: 'error', code: 'stitch-mismatch', row: rowNumber, message });
-      rowIssues.push(message);
+
+    const diff = stitchAware && prevProduced !== null ? used - prevProduced : null;
+    rows.push({ row: rowNum, label, stitches, used, produced, diff, colors: colorSet.size });
+
+    if (stitches === 0) {
+      issues.push({ severity: 'warning', row: rowNum, label, code: 'empty-row', message: `${label} has no worked stitches.` });
     }
-    if (applicable && step > 0 && colors.size > 2) {
-      const message = `Row ${rowNumber} uses ${colors.size} palette entries — colorwork rows are usually two colors.`;
-      issues.push({ severity: 'warning', code: 'many-colors', row: rowNumber, message });
-      rowIssues.push(message);
+    if (stitchAware && diff !== null && Math.abs(diff) > 0.001) {
+      issues.push({
+        severity: 'error',
+        row: rowNum,
+        label,
+        code: 'stitch-mismatch',
+        message: `${label} consumes ${used} stitches, but the previous row produced ${prevProduced}.`,
+      });
     }
-    rows.push({
-      row: rowNumber,
-      stitches,
-      used,
-      produced,
-      expected,
-      diff,
-      colorsUsed: colors.size,
-      empty,
-      issues: rowIssues,
-    });
-    previousProduced = produced;
+    if (stitchAware && colorSet.size > 3) {
+      issues.push({
+        severity: 'info',
+        row: rowNum,
+        label,
+        code: 'many-colors',
+        message: `${label} uses ${colorSet.size} colors — consider floats or stranded tension.`,
+      });
+    }
+    if (stitchAware) prevProduced = produced;
   }
 
-  if (anyStitches) {
-    for (const row of rows) {
-      if (row.stitches === 0) {
-        issues.push({ severity: 'warning', code: 'empty-row', row: row.row, message: `Row ${row.row} has no stitches.` });
-        row.issues.push(`Row ${row.row} has no stitches.`);
-      }
-    }
-  } else {
-    issues.push({ severity: 'info', code: 'blank-chart', message: 'This chart is still blank — draw some stitches to check it.' });
-  }
-
-  const errorCount = issues.filter((i) => i.severity === 'error').length;
-  const warningCount = issues.filter((i) => i.severity === 'warning').length;
-
+  const errorCount = issues.filter((x) => x.severity === 'error').length;
+  const warningCount = issues.filter((x) => x.severity === 'warning').length;
   return {
-    craft: doc.craft,
-    craftName: CRAFTS[doc.craft].name,
-    applicable,
-    stitchAware,
     ok: errorCount === 0,
+    craft: doc.craft,
+    stitchAware,
+    mode: pattern.mode,
     errorCount,
     warningCount,
     issues,
     rows,
-    summary: {
-      rows: doc.height,
-      stitches: totalStitches,
-      colorsUsed: colorUsage.size,
-      maxColorsInRow: rows.reduce((max, row) => Math.max(max, row.colorsUsed), 0),
-      rowWord: pattern.rowWord,
-      mode: pattern.mode,
-    },
   };
 }
