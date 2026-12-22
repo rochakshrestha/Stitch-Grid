@@ -3079,6 +3079,7 @@ function EditorPage() {
           onSelectColor={setSelectedColorId}
           onOps={applyOpsAndSave}
           onSelectColorStitches={handlePaletteSelectColor}
+          onNotify={notify}
         />
 
         {/* Canvas viewport */}
@@ -3274,6 +3275,7 @@ function EditorPage() {
               onSelectColor={setSelectedColorId}
               onOps={applyOpsAndSave}
               onSelectColorStitches={handlePaletteSelectColor}
+              onNotify={notify}
             />
           </div>
         </div>
