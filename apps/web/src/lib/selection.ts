@@ -9,7 +9,7 @@ export interface RectSelection {
   col2: number;
 }
 
-export type CellsSelectionMode = 'color' | 'similar' | 'connected' | 'pattern';
+export type CellsSelectionMode = 'color' | 'similar' | 'connected' | 'pattern' | 'combined';
 
 /** Pixel-set selection: cells matched by color, similarity, connected area or repeated pattern. */
 export interface CellsSelection {
@@ -26,8 +26,10 @@ export interface CellsSelection {
 export type Selection = RectSelection | CellsSelection;
 export type WandMode = 'same' | 'similar' | 'connected';
 
-/** Max RGB distance for two palette colors to count as “similar”. */
-export const SIMILAR_COLOR_THRESHOLD = 80;
+/** Default perceptual ΔE threshold for two palette colors to count as “similar”. */
+export const SIMILAR_COLOR_THRESHOLD = 40;
+export const SIMILAR_COLOR_MIN = 0;
+export const SIMILAR_COLOR_MAX = 100;
 
 export function isCellsSelection(sel: Selection | null | undefined): sel is CellsSelection {
   return !!sel && (sel as CellsSelection).kind === 'cells';
@@ -44,6 +46,19 @@ export function keyOf(row: number, col: number): string {
 export function parseKey(key: string): [number, number] {
   const comma = key.indexOf(',');
   return [Number(key.slice(0, comma)), Number(key.slice(comma + 1))];
+}
+
+/** Combine two sets of cell keys (deduplicated, order preserved). */
+export function unionCellKeys(a: string[], b: string[]): string[] {
+  const out = new Set(a);
+  for (const k of b) out.add(k);
+  return [...out];
+}
+
+/** Remove every key in `removal` from `a`. */
+export function subtractCellKeys(a: string[], removal: string[]): string[] {
+  const remove = new Set(removal);
+  return a.filter((k) => !remove.has(k));
 }
 
 /**
@@ -179,13 +194,45 @@ export function colorDistance(a: string, b: string): number {
   return Math.sqrt((r1 - r2) ** 2 + (g1 - g2) ** 2 + (b1 - b2) ** 2);
 }
 
-/** The base color id plus any palette colors close to it (within `threshold` RGB distance). */
+/** Convert a palette hex color to CIE L*a*b* (D65 reference white). */
+function labOfHex(hex: string): [number, number, number] {
+  const [r8, g8, b8] = rgbOfHex(hex);
+  const lin = (v: number) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  const r = lin(r8);
+  const g = lin(g8);
+  const b = lin(b8);
+  const x = (r * 0.4124564 + g * 0.3575761 + b * 0.1804375) / 0.95047;
+  const y = r * 0.2126729 + g * 0.7151522 + b * 0.072175;
+  const z = (r * 0.0193339 + g * 0.119192 + b * 0.9503041) / 1.08883;
+  const f = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  const fx = f(x);
+  const fy = f(y);
+  const fz = f(z);
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+
+/** Perceptual CIE76 ΔE distance in CIELAB space (0 = identical, ~0–100 practical range). */
+export function perceptualColorDistance(a: string, b: string): number {
+  const [l1, a1, b1] = labOfHex(a);
+  const [l2, a2, b2] = labOfHex(b);
+  return Math.sqrt((l1 - l2) ** 2 + (a1 - a2) ** 2 + (b1 - b2) ** 2);
+}
+
+/**
+ * The base color id plus any palette colors perceptually close to it (CIELAB ΔE ≤ threshold).
+ * `threshold` is clamped to 0–100; 0 selects only the exact base color.
+ */
 export function similarColorIds(palette: PaletteColor[], baseId: string, threshold = SIMILAR_COLOR_THRESHOLD): string[] {
   const base = palette.find((c) => c.id === baseId);
   if (!base) return [];
+  const limit = Math.max(SIMILAR_COLOR_MIN, Math.min(SIMILAR_COLOR_MAX, threshold));
   const ids = [base.id];
+  if (limit <= 0) return ids;
   for (const c of palette) {
-    if (c.id !== base.id && colorDistance(base.hex, c.hex) <= threshold) ids.push(c.id);
+    if (c.id !== base.id && perceptualColorDistance(base.hex, c.hex) <= limit) ids.push(c.id);
   }
   return ids;
 }

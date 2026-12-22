@@ -75,6 +75,7 @@ export function GaugeForm({
   description = 'Measure a 10 × 10 cm swatch (or any size) and count its stitches and rows. StitchGrid converts the design grid into finished centimetres.',
   className,
 }: GaugeFormProps) {
+  // Pass title="" and description="" to hide the heading (e.g. inside an accordion).
   const gauge = parseGaugeDraft(draft);
   const error = gaugeDraftError(draft);
   const metrics = gauge ? gaugeMetrics(gauge) : null;
@@ -89,16 +90,20 @@ export function GaugeForm({
 
   const patch = (partial: Partial<GaugeDraft>) => onChange({ ...draft, ...partial });
 
+  const hasHeading = Boolean(title || description);
+
   return (
     <div className={cn('rounded-2xl border border-line bg-paper/50 p-3.5', className)}>
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <div className="label mb-0 flex items-center gap-1.5">
-            <Ruler className="h-3.5 w-3.5 text-teal" />
-            {title}
+      <div className={cn('flex flex-wrap items-start gap-2', hasHeading ? 'justify-between' : 'justify-end')}>
+        {hasHeading && (
+          <div>
+            <div className="label mb-0 flex items-center gap-1.5">
+              <Ruler className="h-3.5 w-3.5 text-teal" />
+              {title}
+            </div>
+            {description && <p className="mt-1 max-w-xl text-[11px] leading-relaxed text-ink-soft">{description}</p>}
           </div>
-          {description && <p className="mt-1 max-w-xl text-[11px] leading-relaxed text-ink-soft">{description}</p>}
-        </div>
+        )}
         <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-full border border-line bg-white/70 px-2.5 py-1 text-[11px] font-semibold text-ink transition hover:border-line-strong">
           <input
             type="checkbox"
@@ -209,11 +214,13 @@ interface GaugeSettingCardProps {
   previews?: GaugePreviewItem[];
   title?: string;
   description?: string;
+  /** Remove the outer card chrome/padding when nested inside another panel. */
+  embedded?: boolean;
   onSave: (gauge: GaugeSpec | null) => Promise<void> | void;
 }
 
 /** Saved-entity variant: edits a draft and persists via an explicit Save button. */
-export function GaugeSettingCard({ value, cols, rows, previews, title, description, onSave }: GaugeSettingCardProps) {
+export function GaugeSettingCard({ value, cols, rows, previews, title, description, embedded = false, onSave }: GaugeSettingCardProps) {
   const savedKey = JSON.stringify(value ?? null);
   const [draft, setDraft] = useState<GaugeDraft>(() => gaugeDraftFromGauge(value));
   const [saving, setSaving] = useState(false);
@@ -242,7 +249,7 @@ export function GaugeSettingCard({ value, cols, rows, previews, title, descripti
   };
 
   return (
-    <div className="card p-4">
+    <div className={embedded ? '' : 'card p-4'}>
       <GaugeForm
         draft={draft}
         onChange={setDraft}

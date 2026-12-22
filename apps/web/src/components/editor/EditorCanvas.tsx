@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { flattenLayers, gridColLabel, gridRowLabel, resolveChartLayers, type ChartOp, type ChartRecord } from '@stitchgrid/core';
 import { cn, contrastText, linePoints } from '@/lib/utils';
 import { GRID_CONTRAST_STYLES, numberIndexesForMode, type EditorViewOptions } from '@/lib/editor-view';
-import { isCellsSelection, parseKey, selectionBounds, type RectSelection, type Selection, type WandMode } from '@/lib/selection';
+import { isCellsSelection, parseKey, selectionBounds, type CellsSelectionMode, type RectSelection, type Selection, type WandMode } from '@/lib/selection';
 
 export type { Selection } from '@/lib/selection';
 
@@ -13,6 +13,15 @@ export interface ClipboardData {
   height: number;
   /** rows x cols of palette color ids (null = empty cell) */
   cells: Array<Array<string | null>>;
+  /**
+   * Optional 0-based "row,col" offsets for an irregular pixel-set copy. When present only these
+   * cells are rendered and pasted, so holes in the shape never overwrite existing stitches.
+   */
+  mask?: string[];
+  mode?: CellsSelectionMode;
+  colorId?: string;
+  colorIds?: string[];
+  label?: string;
 }
 
 interface Cell {
@@ -53,7 +62,7 @@ interface EditorCanvasProps {
   onSelectionChange: (sel: Selection | null) => void;
   onMoveSelection: (dRow: number, dCol: number, allowOutside?: boolean) => void;
   onPasteAt: (row: number, col: number) => void;
-  onColorWand: (row: number, col: number) => void;
+  onColorWand: (row: number, col: number, modifiers?: { add?: boolean; subtract?: boolean }) => void;
   /** Live preview hook: reports un-committed stroke / shape cells while dragging (null when done). */
   onLiveStroke?: (cells: Array<{ row: number; col: number; colorId: string | null }> | null) => void;
 }
@@ -225,8 +234,10 @@ export function EditorCanvas(props: EditorCanvasProps) {
     let pasteMap: Map<string, string | null> | null = null;
     if (paste && hv) {
       pasteMap = new Map();
+      const pasteMask = paste.mask ? new Set(paste.mask) : null;
       for (let i = 0; i < paste.height; i++) {
         for (let j = 0; j < paste.width; j++) {
+          if (pasteMask && !pasteMask.has(`${i},${j}`)) continue;
           const nr = hv.row + i;
           const nc = hv.col + j;
           if (nr < 1 || nr > d.height || nc < 1 || nc > d.width) continue;
@@ -398,7 +409,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
         } else {
           drawSelBox({ row1: s.row1 + moveOff.dRow, col1: s.col1 + moveOff.dCol, row2: s.row2 + moveOff.dRow, col2: s.col2 + moveOff.dCol }, true);
         }
-      } else if (p.selection && p.tool === 'select') {
+      } else if (p.selection && (p.tool === 'select' || p.tool === 'wand')) {
         if (isCellsSelection(p.selection)) drawCellsSel(p.selection.cells, true);
         else drawSelBox(p.selection, true);
       }
@@ -500,9 +511,15 @@ export function EditorCanvas(props: EditorCanvasProps) {
       p.onPasteAt(cell.row, cell.col);
       return;
     }
-    // Magic wand: select all stitches of the clicked color / similar shades / connected shape
+    // Magic wand: select all stitches of the clicked color / similar shades / connected shape.
+    // Shift adds to the current pixel-set selection; Alt subtracts from it.
     if (p.tool === 'wand') {
-      p.onColorWand(cell.row, cell.col);
+      p.onColorWand(cell.row, cell.col, { add: e.shiftKey, subtract: e.altKey });
+      return;
+    }
+    // With a pixel-set selected, Shift/Alt clicks keep acting like the wand (add / subtract).
+    if ((e.shiftKey || e.altKey) && p.tool === 'select' && p.selection && isCellsSelection(p.selection)) {
+      p.onColorWand(cell.row, cell.col, { add: e.shiftKey, subtract: e.altKey });
       return;
     }
     // Alt-click picks a color from any tool

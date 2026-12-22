@@ -22,9 +22,11 @@ interface LayersPanelProps {
   activeLayerId: string;
   onSelectLayer: (id: string) => void;
   onOps: (ops: ChartOp[], label: string) => void;
+  /** Hide the panel title when rendered inside a SidebarAccordion header. */
+  embedded?: boolean;
 }
 
-export function LayersPanel({ doc, activeLayerId, onSelectLayer, onOps }: LayersPanelProps) {
+export function LayersPanel({ doc, activeLayerId, onSelectLayer, onOps, embedded = false }: LayersPanelProps) {
   const { layers } = resolveChartLayers(doc);
   const active = layers.find((l) => l.id === activeLayerId) ?? layers[layers.length - 1]!;
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -50,11 +52,13 @@ export function LayersPanel({ doc, activeLayerId, onSelectLayer, onOps }: Layers
 
   return (
     <div className="space-y-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">
-          <Layers className="h-3.5 w-3.5" /> Layers
-          <span className="rounded-full bg-ink/6 px-1.5 text-[10px] font-bold text-ink-soft">{layers.length}</span>
-        </div>
+      <div className={cn('flex items-center gap-2', embedded ? 'justify-end' : 'justify-between')}>
+        {!embedded && (
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">
+            <Layers className="h-3.5 w-3.5" /> Layers
+            <span className="rounded-full bg-ink/6 px-1.5 text-[10px] font-bold text-ink-soft">{layers.length}</span>
+          </div>
+        )}
         <div className="flex items-center gap-0.5">
           <button
             type="button"
