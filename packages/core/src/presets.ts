@@ -1,7 +1,6 @@
-import type { CraftDef, CraftId, PaletteColor, StitchSpec } from './types.ts';
+import type { CraftDef, CraftId, PaletteColor } from './types.ts';
 
-const c = (id: string, name: string, hex: string, symbol: string, stitch?: StitchSpec): PaletteColor =>
-  stitch ? { id, name, hex, symbol, stitch } : { id, name, hex, symbol };
+const c = (id: string, name: string, hex: string, symbol: string): PaletteColor => ({ id, name, hex, symbol });
 
 export const COLORS = {
   red: c('red', 'Red', '#e53935', 'R'),
@@ -69,54 +68,7 @@ export const CRAFTS: Record<CraftId, CraftDef> = {
     unit: 'drill',
     defaultPalette: [P.black, P.white, P.red, P.orange, P.yellow, P.green, P.blue, P.purple, P.pink, P.brown, P.gray, P.lightblue, P.cream, P.navy],
   },
-  knitting: {
-    id: 'knitting',
-    name: 'Knitting',
-    tagline: 'Knit & purl symbols, colorwork & stitch checks',
-    description:
-      'Each square is one stitch. Palette entries carry a stitch code, stitch consumption and production, so charts can be checked row by row and turned into knitting instructions.',
-    defaultSize: { width: 30, height: 30 },
-    showSymbols: true,
-    unit: 'stitch',
-    defaultPalette: [
-      c('knit', 'Knit', '#f6e7c8', 'K', { code: 'k', label: 'knit', consumes: 1, produces: 1 }),
-      c('purl', 'Purl', '#b9c4bd', 'P', { code: 'p', label: 'purl', consumes: 1, produces: 1 }),
-      c('yarn-over', 'Yarn over', '#f9a825', 'O', { code: 'yo', label: 'yarn over', consumes: 0, produces: 1 }),
-      c('k2tog', 'K2tog', '#e0603c', '/', { code: 'k2tog', label: 'knit 2 together', consumes: 2, produces: 1 }),
-      c('ssk', 'SSK', '#22736c', '\\', { code: 'ssk', label: 'slip slip knit', consumes: 2, produces: 1 }),
-      c('slip', 'Slip', '#fffcf5', 'V', { code: 'sl', label: 'slip', consumes: 1, produces: 1 }),
-      c('cable', 'Cable', '#8d7bc6', 'C', { code: 'c4f', label: 'cable 4 front', consumes: 4, produces: 4 }),
-      c('no-stitch', 'No stitch', '#efe6d4', '•', { code: '-', label: 'no stitch', consumes: 0, produces: 0, noStitch: true }),
-      c('red', 'Red', '#e53935', 'R', { code: 'k', label: 'red knit', consumes: 1, produces: 1 }),
-      c('blue', 'Blue', '#1e88e5', 'B', { code: 'k', label: 'blue knit', consumes: 1, produces: 1 }),
-      c('green', 'Green', '#43a047', 'G', { code: 'k', label: 'green knit', consumes: 1, produces: 1 }),
-    ],
-  },
-  crochet: {
-    id: 'crochet',
-    name: 'Crochet',
-    tagline: 'Stitch symbols, graphgans & written rows',
-    description:
-      'Each square is one crochet stitch or block. Use symbols for single crochet, chains, increases and decreases, then generate written rows and check stitch counts.',
-    defaultSize: { width: 24, height: 24 },
-    showSymbols: true,
-    unit: 'stitch',
-    defaultPalette: [
-      c('single-crochet', 'Single crochet', '#f6e7c8', 'X', { code: 'sc', label: 'single crochet', consumes: 1, produces: 1 }),
-      c('chain', 'Chain', '#f9a825', 'O', { code: 'ch', label: 'chain', consumes: 1, produces: 1 }),
-      c('double-crochet', 'Double crochet', '#22736c', 'T', { code: 'dc', label: 'double crochet', consumes: 1, produces: 1 }),
-      c('increase', 'Increase', '#e0603c', 'V', { code: 'inc', label: 'increase', consumes: 1, produces: 2 }),
-      c('decrease', 'Decrease', '#8d7bc6', 'A', { code: 'dec', label: 'decrease', consumes: 2, produces: 1 }),
-      c('slip-stitch', 'Slip stitch', '#fffcf5', '•', { code: 'sl st', label: 'slip stitch', consumes: 1, produces: 1 }),
-      c('red', 'Red', '#e53935', 'R', { code: 'sc', label: 'red single crochet', consumes: 1, produces: 1 }),
-      c('blue', 'Blue', '#1e88e5', 'B', { code: 'sc', label: 'blue single crochet', consumes: 1, produces: 1 }),
-      c('green', 'Green', '#43a047', 'G', { code: 'sc', label: 'green single crochet', consumes: 1, produces: 1 }),
-    ],
-  },
 };
-
-/** Crafts whose palette entries carry stitch semantics. */
-export const STITCH_CRAFTS: CraftId[] = ['knitting', 'crochet'];
 
 export const CRAFT_LIST: CraftDef[] = Object.values(CRAFTS);
 
@@ -127,11 +79,7 @@ export function isCraftId(value: string): value is CraftId {
 }
 
 export function getDefaultPalette(craft: CraftId): PaletteColor[] {
-  return CRAFTS[craft].defaultPalette.map((color) => ({ ...color, ...(color.stitch ? { stitch: { ...color.stitch } } : {}) }));
-}
-
-export function usesStitchSemantics(craft: CraftId): boolean {
-  return STITCH_CRAFTS.includes(craft);
+  return CRAFTS[craft].defaultPalette.map((color) => ({ ...color }));
 }
 
 export const SYMBOL_POOL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz';

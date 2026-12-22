@@ -8,9 +8,6 @@ lerna-debug.log*
 
 # database
 *.sqlite
-*.sqlite-wal
-*.sqlite-shm
-*.sqlite-journal
 
 # package-json
 package-json.lock

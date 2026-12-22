@@ -1,7 +1,6 @@
 import { CRAFTS, CRAFT_IDS, SYMBOL_POOL, getDefaultPalette, isCraftId } from './presets.ts';
-import { normalizeGauge } from './gauge.ts';
 import { ChartError, LIMITS } from './types.ts';
-import type { ChartDoc, ChartLayer, CraftId, GaugeSpec, PaletteColor, PatternSettings, StitchSpec } from './types.ts';
+import type { ChartDoc, CraftId, PaletteColor } from './types.ts';
 
 /* ------------------------------------------------------------------ */
 /* Palette & validation helpers                                        */
@@ -48,65 +47,6 @@ export interface PaletteInputColor {
   name: string;
   hex: string;
   symbol?: string;
-  stitch?: StitchSpec | null;
-}
-
-/** Validate + normalize optional stitch metadata. Undefined/null means "plain color". */
-export function normalizeStitch(input: unknown, label = 'stitch'): StitchSpec | undefined {
-  if (input === undefined || input === null) return undefined;
-  if (typeof input !== 'object' || Array.isArray(input)) {
-    throw new ChartError(`${label} must be an object like {"code":"k","consumes":1,"produces":1}.`);
-  }
-  const raw = input as Record<string, unknown>;
-  const code = raw.code === undefined || raw.code === null ? '' : String(raw.code).trim();
-  if (!code) throw new ChartError(`${label}.code is required (e.g. "k", "p", "yo", "sc").`);
-  if (code.length > 16) throw new ChartError(`${label}.code must be 16 characters or fewer.`);
-  const num = (value: unknown, key: string) => {
-    if (value === undefined || value === null || value === '') return 1;
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 999) {
-      throw new ChartError(`${label}.${key} must be a number between 0 and 999.`);
-    }
-    return Math.round(value * 100) / 100;
-  };
-  const out: StitchSpec = { code };
-  if (raw.label !== undefined && raw.label !== null && String(raw.label).trim() !== '') {
-    out.label = String(raw.label).trim().slice(0, 80);
-  }
-  const consumes = num(raw.consumes, 'consumes');
-  const produces = num(raw.produces, 'produces');
-  out.consumes = consumes;
-  out.produces = produces;
-  if (raw.noStitch === true) out.noStitch = true;
-  return out;
-}
-
-/** Validate + normalize optional written-pattern settings. Returns null for an empty config. */
-export function normalizePattern(input: unknown, label = 'pattern'): PatternSettings | null {
-  if (input === undefined || input === null) return null;
-  if (typeof input !== 'object' || Array.isArray(input)) {
-    throw new ChartError(`${label} must be an object like {"mode":"round","start":"left"}.`);
-  }
-  const raw = input as Record<string, unknown>;
-  const out: PatternSettings = {};
-  if (raw.mode !== undefined && raw.mode !== null && raw.mode !== '') {
-    if (raw.mode !== 'flat' && raw.mode !== 'round' && raw.mode !== 'c2c') {
-      throw new ChartError(`${label}.mode must be "flat", "round" or "c2c".`);
-    }
-    out.mode = raw.mode;
-  }
-  if (raw.start !== undefined && raw.start !== null && raw.start !== '') {
-    if (raw.start !== 'left' && raw.start !== 'right') {
-      throw new ChartError(`${label}.start must be "left" or "right".`);
-    }
-    out.start = raw.start;
-  }
-  if (raw.rowWord !== undefined && raw.rowWord !== null && String(raw.rowWord).trim() !== '') {
-    out.rowWord = String(raw.rowWord).trim().slice(0, 12);
-  }
-  if (raw.notes !== undefined && raw.notes !== null && String(raw.notes).trim() !== '') {
-    out.notes = String(raw.notes).trim().slice(0, 2000);
-  }
-  return Object.keys(out).length > 0 ? out : null;
 }
 
 /** Validate + normalize a user supplied palette (ids & symbols are made unique). */
@@ -131,8 +71,7 @@ export function finalizePalette(input: PaletteInputColor[]): PaletteColor[] {
       symbol = nextSymbol(usedSymbols);
     }
     usedSymbols.add(symbol);
-    const stitch = normalizeStitch(raw.stitch, `Palette entry ${i + 1} stitch`);
-    out.push({ id, name: name.slice(0, 40), hex, symbol, ...(stitch ? { stitch } : {}) });
+    out.push({ id, name: name.slice(0, 40), hex, symbol });
   }
   return out;
 }
@@ -184,91 +123,6 @@ export function createEmptyCells(width: number, height: number): number[][] {
   return Array.from({ length: height }, () => Array.from({ length: width }, () => -1));
 }
 
-export const BASE_LAYER_ID = 'base';
-
-/* ------------------------------------------------------------------ */
-/* Layers                                                              */
-/* ------------------------------------------------------------------ */
-
-export function baseLayer(cells: number[][], id = BASE_LAYER_ID, name = 'Base'): ChartLayer {
-  return { id, name, visible: true, locked: false, cells: cells.map((row) => row.slice()) };
-}
-
-export function generateLayerId(used: Iterable<string> = []): string {
-  const taken = new Set(used);
-  for (;;) {
-    const bytes = new Uint8Array(4);
-    crypto.getRandomValues(bytes);
-    let out = '';
-    for (const b of bytes) out += ID_ALPHABET[b % ID_ALPHABET.length];
-    const id = `layer-${out}`;
-    if (!taken.has(id)) return id;
-  }
-}
-
-/** Flatten layers bottom-to-top: topmost visible non-empty cell wins. */
-export function flattenLayers(layers: ChartLayer[], width: number, height: number): number[][] {
-  const out = createEmptyCells(width, height);
-  for (const layer of layers) {
-    if (!layer.visible) continue;
-    for (let r = 0; r < height; r++) {
-      const row = layer.cells[r];
-      if (!row) continue;
-      const outRow = out[r]!;
-      for (let c = 0; c < width; c++) {
-        const v = row[c];
-        if (v !== undefined && v >= 0) outRow[c] = v;
-      }
-    }
-  }
-  return out;
-}
-
-/** Resolve a chart's editable layers + active id, materializing a Base layer for old charts. */
-export function resolveChartLayers(doc: Pick<ChartDoc, 'cells' | 'layers' | 'activeLayerId'>): {
-  layers: ChartLayer[];
-  activeLayerId: string;
-} {
-  const layers: ChartLayer[] =
-    doc.layers && doc.layers.length > 0
-      ? doc.layers.map((layer, idx) => ({
-          id: typeof layer.id === 'string' && layer.id ? layer.id : `layer-${idx + 1}`,
-          name: typeof layer.name === 'string' && layer.name ? layer.name : idx === 0 ? 'Base' : `Layer ${idx + 1}`,
-          visible: layer.visible !== false,
-          locked: layer.locked === true,
-          cells: layer.cells.map((row) => row.slice()),
-        }))
-      : [baseLayer(doc.cells)];
-  const activeLayerId =
-    doc.activeLayerId && layers.some((l) => l.id === doc.activeLayerId)
-      ? doc.activeLayerId
-      : layers[layers.length - 1]!.id;
-  return { layers, activeLayerId };
-}
-
-/** Validate layers passed through PUT /state or snapshots. */
-export function validateChartLayers(input: unknown, width: number, height: number, paletteSize: number): ChartLayer[] {
-  if (!Array.isArray(input) || input.length === 0) {
-    throw new ChartError('layers must be a non-empty array of { id, name, visible?, locked?, cells } objects.');
-  }
-  const usedIds = new Set<string>();
-  return input.map((raw, idx) => {
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-      throw new ChartError(`layers[${idx}] must be an object with id, name and cells.`);
-    }
-    const r = raw as Record<string, unknown>;
-    const id = r.id === undefined || r.id === null || String(r.id).trim() === '' ? `layer-${idx + 1}` : String(r.id).trim();
-    if (id.length > 60) throw new ChartError(`layers[${idx}].id must be 60 characters or fewer.`);
-    if (usedIds.has(id)) throw new ChartError(`Duplicate layer id "${id}".`);
-    usedIds.add(id);
-    const rawName = r.name === undefined || r.name === null ? '' : String(r.name).trim();
-    const name = (rawName || (idx === 0 ? 'Base' : `Layer ${idx + 1}`)).slice(0, 60);
-    if (r.cells === undefined) throw new ChartError(`layers[${idx}] ("${name}") needs a cells matrix.`);
-    const cells = validateCells(r.cells as number[][], width, height, paletteSize);
-    return { id, name, visible: r.visible !== false, locked: r.locked === true, cells };
-  });
-}
-
 function assertSide(value: unknown, label: string): number {
   if (typeof value !== 'number' || !Number.isInteger(value)) {
     throw new ChartError(`${label} must be a whole number between ${LIMITS.minSide} and ${LIMITS.maxSide}.`);
@@ -279,84 +133,6 @@ function assertSide(value: unknown, label: string): number {
   return value;
 }
 
-/** Validate a numeric cells matrix (rows x cols, palette indices or -1 for empty). */
-export function validateCells(cells: number[][], width: number, height: number, paletteSize: number): number[][] {
-  if (!Array.isArray(cells) || cells.length !== height) {
-    throw new ChartError(`cells must have exactly ${height} rows (one per grid row).`);
-  }
-  const out: number[][] = [];
-  for (const [r, line] of cells.entries()) {
-    if (!Array.isArray(line) || line.length !== width) {
-      throw new ChartError(`cells row ${r + 1} must have exactly ${width} columns.`);
-    }
-    out.push(
-      line.map((v, c) => {
-        if (typeof v !== 'number' || !Number.isInteger(v) || v < -1 || v >= paletteSize) {
-          throw new ChartError(
-            `cells[${r}][${c}] = ${JSON.stringify(v)} is not valid. Use -1 for empty or a palette index 0..${paletteSize - 1}.`,
-          );
-        }
-        return v;
-      }),
-    );
-  }
-  return out;
-}
-
-/**
- * Parse symbol-grid rows (e.g. ["DDTT...", "DDTT..."]) into a numeric cells matrix.
- * Characters resolve from `mapping` first, then palette symbols. `.` and space are empty
- * unless explicitly mapped. Rows must all have the same width.
- */
-export function parseSymbolRows(
-  rows: string[],
-  palette: PaletteColor[],
-  mapping: Record<string, string | null> = {},
-): { width: number; height: number; cells: number[][] } {
-  if (!Array.isArray(rows) || rows.length === 0 || rows.some((r) => typeof r !== 'string')) {
-    throw new ChartError('rows must be a non-empty array of strings (one string per grid row), e.g. ["RR..", "RR.."].');
-  }
-  const height = rows.length;
-  const width = rows[0]!.length;
-  if (width === 0) throw new ChartError('Symbol rows cannot be empty.');
-  for (let r = 0; r < height; r++) {
-    if (rows[r]!.length !== width) {
-      throw new ChartError(`Symbol row ${r + 1} has ${rows[r]!.length} columns but row 1 has ${width}. All rows must have the same width.`);
-    }
-  }
-  const cache = new Map<string, number>();
-  const cells: number[][] = [];
-  for (let r = 0; r < height; r++) {
-    const row: number[] = [];
-    const line = rows[r]!;
-    for (let c = 0; c < width; c++) {
-      const ch = line[c]!;
-      let idx: number;
-      if (cache.has(ch)) {
-        idx = cache.get(ch)!;
-      } else if (Object.prototype.hasOwnProperty.call(mapping, ch)) {
-        const mapped = mapping[ch];
-        idx = mapped === null || mapped === undefined || mapped === '' ? -1 : resolveColorIndex(palette, mapped);
-        cache.set(ch, idx);
-      } else if (ch === '.' || ch === ' ') {
-        idx = -1;
-        cache.set(ch, idx);
-      } else {
-        try {
-          idx = resolveColorIndex(palette, ch);
-          cache.set(ch, idx);
-        } catch (err) {
-          const detail = err instanceof Error ? err.message : String(err);
-          throw new ChartError(`Symbol grid row ${r + 1}, col ${c + 1}: ${detail}`);
-        }
-      }
-      row.push(idx);
-    }
-    cells.push(row);
-  }
-  return { width, height, cells };
-}
-
 export interface CreateChartInput {
   id?: string;
   title?: string;
@@ -364,18 +140,6 @@ export interface CreateChartInput {
   width?: number;
   height?: number;
   palette?: PaletteInputColor[];
-  /** Optional full grid of palette indices (rows x cols, -1 = empty). */
-  cells?: number[][];
-  /** Optional symbol-grid rows (alternative to `cells`), e.g. ["RR..", "RR.."]. */
-  rows?: string[];
-  /** Alias for `rows`. */
-  symbolRows?: string[];
-  /** Optional character → color override used with `rows`. */
-  mapping?: Record<string, string | null>;
-  /** Optional swatch/gauge used to derive finished physical dimensions in centimetres. */
-  gauge?: GaugeSpec | null;
-  /** Optional written-pattern settings (flat/round/c2c, start side, row word, notes). */
-  pattern?: PatternSettings | null;
 }
 
 export function createChartDoc(input: CreateChartInput): ChartDoc {
@@ -384,42 +148,10 @@ export function createChartDoc(input: CreateChartInput): ChartDoc {
   }
   const craft: CraftId = input.craft;
   const def = CRAFTS[craft];
+  const width = assertSide(input.width ?? def.defaultSize.width, 'width');
+  const height = assertSide(input.height ?? def.defaultSize.height, 'height');
   const title = (input.title ?? 'Untitled chart').trim().slice(0, 120) || 'Untitled chart';
   const palette = input.palette ? finalizePalette(input.palette) : getDefaultPalette(craft);
-  const rowsInput = input.rows ?? input.symbolRows;
-  if (input.cells !== undefined && rowsInput !== undefined) {
-    throw new ChartError('Provide either "cells" (numeric matrix) or "rows" (symbol grid), not both.');
-  }
-
-  let width: number;
-  let height: number;
-  let cells: number[][];
-
-  if (rowsInput !== undefined) {
-    const parsed = parseSymbolRows(rowsInput, palette, input.mapping ?? {});
-    width = assertSide(input.width ?? parsed.width, 'width');
-    height = assertSide(input.height ?? parsed.height, 'height');
-    if (parsed.width !== width || parsed.height !== height) {
-      throw new ChartError(
-        `Symbol grid is ${parsed.width}x${parsed.height} but width/height is ${width}x${height}. Omit width/height or match the grid.`,
-      );
-    }
-    cells = parsed.cells;
-  } else if (input.cells !== undefined) {
-    if (!Array.isArray(input.cells) || input.cells.length === 0) {
-      throw new ChartError('"cells" must be a non-empty rows x cols matrix of palette indices (-1 = empty).');
-    }
-    const inferredHeight = input.cells.length;
-    const inferredWidth = Array.isArray(input.cells[0]) ? input.cells[0]!.length : 0;
-    width = assertSide(input.width ?? inferredWidth, 'width');
-    height = assertSide(input.height ?? inferredHeight, 'height');
-    cells = validateCells(input.cells, width, height, palette.length);
-  } else {
-    width = assertSide(input.width ?? def.defaultSize.width, 'width');
-    height = assertSide(input.height ?? def.defaultSize.height, 'height');
-    cells = createEmptyCells(width, height);
-  }
-
   return {
     id: input.id ?? generateChartId(),
     title,
@@ -427,12 +159,8 @@ export function createChartDoc(input: CreateChartInput): ChartDoc {
     width,
     height,
     palette,
-    cells,
-    layers: [baseLayer(cells)],
-    activeLayerId: BASE_LAYER_ID,
+    cells: createEmptyCells(width, height),
     version: 1,
-    gauge: normalizeGauge(input.gauge ?? null),
-    pattern: normalizePattern(input.pattern),
   };
 }
 
@@ -440,51 +168,25 @@ export function createChartDoc(input: CreateChartInput): ChartDoc {
 /* Ops                                                                 */
 /* ------------------------------------------------------------------ */
 
-type LayerTarget = {
-  /** Target layer id. Defaults to the chart's activeLayerId. */
-  layerId?: string;
-  /** Apply this operation to every layer (used by structural row/column shifts). */
-  allLayers?: boolean;
-};
-
 export type ChartOp =
-  | ({ type: 'set'; cells: Array<[number, number, string | null]> } & LayerTarget)
-  | ({ type: 'clear'; row1: number; col1: number; row2: number; col2: number } & LayerTarget)
-  | ({ type: 'rect'; row1: number; col1: number; row2: number; col2: number; color: string; outline?: boolean } & LayerTarget)
-  | ({ type: 'fill'; row: number; col: number; color: string } & LayerTarget)
-  | ({ type: 'line'; row1: number; col1: number; row2: number; col2: number; color: string } & LayerTarget)
-  | ({ type: 'stamp'; row: number; col: number; pattern: string[]; mapping?: Record<string, string | null> } & LayerTarget)
-  | ({ type: 'replaceColor'; from: string; to: string | null } & LayerTarget)
-  | ({ type: 'swapColors'; a: string; b: string } & LayerTarget)
+  | { type: 'set'; cells: Array<[number, number, string | null]> }
+  | { type: 'clear'; row1: number; col1: number; row2: number; col2: number }
+  | { type: 'rect'; row1: number; col1: number; row2: number; col2: number; color: string; outline?: boolean }
+  | { type: 'fill'; row: number; col: number; color: string }
+  | { type: 'line'; row1: number; col1: number; row2: number; col2: number; color: string }
+  | { type: 'stamp'; row: number; col: number; pattern: string[]; mapping?: Record<string, string | null> }
+  | { type: 'replaceColor'; from: string; to: string | null }
+  | { type: 'swapColors'; a: string; b: string }
   | { type: 'shift'; dRow: number; dCol: number }
   | { type: 'flip'; axis: 'horizontal' | 'vertical' }
-  | ({ type: 'moveRegion'; row1: number; col1: number; row2: number; col2: number; dRow: number; dCol: number; copy?: boolean } & LayerTarget)
-  | ({ type: 'flipRegion'; row1: number; col1: number; row2: number; col2: number; axis: 'horizontal' | 'vertical' } & LayerTarget)
-  | ({ type: 'rotateRegion'; row1: number; col1: number; row2: number; col2: number; direction: 'cw' | 'ccw' } & LayerTarget)
-  | ({
-      type: 'tileRegion';
-      row1: number;
-      col1: number;
-      row2: number;
-      col2: number;
-      /** Total copies across including the original (default 1). */
-      repeatCols?: number;
-      /** Total copies down including the original (default 1). */
-      repeatRows?: number;
-      gapCols?: number;
-      gapRows?: number;
-    } & LayerTarget)
+  | { type: 'moveRegion'; row1: number; col1: number; row2: number; col2: number; dRow: number; dCol: number; copy?: boolean }
+  | { type: 'flipRegion'; row1: number; col1: number; row2: number; col2: number; axis: 'horizontal' | 'vertical' }
+  | { type: 'rotateRegion'; row1: number; col1: number; row2: number; col2: number; direction: 'cw' | 'ccw' }
   | { type: 'resize'; width: number; height: number; offsetRow?: number; offsetCol?: number }
+  | { type: 'swapColors'; a: string; b: string }
   | { type: 'paletteAdd'; color: PaletteInputColor }
-  | { type: 'paletteUpdate'; id: string; name?: string; hex?: string; symbol?: string; stitch?: StitchSpec | null }
-  | { type: 'paletteRemove'; id: string }
-  | { type: 'layerAdd'; id?: string; name?: string }
-  | { type: 'layerDuplicate'; id?: string; name?: string }
-  | { type: 'layerRename'; id?: string; name: string }
-  | { type: 'layerUpdate'; id?: string; visible?: boolean; locked?: boolean }
-  | { type: 'layerRemove'; id?: string }
-  | { type: 'layerReorder'; id?: string; toIndex: number }
-  | { type: 'layerActivate'; id: string };
+  | { type: 'paletteUpdate'; id: string; name?: string; hex?: string; symbol?: string }
+  | { type: 'paletteRemove'; id: string };
 
 function intOrThrow(value: unknown, label: string): number {
   if (typeof value !== 'number' || !Number.isInteger(value)) {
@@ -515,74 +217,10 @@ function assertCell(doc: ChartDoc, row: number, col: number) {
 interface Work {
   doc: ChartDoc;
   palette: PaletteColor[];
-  layers: ChartLayer[];
-  activeLayerId: string;
-  /** Scratch reference to the cells matrix currently being edited. */
   cells: number[][];
 }
 
-const EDIT_OP_TYPES = new Set<string>([
-  'set',
-  'clear',
-  'rect',
-  'fill',
-  'line',
-  'stamp',
-  'replaceColor',
-  'swapColors',
-  'moveRegion',
-  'flipRegion',
-  'rotateRegion',
-  'tileRegion',
-]);
-
-function layerById(work: Work, id: unknown): ChartLayer {
-  const raw = id === undefined || id === null || String(id).trim() === '' ? work.activeLayerId : String(id).trim();
-  const layer = work.layers.find((l) => l.id === raw);
-  if (!layer) {
-    throw new ChartError(
-      `Unknown layer "${raw}". Available layers: ${work.layers.map((l) => `${l.id} ("${l.name}")`).join(', ')}.`,
-    );
-  }
-  return layer;
-}
-
-function resolveEditTargets(work: Work, op: ChartOp & LayerTarget): ChartLayer[] {
-  if (op.allLayers === true) return work.layers;
-  if (op.layerId !== undefined && typeof op.layerId !== 'string') {
-    throw new ChartError(`${op.type}: "layerId" must be a string.`);
-  }
-  const layer = layerById(work, op.layerId);
-  if (layer.locked) throw new ChartError(`Layer "${layer.name}" is locked. Unlock it before editing.`);
-  if (!layer.visible) throw new ChartError(`Layer "${layer.name}" is hidden. Show it before editing.`);
-  return [layer];
-}
-
-function uniqueLayerName(work: Work, base: string): string {
-  const names = new Set(work.layers.map((l) => l.name));
-  if (!names.has(base)) return base.slice(0, 60);
-  let n = 2;
-  while (names.has(`${base} ${n}`)) n++;
-  return `${base} ${n}`.slice(0, 60);
-}
-
 function applyOne(work: Work, op: ChartOp, opIndex: number): void {
-  if (!op || typeof op !== 'object' || typeof (op as { type?: unknown }).type !== 'string') {
-    throw new ChartError(`Op #${opIndex + 1} must be an object with a "type" field.`);
-  }
-  if (EDIT_OP_TYPES.has(op.type)) {
-    const targets = resolveEditTargets(work, op as ChartOp & LayerTarget);
-    for (const layer of targets) {
-      work.cells = layer.cells;
-      applyOneRaw(work, op, opIndex);
-      layer.cells = work.cells;
-    }
-    return;
-  }
-  applyOneRaw(work, op, opIndex);
-}
-
-function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
   if (!op || typeof op !== 'object' || typeof (op as { type?: unknown }).type !== 'string') {
     throw new ChartError(`Op #${opIndex + 1} must be an object with a "type" field.`);
   }
@@ -709,29 +347,25 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
     case 'shift': {
       const dRow = intOrThrow(op.dRow, 'dRow');
       const dCol = intOrThrow(op.dCol, 'dCol');
-      for (const layer of work.layers) {
-        const next = createEmptyCells(width, height);
-        for (let r = 0; r < height; r++) {
-          for (let c = 0; c < width; c++) {
-            const nr = r + dRow;
-            const nc = c + dCol;
-            if (nr >= 0 && nr < height && nc >= 0 && nc < width) next[nr]![nc] = layer.cells[r]![c]!;
-          }
+      const next = createEmptyCells(width, height);
+      for (let r = 0; r < height; r++) {
+        for (let c = 0; c < width; c++) {
+          const nr = r + dRow;
+          const nc = c + dCol;
+          if (nr >= 0 && nr < height && nc >= 0 && nc < width) next[nr]![nc] = work.cells[r]![c]!;
         }
-        layer.cells = next;
       }
+      work.cells = next;
       return;
     }
     case 'flip': {
       if (op.axis !== 'horizontal' && op.axis !== 'vertical') {
         throw new ChartError('flip: "axis" must be "horizontal" (left↔right) or "vertical" (top↔bottom).');
       }
-      for (const layer of work.layers) {
-        if (op.axis === 'horizontal') {
-          layer.cells = layer.cells.map((row) => [...row].reverse());
-        } else {
-          layer.cells = [...layer.cells].reverse().map((row) => [...row]);
-        }
+      if (op.axis === 'horizontal') {
+        work.cells = work.cells.map((row) => [...row].reverse());
+      } else {
+        work.cells = [...work.cells].reverse().map((row) => [...row]);
       }
       return;
     }
@@ -810,40 +444,6 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
       }
       return;
     }
-    case 'tileRegion': {
-      const row1 = intOrThrow(op.row1, 'row1');
-      const col1 = intOrThrow(op.col1, 'col1');
-      const row2 = intOrThrow(op.row2, 'row2');
-      const col2 = intOrThrow(op.col2, 'col2');
-      const { r1, r2, c1, c2 } = clampBounds(work.doc, row1, col1, row2, col2);
-      const repeatCols = op.repeatCols === undefined ? 1 : intOrThrow(op.repeatCols, 'repeatCols');
-      const repeatRows = op.repeatRows === undefined ? 1 : intOrThrow(op.repeatRows, 'repeatRows');
-      const gapCols = op.gapCols === undefined ? 0 : intOrThrow(op.gapCols, 'gapCols');
-      const gapRows = op.gapRows === undefined ? 0 : intOrThrow(op.gapRows, 'gapRows');
-      if (repeatCols < 1 || repeatCols > 100 || repeatRows < 1 || repeatRows > 100) {
-        throw new ChartError('tileRegion: repeatCols and repeatRows must be whole numbers from 1 to 100.');
-      }
-      if (gapCols < 0 || gapRows < 0) throw new ChartError('tileRegion: gapCols and gapRows cannot be negative.');
-      const block: number[][] = [];
-      for (let r = r1; r <= r2; r++) block.push(work.cells[r - 1]!.slice(c1 - 1, c2));
-      const h = block.length;
-      const w = block[0]?.length ?? 0;
-      for (let br = 0; br < repeatRows; br++) {
-        for (let bc = 0; bc < repeatCols; bc++) {
-          if (br === 0 && bc === 0) continue;
-          for (let i = 0; i < h; i++) {
-            const nr = r1 + br * (h + gapRows) + i;
-            if (nr < 1 || nr > height) continue;
-            for (let j = 0; j < w; j++) {
-              const nc = c1 + bc * (w + gapCols) + j;
-              if (nc < 1 || nc > width) continue;
-              work.cells[nr - 1]![nc - 1] = block[i]![j]!;
-            }
-          }
-        }
-      }
-      return;
-    }
     case 'resize': {
       const newW = assertSide(op.width, 'width');
       const newH = assertSide(op.height, 'height');
@@ -852,17 +452,15 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
       // Adding rows above = height + n with offsetRow: n · removing top rows = height − n with offsetRow: −n.
       const offR = op.offsetRow === undefined ? 0 : intOrThrow(op.offsetRow, 'offsetRow');
       const offC = op.offsetCol === undefined ? 0 : intOrThrow(op.offsetCol, 'offsetCol');
-      for (const layer of work.layers) {
-        const next = createEmptyCells(newW, newH);
-        for (let r = 0; r < height; r++) {
-          for (let c = 0; c < width; c++) {
-            const nr = r + offR;
-            const nc = c + offC;
-            if (nr >= 0 && nr < newH && nc >= 0 && nc < newW) next[nr]![nc] = layer.cells[r]![c]!;
-          }
+      const next = createEmptyCells(newW, newH);
+      for (let r = 0; r < height; r++) {
+        for (let c = 0; c < width; c++) {
+          const nr = r + offR;
+          const nc = c + offC;
+          if (nr >= 0 && nr < newH && nc >= 0 && nc < newW) next[nr]![nc] = work.cells[r]![c]!;
         }
-        layer.cells = next;
       }
+      work.cells = next;
       work.doc.width = newW;
       work.doc.height = newH;
       return;
@@ -900,8 +498,7 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
       } else {
         symbol = nextSymbol(usedSymbols);
       }
-      const stitch = normalizeStitch(op.color.stitch, 'paletteAdd stitch');
-      work.palette.push({ id, name: name.slice(0, 40), hex, symbol, ...(stitch ? { stitch } : {}) });
+      work.palette.push({ id, name: name.slice(0, 40), hex, symbol });
       return;
     }
     case 'paletteUpdate': {
@@ -922,14 +519,6 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
         }
         next.symbol = symbol;
       }
-      if (Object.prototype.hasOwnProperty.call(op, 'stitch')) {
-        if (op.stitch === null) delete next.stitch;
-        else {
-          const stitch = normalizeStitch(op.stitch, 'paletteUpdate stitch');
-          if (stitch) next.stitch = stitch;
-          else delete next.stitch;
-        }
-      }
       work.palette[idx] = next;
       return;
     }
@@ -937,99 +526,19 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
       if (work.palette.length <= 1) throw new ChartError('paletteRemove: a chart needs at least one color.');
       const idx = resolveColorIndex(work.palette, op.id ?? '');
       work.palette.splice(idx, 1);
-      for (const layer of work.layers) {
-        for (let r = 0; r < height; r++) {
-          for (let c = 0; c < width; c++) {
-            const v = layer.cells[r]![c]!;
-            if (v === idx) layer.cells[r]![c] = -1;
-            else if (v > idx) layer.cells[r]![c] = v - 1;
-          }
+      for (let r = 0; r < height; r++) {
+        for (let c = 0; c < width; c++) {
+          const v = work.cells[r]![c]!;
+          if (v === idx) work.cells[r]![c] = -1;
+          else if (v > idx) work.cells[r]![c] = v - 1;
         }
       }
-      return;
-    }
-    case 'layerAdd': {
-      const usedIds = work.layers.map((l) => l.id);
-      let id: string;
-      if (op.id !== undefined && op.id !== null && String(op.id).trim() !== '') {
-        id = String(op.id).trim().slice(0, 60);
-        if (usedIds.includes(id)) throw new ChartError(`layerAdd: layer id "${id}" already exists.`);
-      } else {
-        id = generateLayerId(usedIds);
-      }
-      const rawName = op.name === undefined || op.name === null ? '' : String(op.name).trim();
-      const name = uniqueLayerName(work, rawName || `Layer ${work.layers.length + 1}`);
-      const layer: ChartLayer = { id, name, visible: true, locked: false, cells: createEmptyCells(width, height) };
-      work.layers.push(layer);
-      work.activeLayerId = id;
-      return;
-    }
-    case 'layerDuplicate': {
-      const source = layerById(work, op.id);
-      const id = generateLayerId(work.layers.map((l) => l.id));
-      const rawName = op.name === undefined || op.name === null ? '' : String(op.name).trim();
-      const name = uniqueLayerName(work, rawName || `${source.name} copy`);
-      const copy: ChartLayer = {
-        id,
-        name,
-        visible: true,
-        locked: false,
-        cells: source.cells.map((row) => row.slice()),
-      };
-      const at = work.layers.indexOf(source);
-      work.layers.splice(at + 1, 0, copy);
-      work.activeLayerId = id;
-      return;
-    }
-    case 'layerRename': {
-      const layer = layerById(work, op.id);
-      const name = String(op.name ?? '').trim();
-      if (!name) throw new ChartError('layerRename: name cannot be empty.');
-      layer.name = name.slice(0, 60);
-      return;
-    }
-    case 'layerUpdate': {
-      const layer = layerById(work, op.id);
-      if (op.visible !== undefined) {
-        if (typeof op.visible !== 'boolean') throw new ChartError('layerUpdate: "visible" must be true or false.');
-        layer.visible = op.visible;
-      }
-      if (op.locked !== undefined) {
-        if (typeof op.locked !== 'boolean') throw new ChartError('layerUpdate: "locked" must be true or false.');
-        layer.locked = op.locked;
-      }
-      return;
-    }
-    case 'layerRemove': {
-      const layer = layerById(work, op.id);
-      if (work.layers.length <= 1) throw new ChartError('layerRemove: a chart needs at least one layer.');
-      const idx = work.layers.indexOf(layer);
-      work.layers.splice(idx, 1);
-      if (work.activeLayerId === layer.id) {
-        work.activeLayerId = work.layers[Math.min(idx, work.layers.length - 1)]!.id;
-      }
-      return;
-    }
-    case 'layerReorder': {
-      const layer = layerById(work, op.id);
-      const toIndex = intOrThrow(op.toIndex, 'toIndex');
-      if (toIndex < 0 || toIndex >= work.layers.length) {
-        throw new ChartError(`layerReorder: toIndex must be between 0 and ${work.layers.length - 1}.`);
-      }
-      const fromIndex = work.layers.indexOf(layer);
-      work.layers.splice(fromIndex, 1);
-      work.layers.splice(toIndex, 0, layer);
-      return;
-    }
-    case 'layerActivate': {
-      const layer = layerById(work, op.id);
-      work.activeLayerId = layer.id;
       return;
     }
     default: {
       const t = (op as { type: string }).type;
       throw new ChartError(
-        `Unknown op type "${t}". Supported ops: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, tileRegion, resize, paletteAdd, paletteUpdate, paletteRemove, layerAdd, layerDuplicate, layerRename, layerUpdate, layerRemove, layerReorder, layerActivate.`,
+        `Unknown op type "${t}". Supported ops: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, resize, paletteAdd, paletteUpdate, paletteRemove.`,
       );
     }
   }
@@ -1064,17 +573,13 @@ export function linePoints(row1: number, col1: number, row2: number, col2: numbe
 /** Apply a batch of ops atomically. Returns a new document (input is not mutated). */
 export function applyOps(doc: ChartDoc, ops: ChartOp[]): ChartDoc {
   if (!Array.isArray(ops)) throw new ChartError('"ops" must be an array of operations.');
-  const resolved = resolveChartLayers(doc);
   const work: Work = {
     doc: { ...doc, palette: doc.palette, cells: doc.cells },
     palette: doc.palette.map((c) => ({ ...c })),
-    layers: resolved.layers,
-    activeLayerId: resolved.activeLayerId,
     cells: doc.cells.map((row) => row.slice()),
   };
   ops.forEach((op, i) => applyOne(work, op, i));
-  const cells = flattenLayers(work.layers, work.doc.width, work.doc.height);
-  return { ...work.doc, palette: work.palette, cells, layers: work.layers, activeLayerId: work.activeLayerId };
+  return { ...work.doc, palette: work.palette, cells: work.cells };
 }
 
 /* ------------------------------------------------------------------ */

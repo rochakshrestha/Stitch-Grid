@@ -10,10 +10,8 @@ interface ChartRecord {
   craft: string;
   width: number;
   height: number;
-  palette: Array<{ id: string; name: string; hex: string; symbol: string; stitch?: { code: string; label?: string; consumes?: number; produces?: number; noStitch?: boolean } }>;
+  palette: Array<{ id: string; name: string; hex: string; symbol: string }>;
   cells: number[][];
-  layers?: Array<{ id: string; name: string; visible: boolean; locked: boolean; cells: number[][] }>;
-  activeLayerId?: string;
   version: number;
   updatedAt: string;
 }
@@ -28,145 +26,6 @@ interface ChartSummary {
   stitches: number;
   colorsUsed: number;
   updatedAt: string;
-}
-
-interface ImageAnalysis {
-  width: number;
-  height: number;
-  grid: { offsetX: number; offsetY: number; cellWidth: number; cellHeight: number; cols: number; rows: number };
-  palette: Array<{ id: string; name: string; hex: string; symbol: string }>;
-  cells: number[][];
-  symbolRows: string[];
-  background: string | null;
-  stats: { totalCells: number; filledCells: number; emptyCells: number; colorsUsed: number; colorCounts: number[] };
-  previewPng?: string;
-}
-
-interface ProjectProposal {
-  id: string;
-  label: string;
-  crop: { x: number; y: number; width: number; height: number };
-  grid: { offsetX: number; offsetY: number; cellWidth: number; cellHeight: number; cols: number; rows: number };
-  width: number;
-  height: number;
-  palette: Array<{ id: string; name: string; hex: string; symbol: string }>;
-  cells: number[][];
-  symbolRows: string[];
-  background: string | null;
-  stats: { totalCells: number; filledCells: number; emptyCells: number; colorsUsed: number; colorCounts: number[] };
-  confidence: number;
-}
-
-interface ProjectPartView {
-  chartId: string;
-  label: string;
-  order: number;
-  placement: { x: number; y: number; width: number; height: number };
-  cellWidth: number;
-  cellHeight: number;
-  stitches: number;
-  colorsUsed: number;
-  chart: ChartRecord;
-}
-
-interface ProjectView {
-  id: string;
-  title: string;
-  craft: string;
-  sourceWidth: number | null;
-  sourceHeight: number | null;
-  version: number;
-  partCount: number;
-  totalStitches: number;
-  colorsUsed: number;
-  parts: ProjectPartView[];
-  createdAt: string;
-  updatedAt: string;
-}
-
-interface ProjectSummary {
-  id: string;
-  title: string;
-  craft: string;
-  sourceWidth: number | null;
-  sourceHeight: number | null;
-  version: number;
-  partCount: number;
-  totalStitches: number;
-  colorsUsed: number;
-  parts: Array<{ chartId: string; label: string; stitches: number; colorsUsed: number }>;
-  updatedAt: string;
-}
-
-const CRAFT_ENUM = z.enum(['pixel', 'cross-stitch', 'fuse-beads', 'diamond-painting', 'knitting', 'crochet']);
-
-const GAUGE_SCHEMA = z
-  .object({
-    swatchWidthCm: z.number().positive().optional().describe('Measured swatch width in cm (default 10)'),
-    swatchHeightCm: z.number().positive().optional().describe('Measured swatch height in cm (default 10)'),
-    stitches: z.number().positive().describe('Stitches counted across the swatch (e.g. 21)'),
-    rows: z.number().positive().describe('Rows counted over the swatch height (e.g. 30)'),
-    yarn: z.string().optional().describe('Optional yarn / needle label, e.g. "Merino 4-ply"'),
-  })
-  .describe('Yarn swatch / gauge used to convert grid columns × rows into finished centimetres, e.g. { swatchWidthCm: 10, swatchHeightCm: 10, stitches: 21, rows: 30 }');
-
-const STITCH_SCHEMA = z.object({
-  code: z.string().describe('Short written-pattern code, e.g. "k", "p", "yo", "sc"'),
-  label: z.string().optional().describe('Optional human-readable stitch name'),
-  consumes: z.number().min(0).optional().describe('Stitches consumed from the previous row (default 1)'),
-  produces: z.number().min(0).optional().describe('Stitches produced for the next row (default 1)'),
-  noStitch: z.boolean().optional().describe('True for visual no-stitch spacers'),
-});
-
-const PATTERN_SCHEMA = z
-  .object({
-    mode: z.enum(['flat', 'round', 'c2c']).optional().describe('flat = alternating RS/WS rows; round = in the round; c2c = corner-to-corner diagonals'),
-    start: z.enum(['left', 'right']).optional().describe('Where the first row starts'),
-    rowWord: z.string().optional().describe('Row word in written instructions, e.g. "Row" or "Rnd"'),
-    notes: z.string().optional().describe('Extra notes for the pattern sheet'),
-  })
-  .optional();
-
-const PALETTE_SCHEMA = z
-  .array(
-    z.object({
-      name: z.string().optional().describe('Color name, e.g. "Ocean"'),
-      hex: z.string().describe('Hex color, e.g. "#1e88e5"'),
-      id: z.string().optional().describe('Optional short id used in ops; derived from the name when omitted'),
-      symbol: z.string().optional().describe('Optional single chart symbol; auto-assigned when omitted'),
-      stitch: STITCH_SCHEMA.optional().describe('Optional craft-aware stitch metadata for knitting/crochet charts'),
-    }),
-  )
-  .optional();
-
-function analysisText(a: ImageAnalysis, lead: string): string {
-  const counts = a.stats.colorCounts ?? [];
-  const palette = a.palette.map((c, i) => `${c.symbol}=${c.id} "${c.name}" ${c.hex}${counts[i] !== undefined ? ` ×${counts[i]}` : ''}`).join(', ');
-  const rows = a.symbolRows.map((line, i) => `${String(i + 1).padStart(String(a.height).length, ' ')} | ${line}`).join('\n');
-  return [
-    lead,
-    `Grid: ${a.width} columns × ${a.height} rows · cell ${a.grid.cellWidth}×${a.grid.cellHeight}px · offset (${a.grid.offsetX}, ${a.grid.offsetY})px`,
-    `Background: ${a.background ? `${a.background} → empty cells` : 'kept as stitches'}`,
-    `Stats: ${a.stats.filledCells} filled cells · ${a.stats.emptyCells} empty · ${a.stats.colorsUsed} colors · ${a.palette.length} in palette`,
-    `Palette: ${palette}`,
-    '',
-    rows,
-  ].join('\n');
-}
-
-function previewSize(width: number, height: number): number {
-  return Math.max(8, Math.min(28, Math.floor(560 / Math.max(width, height))));
-}
-
-async function imagePreviewContent(bytes: Uint8Array): Promise<{ type: 'image'; data: string; mimeType: string } | null> {
-  if (bytes.length === 0) return null;
-  return { type: 'image', data: Buffer.from(bytes).toString('base64'), mimeType: 'image/png' };
-}
-
-function decodeDataUrlBytes(dataUrl: string): Uint8Array {
-  const comma = dataUrl.indexOf(',');
-  const base64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
-  return new Uint8Array(Buffer.from(base64, 'base64'));
 }
 
 type ToolResult = { content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }>; isError?: boolean };
@@ -196,47 +55,7 @@ const text = (t: string): ToolResult => ({ content: [{ type: 'text', text: t }] 
 async function stateText(chart: ChartRecord, lead: string): Promise<string> {
   const filled = chart.cells.flat().filter((v) => v >= 0).length;
   const ascii = await apiText(`/api/charts/${chart.id}/ascii`);
-  const layers = chart.layers ?? [];
-  const layerLine =
-    layers.length > 1
-      ? `\nLayers (bottom→top): ${layers
-          .map((l) => `${l.id} "${l.name}"${l.id === chart.activeLayerId ? ' [active]' : ''}${l.visible ? '' : ' [hidden]'}${l.locked ? ' [locked]' : ''}`)
-          .join(', ')}.`
-      : '';
-  return `${lead}\nChart "${chart.title}" (${chart.id}) — ${chart.width}x${chart.height} ${chart.craft} — version ${chart.version} — ${filled} stitches.${layerLine}\n\n${ascii}`;
-}
-
-function projectText(project: ProjectView, lead: string): string {
-  const parts = project.parts
-    .map(
-      (p) =>
-        `- ${p.label} (chartId: ${p.chartId}) — ${p.chart.width}×${p.chart.height} · ${p.stitches} stitches · ${p.colorsUsed} colors · ` +
-        `box x=${p.placement.x} y=${p.placement.y} ${p.placement.width}×${p.placement.height} px · cell ${p.cellWidth}×${p.cellHeight} px · v${p.chart.version}`,
-    )
-    .join('\n');
-  const palettes = project.parts
-    .map((p) => `  ${p.label}: ${legendOf(p.chart)}`)
-    .join('\n');
-  return [
-    lead,
-    `Project "${project.title}" (${project.id}) — ${project.craft} — version ${project.version} — ${project.partCount} parts — ${project.totalStitches} stitches — ${project.colorsUsed} colors`,
-    parts,
-    'Part palettes:',
-    palettes,
-    `Edit one part with the normal chart tools using its chartId, or edit parts together with edit_project (atomic batch across parts). Render the composite with GET /api/projects/${project.id}/render.`,
-  ].join('\n');
-}
-
-function proposalText(proposal: ProjectProposal, index: number): string {
-  const counts = proposal.stats.colorCounts ?? [];
-  const palette = proposal.palette
-    .map((c, i) => `${c.symbol}=${c.id} "${c.name}" ${c.hex}${counts[i] !== undefined ? ` ×${counts[i]}` : ''}`)
-    .join(', ');
-  return (
-    `- [${index}] ${proposal.label} (id: ${proposal.id}) — crop x=${proposal.crop.x} y=${proposal.crop.y} ${proposal.crop.width}×${proposal.crop.height} px → ` +
-    `${proposal.width}×${proposal.height} cells (pitch ${proposal.grid.cellWidth}×${proposal.grid.cellHeight}px) · ${proposal.stats.filledCells} stitches · ` +
-    `${proposal.palette.length} colors · confidence ${proposal.confidence}\n  palette: ${palette}`
-  );
+  return `${lead}\nChart "${chart.title}" (${chart.id}) — ${chart.width}x${chart.height} ${chart.craft} — version ${chart.version} — ${filled} stitches.\n\n${ascii}`;
 }
 
 export function createMcpServer(): McpServer {
@@ -248,8 +67,6 @@ export function createMcpServer(): McpServer {
         'Typical workflow: create_chart → draw with stamp_pattern / draw_cells / fill_region / draw_rect / draw_line / edit_chart → ' +
         'duplicate, move, mirror or rotate sections with transform_region → ' +
         'render_chart to LOOK at the result and iterate → get_instructions or render_chart with saveTo to deliver the final chart. ' +
-        'To bring in existing artwork use import_grid (symbol-grid rows → chart) or import_image (PNG/JPG → chart with auto-detected grid, palette and background removal; dry_run first to check the overlay). ' +
-        'For mockups that stack bands with different stitch gauges (e.g. cap body + finer cuff), use import_project to propose separate parts and save them as one multi-part project; edit parts separately via their chart ids or together with edit_project. ' +
         COORDS,
     },
   );
@@ -274,7 +91,7 @@ export function createMcpServer(): McpServer {
             `  Default palette: ${palette.map((p) => `${p.symbol}=${p.id} "${p.name}" ${p.hex}`).join(', ')}`,
           ].join('\n');
         });
-        return text(`Supported crafts:\n\n${lines.join('\n')}\n\nUse the craft id (e.g. "pixel", "cross-stitch", "knitting", "crochet") in create_chart.`);
+        return text(`Supported crafts:\n\n${lines.join('\n')}\n\nUse the craft id (e.g. "pixel", "cross-stitch", "fuse-beads", "diamond-painting") in create_chart.`);
       }),
   );
 
@@ -288,8 +105,8 @@ export function createMcpServer(): McpServer {
         'After creating, draw with draw_cells / stamp_pattern / draw_rect / fill_region / draw_line / edit_chart, then call render_chart to see the image.',
       inputSchema: {
         title: z.string().optional().describe('Chart title, e.g. "Little Bluebird"'),
-        craft: CRAFT_ENUM.describe('Craft type'),
-        width: z.number().int().min(1).max(200).optional().describe('Number of columns (default depends on craft: pixel 20, cross-stitch 30, fuse-beads 29, diamond-painting 40, knitting 30, crochet 24)'),
+        craft: z.enum(['pixel', 'cross-stitch', 'fuse-beads', 'diamond-painting']).describe('Craft type'),
+        width: z.number().int().min(1).max(200).optional().describe('Number of columns (default depends on craft: pixel 20, cross-stitch 30, fuse-beads 29, diamond-painting 40)'),
         height: z.number().int().min(1).max(200).optional().describe('Number of rows (default depends on craft)'),
         palette: z
           .array(
@@ -298,18 +115,15 @@ export function createMcpServer(): McpServer {
               hex: z.string().describe('Hex color, e.g. "#1e88e5"'),
               id: z.string().optional().describe('Optional short id used in ops; derived from the name when omitted'),
               symbol: z.string().optional().describe('Optional single chart symbol; auto-assigned when omitted'),
-              stitch: STITCH_SCHEMA.optional().describe('Optional stitch metadata for knitting/crochet'),
             }),
           )
           .optional()
           .describe('Custom palette (max 64 colors). Omit to use the craft default palette.'),
-        gauge: GAUGE_SCHEMA.optional(),
-        pattern: PATTERN_SCHEMA.describe('Optional written-pattern settings (flat/round/c2c, start side, row word, notes)'),
       },
     },
-    ({ title, craft, width, height, palette, gauge, pattern }) =>
+    ({ title, craft, width, height, palette }) =>
       run(async () => {
-        const chart = await apiJson<ChartRecord>('POST', '/api/charts', { title, craft, width, height, palette, gauge, pattern });
+        const chart = await apiJson<ChartRecord>('POST', '/api/charts', { title, craft, width, height, palette });
         return text(
           [
             `Created chart "${chart.title}" — id: ${chart.id}`,
@@ -320,210 +134,6 @@ export function createMcpServer(): McpServer {
               'Tip: call get_chart any time to read the current grid as ASCII.',
           ].join('\n'),
         );
-      }),
-  );
-
-  server.registerTool(
-    'create_qr_chart',
-    {
-      title: 'Create a QR code chart',
-      description:
-        'Create a new chart containing a scannable QR code for text, a URL, an email address or a phone number. ' +
-        'Supports stitches per module, quiet-zone width, error-correction level and light-module handling. ' +
-        'Returns the new chart id plus QR metadata; call render_chart to see the chart.',
-      inputSchema: {
-        text: z.string().min(1).describe('Text, URL, email address or phone number to encode'),
-        contentType: z.enum(['text', 'url', 'email', 'phone']).optional().describe('Content type (default "text") — adds https://, mailto: or tel: as needed'),
-        title: z.string().optional().describe('Chart title (default derives from the QR content)'),
-        craft: CRAFT_ENUM.optional().describe('Chart craft (default "pixel")'),
-        moduleSize: z.number().int().min(1).max(12).optional().describe('Stitches per QR module (default 1)'),
-        quietZone: z.number().int().min(0).max(16).optional().describe('Quiet-zone width in modules (default 4)'),
-        errorCorrection: z.enum(['L', 'M', 'Q', 'H']).optional().describe('QR error correction level (default M)'),
-        leaveLightEmpty: z.boolean().optional().describe('Leave light modules as empty cells instead of white stitches'),
-        darkHex: z.string().optional().describe('Dark module hex color (default #111111)'),
-        lightHex: z.string().optional().describe('Light module hex color (default #ffffff)'),
-        note: z.string().optional().describe('Optional label for version 1'),
-      },
-    },
-    ({ text: value, contentType, title, craft, moduleSize, quietZone, errorCorrection, leaveLightEmpty, darkHex, lightHex, note }) =>
-      run(async () => {
-        const chart = await apiJson<ChartRecord & { qr: { content: string; version: number; modules: number; errorCorrection: string } }>(
-          'POST',
-          '/api/charts/qr',
-          { text: value, contentType, title, craft, moduleSize, quietZone, errorCorrection, leaveLightEmpty, darkHex, lightHex, note },
-        );
-        return text(
-          [
-            `Created QR chart "${chart.title}" — id: ${chart.id}`,
-            `Size: ${chart.width}x${chart.height} · craft: ${chart.craft} · version: ${chart.version}`,
-            `QR: version ${chart.qr.version}, ${chart.qr.modules} modules, EC ${chart.qr.errorCorrection}, content "${chart.qr.content}"`,
-            `Palette: ${legendOf(chart)}`,
-            '',
-            'Next: call render_chart with this id to verify the QR code visually.',
-          ].join('\n'),
-        );
-      }),
-  );
-
-  server.registerTool(
-    'import_grid',
-    {
-      title: 'Create a chart from a symbol grid or cells matrix',
-      description:
-        'One-shot bulk import: create a finished chart from ASCII symbol rows (e.g. ["DDTT..", "DDTT..", ".DD..."]) or a numeric cells matrix, without computing palette indices. ' +
-        'Pass `rows` with an optional `craft`, `palette` and `mapping` (char → color id/symbol/hex). Characters resolve from mapping first, then palette symbols; "." and space are empty. ' +
-        'Rows must all have the same width; width/height are inferred from the grid. Returns the new chart id and ASCII state — call render_chart with it to see the PNG.',
-      inputSchema: {
-        title: z.string().optional().describe('Chart title, e.g. "Cap mockup"'),
-        craft: CRAFT_ENUM.describe('Craft type'),
-        rows: z
-          .array(z.string())
-          .optional()
-          .describe('Symbol-grid rows, one equal-length string per grid row, e.g. ["DDTT..", "DDTT..", ".DD..."]; "." or space = empty'),
-        cells: z
-          .array(z.array(z.number().int()))
-          .optional()
-          .describe('Numeric rows × cols matrix of palette indices (-1 = empty) — alternative to rows'),
-        palette: PALETTE_SCHEMA.describe('Custom palette (max 64 colors). For symbol grids give each color a `symbol` matching the characters in rows, or use mapping. Omit for the craft default palette.'),
-        mapping: z
-          .record(z.string(), z.union([z.string(), z.null()]))
-          .optional()
-          .describe('Optional char → color override, e.g. {"D":"#4a3728","T":"#d2a679"}. Use null to make a char empty.'),
-        width: z.number().int().min(1).max(200).optional().describe('Optional width check (defaults to the grid width)'),
-        height: z.number().int().min(1).max(200).optional().describe('Optional height check (defaults to the grid height)'),
-        note: z.string().optional().describe('Optional label for version 1'),
-        gauge: GAUGE_SCHEMA.optional(),
-      },
-    },
-    ({ title, craft, rows, cells, palette, mapping, width, height, note, gauge }) =>
-      run(async () => {
-        if (!rows && !cells) throw new Error('import_grid needs either `rows` (symbol-grid strings) or `cells` (numeric matrix).');
-        if (rows && cells) throw new Error('Provide either `rows` or `cells`, not both.');
-        const chart = await apiJson<ChartRecord>('POST', '/api/charts/import', {
-          title,
-          craft,
-          rows,
-          cells,
-          palette,
-          mapping,
-          width,
-          height,
-          note,
-          gauge,
-        });
-        return text(await stateText(chart, `Imported grid → created chart "${chart.title}" (id: ${chart.id}) — version ${chart.version}.`));
-      }),
-  );
-
-  server.registerTool(
-    'import_image',
-    {
-      title: 'Import a PNG/JPG or Stitch Fiddle SVG into a chart (auto grid + palette)',
-      description:
-        'Turn a reference image (PNG, JPG, WebP, GIF, TIFF) or a Stitch Fiddle SVG export into a stitch chart. Reads the file from a local `file_path` (or `image_base64` data URL). ' +
-        'SVG exports with a `<g id="Grid">` cell-rect layer are parsed directly for exact cells and colors (margins, rulers and grid highlights are ignored). ' +
-        'By default it auto-detects the cell grid (cols/rows/cell size/offset), detects the dominant colors, turns the background into empty cells and creates a finished chart, returning the new id plus a preview PNG. ' +
-        'Use dry_run=true to preview the quantized grid/palette WITHOUT saving. ' +
-        'Tune the extraction when needed: pass `width`/`height` (columns/rows) and/or `offset_x`,`offset_y`,`cell_width`,`cell_height` (pixels) to override the detected grid; `sample: "center"` for nearest-pixel sampling or "majority" (default) for area voting; `max_colors` or a target `palette`; `background: "none"` / "#hex" and `background_tolerance`; or `crop` to import only one region of a mockup (e.g. only the cap body or only the cuff).',
-      inputSchema: {
-        title: z.string().optional().describe('Chart title (e.g. "Mockup cap")'),
-        craft: CRAFT_ENUM.optional().describe('Craft type (default "pixel")'),
-        file_path: z.string().optional().describe('Local path to the image or Stitch Fiddle SVG file on this machine, e.g. "mockups/cap.png" or "chart.svg"'),
-        image_base64: z.string().optional().describe('Alternative to file_path: base64 image data or a data:image/... URL (data:image/svg+xml works too)'),
-        width: z.number().int().min(1).max(200).optional().describe('Grid columns (omit to auto-detect; when set without cell_width the grid fits the image width)'),
-        height: z.number().int().min(1).max(200).optional().describe('Grid rows (omit to auto-detect)'),
-        cell_width: z.number().positive().optional().describe('Cell width in source pixels (fractional allowed, e.g. 9.64)'),
-        cell_height: z.number().positive().optional().describe('Cell height in source pixels'),
-        offset_x: z.number().optional().describe('Grid left edge in source pixels (fractional/negative allowed)'),
-        offset_y: z.number().optional().describe('Grid top edge in source pixels'),
-        sample: z.enum(['majority', 'center']).optional().describe('Cell sampling: "majority" area vote (default) or "center" nearest pixel at cell centre'),
-        max_colors: z.number().int().min(1).max(64).optional().describe('Maximum detected colors when no palette is supplied (default 12)'),
-        palette: PALETTE_SCHEMA.describe('Target palette to quantize the image into (omit to detect colors from the image)'),
-        background: z.string().optional().describe('Background handling: "auto" (default, border color → empty), "none" (keep as stitches), or a hex color like "#ffffff"'),
-        background_tolerance: z.number().min(0).max(442).optional().describe('RGB distance tolerance for background removal (default 36)'),
-        crop: z
-          .object({
-            x: z.number(),
-            y: z.number(),
-            width: z.number(),
-            height: z.number(),
-          })
-          .optional()
-          .describe('Import only this pixel rectangle of the source image (in source pixels)'),
-        dry_run: z.boolean().optional().describe('If true, preview the quantized grid/palette and return the preview PNG without creating a chart'),
-        include_image: z.boolean().optional().describe('Return a preview PNG image (default true)'),
-        note: z.string().optional().describe('Optional label for version 1'),
-        gauge: GAUGE_SCHEMA.optional(),
-      },
-    },
-    ({ title, craft, file_path, image_base64, width, height, cell_width, cell_height, offset_x, offset_y, sample, max_colors, palette, background, background_tolerance, crop, dry_run, include_image, note, gauge }) =>
-      run(async () => {
-        if (!file_path && !image_base64) throw new Error('import_image needs a `file_path` (local PNG/JPG/SVG path) or `image_base64` (data URL/base64).');
-        if (file_path && image_base64) throw new Error('Provide either `file_path` or `image_base64`, not both.');
-        let imageBase64 = image_base64;
-        let sourceLabel = 'base64 image';
-        if (file_path) {
-          const target = resolve(process.cwd(), file_path);
-          const file = Bun.file(target);
-          if (!(await file.exists())) throw new Error(`Image file not found: ${target}`);
-          const bytes = new Uint8Array(await file.arrayBuffer());
-          imageBase64 = Buffer.from(bytes).toString('base64');
-          sourceLabel = target;
-        }
-        const options: Record<string, unknown> = {
-          title,
-          craft: craft ?? 'pixel',
-          image: imageBase64,
-          width,
-          height,
-          offsetX: offset_x,
-          offsetY: offset_y,
-          cellWidth: cell_width,
-          cellHeight: cell_height,
-          sample,
-          maxColors: max_colors,
-          palette,
-          background,
-          backgroundTolerance: background_tolerance,
-          crop,
-          note,
-          gauge,
-        };
-        const showImage = include_image !== false;
-
-        if (dry_run) {
-          const analysis = await apiJson<ImageAnalysis>('POST', '/api/import/image', { ...options, includePreview: showImage });
-          const content: ToolResult['content'] = [
-            {
-              type: 'text',
-              text: analysisText(
-                analysis,
-                `Preview only (dry run — nothing saved) from ${sourceLabel}.\nCall import_image again with dry_run:false to save this chart, or adjust width/height/offset/cell sizes/sample/background and re-run.`,
-              ),
-            },
-          ];
-          if (showImage && analysis.previewPng) {
-            const img = await imagePreviewContent(decodeDataUrlBytes(analysis.previewPng));
-            if (img) content.push(img);
-          }
-          return { content };
-        }
-
-        const chart = await apiJson<ChartRecord>('POST', '/api/charts/import', options);
-        const content: ToolResult['content'] = [];
-        const lead = `Imported ${sourceLabel} → created chart "${chart.title}" (id: ${chart.id}) — ${chart.width}×${chart.height} — version ${chart.version}.`;
-        const details = await stateText(chart, lead);
-        content.push({
-          type: 'text',
-          text: `${details}\n\nPalette: ${legendOf(chart)}\nNext: call render_chart with this id to see the PNG, then refine with draw_cells / edit_chart.`,
-        });
-        if (showImage) {
-          const size = previewSize(chart.width, chart.height);
-          const { bytes } = await apiBinary(`/api/charts/${chart.id}/render?cellSize=${size}&title=1&legend=1`);
-          const img = await imagePreviewContent(bytes);
-          if (img) content.push(img);
-        }
-        return { content };
       }),
   );
 
@@ -719,10 +329,6 @@ export function createMcpServer(): McpServer {
         '{"type":"paletteAdd","color":{"name":"Teal","hex":"#009688"}}; ' +
         '{"type":"paletteUpdate","id":"teal","hex":"#00bcd4"}; ' +
         '{"type":"paletteRemove","id":"teal"} (clears its cells); ' +
-        'layers: {"type":"layerAdd","name":"Details"} (blank top layer, becomes active), {"type":"layerDuplicate","id":"base"}, ' +
-        '{"type":"layerRename","id":"base","name":"Background"}, {"type":"layerUpdate","id":"base","visible":false} or "locked":true, ' +
-        '{"type":"layerRemove","id":"layer-2"}, {"type":"layerReorder","id":"layer-2","toIndex":0}, {"type":"layerActivate","id":"base"}; ' +
-        'drawing ops default to the active layer (add `layerId` to target another layer or `allLayers:true` for all layers); ' +
         'plus "set", "rect", "fill", "line", "stamp" with the same fields as the dedicated tools. ' + COORDS,
       inputSchema: {
         id: z.string().describe('Chart id'),
@@ -822,7 +428,7 @@ export function createMcpServer(): McpServer {
         cellSize: z.number().int().min(8).max(80).optional().describe('Pixels per cell (default 28; use ~48–64 for large previews of small charts)'),
         symbols: z.boolean().optional().describe('Draw color symbols in cells (default: on for cross-stitch / diamond painting)'),
         grid: z.boolean().optional().describe('Draw grid lines (default true)'),
-        numbers: z.boolean().optional().describe('Draw row/column numbers in Stitch Fiddle order — rows bottom-to-top, columns right-to-left (default true)'),
+        numbers: z.boolean().optional().describe('Draw row/column numbers (default true)'),
         legend: z.boolean().optional().describe('Draw the color legend under the chart (default true)'),
         title: z.boolean().optional().describe('Draw the chart title above the grid (default false)'),
         saveTo: z.string().optional().describe('Optional file path to save the PNG to, e.g. "exports/bird.png"'),
@@ -883,47 +489,6 @@ export function createMcpServer(): McpServer {
   );
 
   server.registerTool(
-    'check_chart',
-    {
-      title: 'Check chart stitch counts',
-      description:
-        'Check a chart for stitch-count errors and craft warnings. For knitting/crochet (or any chart whose palette entries define stitch metadata), compares each row\'s consumed stitches with the previous row\'s produced stitches, accounting for increases, decreases, yarn overs and no-stitch spacers. Also reports empty rows and colorwork row warnings.',
-      inputSchema: { id: z.string().describe('Chart id') },
-      annotations: { readOnlyHint: true },
-    },
-    ({ id }) =>
-      run(async () => {
-        const result = await apiJson<{
-          craftName: string;
-          applicable: boolean;
-          ok: boolean;
-          errorCount: number;
-          warningCount: number;
-          summary: { rows: number; stitches: number; colorsUsed: number; maxColorsInRow: number };
-          issues: Array<{ severity: string; row?: number; message: string }>;
-          rows: Array<{ row: number; stitches: number; used: number; produced: number; expected: number | null; diff: number | null; colorsUsed: number }>;
-        }>('GET', `/api/charts/${id}/check`);
-        const lines = [
-          `Chart check for ${id} (${result.craftName}): ${result.ok ? 'OK' : `${result.errorCount} error(s)`}${result.warningCount ? `, ${result.warningCount} warning(s)` : ''}.`,
-          `Rows: ${result.summary.rows} · stitches: ${result.summary.stitches} · colors: ${result.summary.colorsUsed} · max colors/row: ${result.summary.maxColorsInRow}`,
-        ];
-        if (result.issues.length > 0) {
-          lines.push('', 'Issues:');
-          for (const issue of result.issues.slice(0, 60)) lines.push(`- [${issue.severity}]${issue.row ? ` row ${issue.row}:` : ''} ${issue.message}`);
-          if (result.issues.length > 60) lines.push(`- … and ${result.issues.length - 60} more`);
-        }
-        if (result.applicable) {
-          lines.push('', 'Row counts (row: used → produced, expected from previous row):');
-          for (const r of result.rows.slice(0, 80)) {
-            const diff = r.diff === null ? '' : r.diff === 0 ? ' ✓' : ` (${r.diff > 0 ? '+' : ''}${r.diff})`;
-            lines.push(`- Row ${r.row}: ${r.used} → ${r.produced}${diff}`);
-          }
-        }
-        return text(lines.join('\n'));
-      }),
-  );
-
-  server.registerTool(
     'list_versions',
     {
       title: 'List chart versions',
@@ -974,268 +539,6 @@ export function createMcpServer(): McpServer {
       }),
   );
 
-  server.registerTool(
-    'list_projects',
-    {
-      title: 'List multi-part projects',
-      description: 'List saved projects (groups of charts/parts such as a cap body and a cuff with different stitch gauges) with per-part and total stitch counts.',
-      annotations: { readOnlyHint: true },
-    },
-    () =>
-      run(async () => {
-        const data = await apiJson<{ projects: ProjectSummary[] }>('GET', '/api/projects');
-        if (data.projects.length === 0) return text('No projects yet. Use import_project to propose parts from a mockup image and save them as a project.');
-        const lines = data.projects.map(
-          (p) =>
-            `- ${p.id} — "${p.title}" · ${p.craft} · ${p.partCount} parts · ${p.totalStitches} stitches · ${p.colorsUsed} colors · v${p.version} · updated ${p.updatedAt}\n` +
-            p.parts.map((part) => `    · ${part.label} (${part.chartId}) — ${part.stitches} stitches`).join('\n'),
-        );
-        return text(`Projects (newest first):\n${lines.join('\n')}`);
-      }),
-  );
-
-  server.registerTool(
-    'get_project',
-    {
-      title: 'Get a project with all parts',
-      description:
-        'Get a multi-part project: each part\'s label, chart id, grid size, placement box, stitch count, palette and version plus project totals. Use the chart ids with get_chart / draw_cells / render_chart to inspect or edit a single part.',
-      inputSchema: {
-        id: z.string().describe('Project id'),
-        include_image: z.boolean().optional().describe('Return a composite PNG of all parts at true physical scale (default false)'),
-      },
-      annotations: { readOnlyHint: true },
-    },
-    ({ id, include_image }) =>
-      run(async () => {
-        const project = await apiJson<ProjectView>('GET', `/api/projects/${id}`);
-        const content: ToolResult['content'] = [{ type: 'text', text: projectText(project, `Project ${id} loaded.`) }];
-        if (include_image) {
-          const { bytes } = await apiBinary(`/api/projects/${id}/render?width=640&labels=1`);
-          const img = await imagePreviewContent(bytes);
-          if (img) content.push(img);
-        }
-        return { content };
-      }),
-  );
-
-  server.registerTool(
-    'edit_project',
-    {
-      title: 'Edit parts together atomically',
-      description:
-        'Apply a batch of chart ops across one or more parts of a project in a single atomic transaction. ' +
-        'Each op is a regular StitchGrid op plus a `part` selector (part label like "Cap"/"Cuff" or chart id); when the project has one part the selector may be omitted. ' +
-        'Example: [{ "part": "Cap", "type": "set", "cells": [[1, 25, "dark"]] }, { "part": "Cuff", "type": "replaceColor", "from": "cream", "to": "yellow" }]. ' +
-        'Every affected part gets a new version; if any op fails nothing changes. ' +
-        'Supported ops include set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, resize, paletteAdd, paletteUpdate, paletteRemove. ' +
-        COORDS,
-      inputSchema: {
-        id: z.string().describe('Project id'),
-        ops: z.array(z.record(z.string(), z.unknown())).min(1).describe('Array of ops, each with a "type" plus a "part" selector (chart id or part label)'),
-        note: z.string().optional().describe('Short label for version history on every affected part'),
-      },
-    },
-    ({ id, ops, note }) =>
-      run(async () => {
-        const res = await apiJson<{
-          project: ProjectView;
-          applied: Array<{ chartId: string; label: string; applied: number; version: number }>;
-          totalApplied: number;
-        }>('POST', `/api/projects/${id}/ops`, { note: note ?? 'edit_project', ops });
-        const summary = res.applied.map((a) => `${a.label}: ${a.applied} op(s) → v${a.version}`).join('; ');
-        return text(projectText(res.project, `Applied ${res.totalApplied} op(s) across parts (${summary}).`));
-      }),
-  );
-
-  server.registerTool(
-    'import_project',
-    {
-      title: 'Import a mockup with multiple stitch gauges as a project',
-      description:
-        'Turn a mockup image that stacks bands with different cell pitches (e.g. a 50-column cap body above an 80-column cuff) into a multi-part project. ' +
-        'Reads the image from local `file_path` (or `image_base64`). By default (dry_run=true) it only proposes parts — no project is saved — and returns each proposal\'s crop box, grid, palette, stitch count and confidence plus a preview image. ' +
-        'Call again with dry_run:false to create the project from the proposals, optionally reviewing/adjusting them in `parts` ' +
-        '(each entry: { label?, crop?: {x,y,width,height}, cols?, rows?, cellWidth?, cellHeight?, offsetX?, offsetY?, palette? }). ' +
-        'Each saved part becomes a regular chart (own grid/palette/versions) with a placement box matching its source crop, so parts can be edited separately or together.',
-      inputSchema: {
-        title: z.string().optional().describe('Project title (e.g. "Fair Isle beanie")'),
-        craft: CRAFT_ENUM.optional().describe('Craft type for all parts (default "pixel")'),
-        file_path: z.string().optional().describe('Local path to the image file on this machine, e.g. "mockups/beanie.png"'),
-        image_base64: z.string().optional().describe('Alternative to file_path: base64 image data or a data:image/... URL'),
-        max_colors: z.number().int().min(1).max(64).optional().describe('Maximum detected colors per part (default 12)'),
-        sample: z.enum(['majority', 'center']).optional().describe('Cell sampling: "majority" (default) or "center"'),
-        background: z.string().optional().describe('Background handling: "auto" (default), "none", or a hex color like "#ffffff"'),
-        background_tolerance: z.number().min(0).max(442).optional().describe('RGB distance tolerance for background removal (default 36)'),
-        parts: z
-          .array(
-            z.object({
-              label: z.string().optional().describe('Part label, e.g. "Cap" or "Cuff"'),
-              crop: z
-                .object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() })
-                .optional()
-                .describe('Crop rectangle in source pixels (override the proposed box)'),
-              cols: z.number().int().min(1).max(200).optional().describe('Override grid columns'),
-              rows: z.number().int().min(1).max(200).optional().describe('Override grid rows'),
-              cellWidth: z.number().positive().optional().describe('Override cell width in source pixels'),
-              cellHeight: z.number().positive().optional().describe('Override cell height in source pixels'),
-              offsetX: z.number().optional().describe('Override grid offset X in pixels (relative to crop)'),
-              offsetY: z.number().optional().describe('Override grid offset Y in pixels (relative to crop)'),
-              palette: PALETTE_SCHEMA.describe('Optional target palette for this part'),
-            }),
-          )
-          .optional()
-          .describe('Optional adjusted/confirmed parts. Omit to save the auto-proposed parts; pass a list to override crops, labels or grid settings.'),
-        dry_run: z.boolean().optional().describe('Default true: return proposals and preview without saving. Pass false to create the project.'),
-        include_image: z.boolean().optional().describe('Return a preview PNG (default true)'),
-        note: z.string().optional().describe('Optional version-1 note for created part charts'),
-        gauge: GAUGE_SCHEMA.optional().describe('Optional project-wide swatch/gauge applied to every part to report finished cm sizes'),
-      },
-    },
-    ({ title, craft, file_path, image_base64, max_colors, sample, background, background_tolerance, parts: partOverrides, dry_run, include_image, note, gauge }) =>
-      run(async () => {
-        if (!file_path && !image_base64) throw new Error('import_project needs a `file_path` (local PNG/JPG path) or `image_base64` (data URL/base64).');
-        if (file_path && image_base64) throw new Error('Provide either `file_path` or `image_base64`, not both.');
-        let imageBase64 = image_base64;
-        let sourceLabel = 'base64 image';
-        if (file_path) {
-          const target = resolve(process.cwd(), file_path);
-          const file = Bun.file(target);
-          if (!(await file.exists())) throw new Error(`Image file not found: ${target}`);
-          const bytes = new Uint8Array(await file.arrayBuffer());
-          imageBase64 = Buffer.from(bytes).toString('base64');
-          sourceLabel = target;
-        }
-        const baseOptions: Record<string, unknown> = {
-          image: imageBase64,
-          craft: craft ?? 'pixel',
-          maxColors: max_colors,
-          sample,
-          background,
-          backgroundTolerance: background_tolerance,
-        };
-        const analysis = await apiJson<
-          ImageAnalysis & { imageWidth?: number; imageHeight?: number; parts?: ProjectProposal[] }
-        >('POST', '/api/import/image', { ...baseOptions, proposeParts: true, includePreview: include_image !== false });
-        const proposals = analysis.parts ?? [];
-        const showImage = include_image !== false;
-        if (proposals.length === 0) {
-          return text(
-            `No distinct stitch bands were detected in ${sourceLabel}. Use import_image instead to import the image with a single uniform grid.`,
-          );
-        }
-
-        if (dry_run !== false) {
-          const content: ToolResult['content'] = [
-            {
-              type: 'text',
-              text: [
-                `Preview only (dry run — nothing saved) from ${sourceLabel}. Detected ${proposals.length} parts with different cell gauges:`,
-                ...proposals.map((p, i) => proposalText(p, i)),
-                '',
-                'Call import_project again with dry_run:false to save these parts as one project. To adjust first, pass `parts` with overrides, e.g.',
-                `{"dry_run":false,"parts":[${proposals
-                  .map((p) => `{"label":"${p.label}","crop":${JSON.stringify(p.crop)}}`)
-                  .concat('{"label":"Cuff","crop":{"x":21,"y":744,"width":485,"height":170},"cols":80,"rows":28}')
-                  .slice(0, proposals.length)
-                  .join(',')}]}`,
-              ].join('\n'),
-            },
-          ];
-          if (showImage && analysis.previewPng) {
-            const img = await imagePreviewContent(decodeDataUrlBytes(analysis.previewPng));
-            if (img) content.push(img);
-          }
-          return { content };
-        }
-
-        // Build parts from either explicit overrides or the auto proposals.
-        const sourceBg =
-          background === undefined || background === '' || background === 'auto'
-            ? (analysis.background ?? 'none')
-            : background;
-        const builtParts: Array<{
-          label: string;
-          placement: { x: number; y: number; width: number; height: number };
-          chart: {
-            title?: string;
-            craft: string;
-            palette: Array<{ id: string; name: string; hex: string; symbol: string }>;
-            cells: number[][];
-          };
-        }> = [];
-
-        if (partOverrides && partOverrides.length > 0) {
-          for (let i = 0; i < partOverrides.length; i++) {
-            const entry = partOverrides[i]!;
-            const proposal = proposals[i] ?? proposals[0]!;
-            const crop = entry.crop ?? proposal.crop;
-            const grid: Record<string, unknown> = {
-              offsetX: entry.offsetX ?? (entry.crop ? 0 : proposal.grid.offsetX),
-              offsetY: entry.offsetY ?? (entry.crop ? 0 : proposal.grid.offsetY),
-              cellWidth: entry.cellWidth ?? (entry.crop || entry.cols || entry.rows ? undefined : proposal.grid.cellWidth),
-              cellHeight: entry.cellHeight ?? (entry.crop || entry.cols || entry.rows ? undefined : proposal.grid.cellHeight),
-              cols: entry.cols,
-              rows: entry.rows,
-            };
-            const partAnalysis = await apiJson<ImageAnalysis>('POST', '/api/import/image', {
-              ...baseOptions,
-              craft: craft ?? 'pixel',
-              crop,
-              grid,
-              palette: entry.palette,
-              background: sourceBg,
-            });
-            const label = (entry.label ?? `Part ${i + 1}`).trim() || `Part ${i + 1}`;
-            builtParts.push({
-              label,
-              placement: { x: Math.round(crop.x), y: Math.round(crop.y), width: Math.round(crop.width), height: Math.round(crop.height) },
-              chart: {
-                title: `${title?.trim() || 'Imported project'} — ${label}`,
-                craft: craft ?? 'pixel',
-                palette: partAnalysis.palette,
-                cells: partAnalysis.cells,
-              },
-            });
-          }
-        } else {
-          for (let i = 0; i < proposals.length; i++) {
-            const p = proposals[i]!;
-            const label = p.label || `Part ${i + 1}`;
-            builtParts.push({
-              label,
-              placement: { x: Math.round(p.crop.x), y: Math.round(p.crop.y), width: Math.round(p.crop.width), height: Math.round(p.crop.height) },
-              chart: {
-                title: `${title?.trim() || 'Imported project'} — ${label}`,
-                craft: craft ?? 'pixel',
-                palette: p.palette,
-                cells: p.cells,
-              },
-            });
-          }
-        }
-
-        const project = await apiJson<ProjectView>('POST', '/api/projects', {
-          title,
-          craft: craft ?? 'pixel',
-          sourceWidth: analysis.imageWidth,
-          sourceHeight: analysis.imageHeight,
-          note: note ?? `Imported from ${sourceLabel}`,
-          gauge,
-          parts: builtParts,
-        });
-        const content: ToolResult['content'] = [
-          { type: 'text', text: projectText(project, `Imported ${sourceLabel} → created project "${project.title}" (${project.id}).`) },
-        ];
-        if (showImage) {
-          const { bytes } = await apiBinary(`/api/projects/${project.id}/render?width=640&labels=1`);
-          const img = await imagePreviewContent(bytes);
-          if (img) content.push(img);
-        }
-        return { content };
-      }),
-  );
-
   server.registerPrompt(
     'design-chart',
     {
@@ -1243,7 +546,7 @@ export function createMcpServer(): McpServer {
       description: 'Guided workflow for designing a grid-based craft chart with StitchGrid and iterating using rendered previews.',
       argsSchema: {
         subject: z.string().describe('What to design, e.g. "a sleepy fox sitting on a branch"'),
-        craft: z.string().optional().describe('pixel, cross-stitch, fuse-beads, diamond-painting, knitting or crochet'),
+        craft: z.string().optional().describe('pixel, cross-stitch, fuse-beads or diamond-painting'),
         size: z.string().optional().describe('Grid size like 24x24'),
       },
     },
@@ -1257,7 +560,7 @@ export function createMcpServer(): McpServer {
               `Design a ${craft ?? 'pixel'} chart of: ${subject}${size ? ` on a ${size} grid` : ''}.`,
               '',
               'Workflow:',
-              '1. Call list_crafts to pick a craft (and its default palette + size), then create_chart with a fitting title, craft and size. (If working from a reference image or an existing symbol grid, use import_image or import_grid instead.)',
+              '1. Call list_crafts to pick a craft (and its default palette + size), then create_chart with a fitting title, craft and size.',
               '2. Plan the pixel art on paper as ASCII rows first (limit colors to 4–7, keep shapes bold and readable at this resolution, leave a 1-cell empty margin).',
               '3. Stamp the main silhouette with stamp_pattern, then add details with draw_cells / draw_rect / fill_region.',
               '4. Call render_chart to view the PNG. Critically compare it with what you intended (proportions, holes, eyes, outline) and fix issues — repeat 2–3 rounds.',

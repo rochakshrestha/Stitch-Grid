@@ -1,72 +1,40 @@
-import { Elysia, t } from 'elysia';
-import { cors } from '@elysiajs/cors';
-import { swagger } from '@elysiajs/swagger';
+import express, { type NextFunction, type Request, type Response } from 'express';
+import cors from 'cors';
 import { existsSync } from 'node:fs';
-import { join, resolve, sep } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   CRAFT_LIST,
-  CRAFTS,
   ChartError,
-  analyzeImage,
   chartToAscii,
-  checkPattern,
-  createQrChartDoc,
-  cropRgba,
-  detectParts,
-  finishedSizeForGrid,
-  normalizeHex,
-  normalizePattern,
   generateInstructions,
   instructionsToMarkdown,
   instructionsToText,
-  isCraftId,
-  pageLabelOf,
-  planPages,
-  renderChartOfflineHTML,
-  renderChartPDF,
   slugify,
   type ChartDoc,
   type ChartOp,
-  type CraftId,
   type PaletteInputColor,
 } from '@stitchgrid/core';
-import { renderChartPNG, renderChartSVG, renderProjectPNG, type RenderOptions } from '@stitchgrid/core/render';
-import { renderChartDOCX, renderChartXLSX } from '@stitchgrid/core/office';
-import { renderProjectSVG } from '@stitchgrid/core';
+import { renderChartPNG, renderChartSVG, type RenderOptions } from '@stitchgrid/core/render';
 import { createDb } from './db/client.ts';
-import * as auth from './auth.ts';
 import * as charts from './charts.ts';
-import * as projects from './projects.ts';
-import { agentGuide } from './agent-guide.ts';
-import { analyzeImportRequest, IMPORT_FIELDS_DOC } from './image-import.ts';
-import { createZip } from './zip.ts';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 export interface ApiOptions {
-  /** Path to the SQLite file, or ':memory:'. Defaults to STITCHGRID_DB or ./data/stitchgrid.sqlite */
+  /** Ignored in in-memory mode; kept for API compatibility. */
   dbPath?: string;
   /** Serve the built web app from apps/web/dist when present (default true). */
   serveWeb?: boolean;
-  /** Session lifetime in days. Defaults to STITCHGRID_SESSION_DAYS or 30. */
-  sessionTtlDays?: number;
-  /** Secure flag on the session cookie. Defaults to STITCHGRID_COOKIE_SECURE or NODE_ENV === 'production'. */
-  cookieSecure?: boolean;
-  /** Override auth rate limits (mainly useful for tests). */
-  authLimits?: { loginMax?: number; registerMax?: number; windowMs?: number };
+  /** Seed demo charts on startup when empty (default true). */
+  seed?: boolean;
 }
 
-const DEFAULT_DB = resolve(import.meta.dir, '../../../data/stitchgrid.sqlite');
-
-const paletteInput = t.Optional(
-  t.Array(
-    t.Object({
-      id: t.Optional(t.String()),
-      name: t.String(),
-      hex: t.String(),
-      symbol: t.Optional(t.String()),
-      stitch: t.Optional(t.Any({ description: 'Optional stitch metadata { code, label?, consumes?, produces?, noStitch? } for knitting/crochet charts' })),
-    }),
-  ),
-);
+function qstr(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value) && typeof value[0] === 'string') return value[0];
+  return undefined;
+}
 
 function parseBool(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined || value === '') return fallback;
@@ -81,84 +49,27 @@ function parseCellSize(value: string | undefined, fallback = 28): number {
   return Math.max(8, Math.min(80, n));
 }
 
-function parseFloatInRange(value: string | undefined, fallback: number, min: number, max: number): number {
-  if (value === undefined || value === '') return fallback;
-  const n = Number.parseFloat(value);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(max, n));
-}
-
-function parseOptionalInt(value: string | undefined, min: number, max: number): number | undefined {
-  if (value === undefined || value === '') return undefined;
-  const n = Number.parseInt(value, 10);
-  if (!Number.isFinite(n)) return undefined;
-  return Math.max(min, Math.min(max, n));
-}
-
-function renderOptionsFromQuery(query: Record<string, string | undefined>): RenderOptions {
+function renderOptionsFromQuery(query: Record<string, unknown>): RenderOptions {
+  const symbolsRaw = qstr(query.symbols);
   return {
-    cellSize: parseCellSize(query.cellSize),
-    showCells: parseBool(query.cells, true),
-    showGrid: parseBool(query.grid, true),
-    showSymbols: query.symbols === undefined ? undefined : parseBool(query.symbols, true),
-    showNumbers: parseBool(query.numbers, true),
-    showLegend: parseBool(query.legend, true),
-    showTitle: parseBool(query.title, false),
-    borderOpacity: parseFloatInRange(query.borderOpacity, 0.55, 0, 1),
-    borderWidth: parseFloatInRange(query.borderWidth, 1.5, 0, 8),
-    gridOpacity: parseFloatInRange(query.gridOpacity, 1, 0, 2),
-    startCol: parseSignedInt(query.startCol, 1, -9999, 9999),
-    startRow: parseSignedInt(query.startRow, 1, -9999, 9999),
-    majorEvery: parseOptionalInt(query.majorEvery, 0, 1000) ?? 10,
-    minorEvery: parseOptionalInt(query.minorEvery, 0, 1000) ?? 5,
+    cellSize: parseCellSize(qstr(query.cellSize)),
+    showGrid: parseBool(qstr(query.grid), true),
+    showSymbols: symbolsRaw === undefined ? undefined : parseBool(symbolsRaw, true),
+    showNumbers: parseBool(qstr(query.numbers), true),
+    showLegend: parseBool(qstr(query.legend), true),
+    showTitle: parseBool(qstr(query.title), false),
   };
 }
 
-function parseSignedInt(value: string | undefined, fallback: number, min: number, max: number): number {
-  if (value === undefined || value === '') return fallback;
-  const n = Number.parseInt(value, 10);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(max, n));
-}
-
-function sliceFromQuery(query: Record<string, string | undefined>, doc: ChartDoc): RenderOptions['slice'] | undefined {
-  const parseSide = (value: string | undefined, fallback: number, min: number, max: number) => {
-    if (value === undefined || value === '') return fallback;
-    const n = Number.parseInt(value, 10);
-    if (!Number.isFinite(n)) return fallback;
-    return Math.max(min, Math.min(max, n));
-  };
-  const hasSlice = ['row1', 'row2', 'col1', 'col2'].some((k) => query[k] !== undefined && query[k] !== '');
-  if (!hasSlice) return undefined;
-  const rowStart = parseSide(query.row1, 1, 1, doc.height);
-  const colStart = parseSide(query.col1, 1, 1, doc.width);
-  const rowEnd = Math.max(rowStart, parseSide(query.row2, doc.height, 1, doc.height));
-  const colEnd = Math.max(colStart, parseSide(query.col2, doc.width, 1, doc.width));
-  return { rowStart, rowEnd, colStart, colEnd };
-}
-
-function publicBaseUrl(request: Request): string {
-  const url = new URL(request.url);
-  const first = (value: string | null) => value?.split(',')[0]?.trim();
-  const proto = first(request.headers.get('x-forwarded-proto')) ?? url.protocol.replace(/:$/, '');
-  const host = first(request.headers.get('x-forwarded-host')) ?? request.headers.get('host') ?? url.host;
-  return `${proto}://${host}`;
-}
-
-function handleError(set: { status?: number | string }, err: unknown) {
-  if (err instanceof auth.AuthError) {
-    set.status = err.status;
-    return { error: err.message };
-  }
+function handleError(res: Response, err: unknown) {
   if (err instanceof charts.NotFoundError) {
-    set.status = 404;
-    return { error: err.message };
+    return res.status(404).json({ error: err.message });
   }
   if (err instanceof ChartError) {
-    set.status = 400;
-    return { error: err.message };
+    return res.status(400).json({ error: err.message });
   }
-  throw err;
+  console.error('[stitchgrid-api] unhandled error', err);
+  return res.status(500).json({ error: 'Internal server error' });
 }
 
 function docOf(record: charts.ChartSummary | ChartDoc): ChartDoc {
@@ -172,1325 +83,285 @@ function docOf(record: charts.ChartSummary | ChartDoc): ChartDoc {
     palette: r.palette,
     cells: r.cells,
     version: r.version,
-    gauge: r.gauge ?? null,
-    pattern: r.pattern ?? null,
   };
 }
 
+const OPENAPI_SPEC = {
+  openapi: '3.0.3',
+  info: {
+    title: 'StitchGrid API',
+    version: '0.1.0',
+    description:
+      'REST API for grid-based craft charts: pixel art, cross-stitch, fuse beads and diamond painting. ' +
+      'Rows and columns are 1-based. Every mutating call creates an automatic version snapshot you can list and restore.',
+  },
+  paths: {
+    '/api/health': { get: { tags: ['Meta'], summary: 'Health check', responses: { '200': { description: 'OK' } } } },
+    '/api/crafts': { get: { tags: ['Meta'], summary: 'List supported crafts and default palettes', responses: { '200': { description: 'OK' } } } },
+    '/api/charts': {
+      get: { tags: ['Charts'], summary: 'List charts (newest first)', responses: { '200': { description: 'OK' } } },
+      post: { tags: ['Charts'], summary: 'Create a blank chart', responses: { '201': { description: 'Created' } } },
+    },
+    '/api/charts/{id}': {
+      get: { tags: ['Charts'], summary: 'Get a chart', responses: { '200': { description: 'OK' }, '404': { description: 'Not found' } } },
+      patch: { tags: ['Charts'], summary: 'Update chart title', responses: { '200': { description: 'OK' } } },
+      delete: { tags: ['Charts'], summary: 'Delete a chart', responses: { '200': { description: 'OK' } } },
+    },
+    '/api/charts/{id}/ops': { post: { tags: ['Charts'], summary: 'Apply a batch of drawing / palette operations', responses: { '200': { description: 'OK' } } } },
+    '/api/charts/{id}/state': { put: { tags: ['Charts'], summary: 'Replace the whole grid state', responses: { '200': { description: 'OK' } } } },
+    '/api/charts/{id}/render': { get: { tags: ['Charts'], summary: 'Render the chart as PNG or SVG', responses: { '200': { description: 'Image' } } } },
+    '/api/charts/{id}/instructions': { get: { tags: ['Charts'], summary: 'Generate row-by-row written instructions', responses: { '200': { description: 'OK' } } } },
+    '/api/charts/{id}/ascii': { get: { tags: ['Charts'], summary: 'Token-friendly ASCII map of the chart', responses: { '200': { description: 'Text' } } } },
+    '/api/charts/{id}/versions': { get: { tags: ['History'], summary: 'List version snapshots', responses: { '200': { description: 'OK' } } } },
+    '/api/charts/{id}/restore/{version}': { post: { tags: ['History'], summary: 'Restore a previous version', responses: { '200': { description: 'OK' } } } },
+  },
+};
+
+const DOCS_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>StitchGrid API Reference</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 820px; margin: 2.5rem auto; padding: 0 1.25rem; background: #f3ecdd; color: #1d2b2f; line-height: 1.55; }
+    h1 { font-size: 2rem; margin-bottom: .25rem; }
+    p.lead { color: #5d7075; margin-top: 0; }
+    .ep { background: #fffcf5; border: 1px solid #e4dac6; border-radius: 12px; padding: .75rem 1rem; margin: .6rem 0; display: flex; gap: .75rem; align-items: baseline; }
+    .m { font-family: ui-monospace, monospace; font-size: .75rem; font-weight: 700; padding: .15rem .45rem; border-radius: 6px; min-width: 58px; text-align: center; }
+    .GET { background: #dcefe9; color: #185853; }
+    .POST { background: #fbe6dc; color: #c24c2b; }
+    .PUT { background: #fdf1cf; color: #7a5a00; }
+    .PATCH { background: #fdf1cf; color: #7a5a00; }
+    .DELETE { background: #f9d8d8; color: #8c1d1d; }
+    code { font-family: ui-monospace, monospace; font-size: .9rem; }
+    a { color: #22736c; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <h1>StitchGrid API</h1>
+  <p class="lead">REST API for pixel art, cross-stitch, fuse beads and diamond painting charts. <a href="/">← Back to studio</a> · <a href="/docs/json">OpenAPI JSON</a></p>
+  ${Object.entries(OPENAPI_SPEC.paths)
+    .flatMap(([path, methods]) =>
+      Object.entries(methods).map(
+        ([method, info]) =>
+          `<div class="ep"><span class="m ${method.toUpperCase()}">${method.toUpperCase()}</span><code>${path}</code><span>${(info as { summary: string }).summary}</span></div>`,
+      ),
+    )
+    .join('\n  ')}
+</body>
+</html>`;
+
 export function createApi(opts: ApiOptions = {}) {
   const serveWeb = opts.serveWeb !== false;
-  const { db, sqlite } = createDb(opts.dbPath ?? process.env.STITCHGRID_DB ?? DEFAULT_DB);
-  const webDist = resolve(import.meta.dir, '../../web/dist');
-  const sessionTtlDays =
-    opts.sessionTtlDays ?? (Number.parseInt(process.env.STITCHGRID_SESSION_DAYS ?? '', 10) || auth.DEFAULT_SESSION_TTL_DAYS);
-  const cookieSecure = opts.cookieSecure ?? parseBool(process.env.STITCHGRID_COOKIE_SECURE, process.env.NODE_ENV === 'production');
-  const cookieOptions = { secure: cookieSecure, maxAgeSeconds: Math.max(1, sessionTtlDays) * 24 * 60 * 60 };
-  const limiter = new auth.RateLimiter({
-    loginMax: opts.authLimits?.loginMax ?? 10,
-    registerMax: opts.authLimits?.registerMax ?? 20,
-    windowMs: opts.authLimits?.windowMs ?? 15 * 60 * 1000,
+  const { db } = createDb(opts.dbPath);
+  if (opts.seed !== false) {
+    charts.seedDefaultCharts(db);
+  }
+  const webDist = resolve(__dirname, '../../web/dist');
+
+  const app = express();
+  app.use(cors());
+  app.use(express.json({ limit: '10mb' }));
+
+  // Malformed JSON error handler
+  app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    if (err && typeof err === 'object' && 'status' in err && (err as { status?: number }).status === 400) {
+      return res.status(400).json({ error: 'Request body could not be parsed as JSON.' });
+    }
+    return next(err);
   });
-  const requireAuthCtx = (ctx: auth.AuthContext | null): auth.AuthContext => {
-    if (!ctx) throw new auth.AuthError('Authentication required. Log in or send an API key via Authorization: Bearer <key>.', 401);
-    return ctx;
-  };
-  const ownerOf = (ctx: auth.AuthContext | null): string => requireAuthCtx(ctx).user.id;
 
-  const app = new Elysia({ name: 'stitchgrid-api' })
-    .use(cors())
-    .use(
-      swagger({
-        path: '/docs',
-        exclude: ['/', '/favicon.svg', '/garment-fit', '/beanie-design', '/llms.txt', '/agent.md', /^\/charts\//, /^\/make\//, /^\/assets\//],
-        documentation: {
-          info: {
-            title: 'StitchGrid API',
-            version: '0.1.0',
-            description:
-              'REST API for grid-based craft charts: pixel art, cross-stitch, fuse beads, diamond painting, knitting and crochet. ' +
-              'The same operations power the web editor, this API and the StitchGrid MCP server for AI agents.\n\n' +
-              '**Conventions** — Rows and columns are 1-based (`row 1, col 1` is the top-left cell). ' +
-              'Colors are referenced by palette color `id` (or hex / symbol). ' +
-              'Every mutating call creates an automatic version snapshot you can list and restore.',
-          },
-          tags: [
-            { name: 'Meta', description: 'Health check and craft presets' },
-            { name: 'Auth', description: 'User accounts, sessions and API keys' },
-            { name: 'Charts', description: 'Create, read, edit, render and export charts' },
-            { name: 'Import', description: 'Image → pattern import and one-shot grid import' },
-            { name: 'Projects', description: 'Multi-part projects: separate charts with independent grids edited separately or together' },
-            { name: 'History', description: 'Version snapshots and restore' },
-          ],
-        },
-      }),
-    )
-    .derive(({ request }) => ({ authCtx: auth.resolveRequestAuth(db, request) }))
-    .onBeforeHandle(({ request, authCtx, set }) => {
-      const pathname = new URL(request.url).pathname;
-      if (!pathname.startsWith('/api/')) return;
-      if (pathname === '/api/health' || pathname === '/api/crafts' || pathname.startsWith('/api/auth/')) return;
-      if (!authCtx) {
-        set.status = 401;
-        return { error: 'Authentication required. Log in or send an API key via Authorization: Bearer <key>.' };
+  /* ----------------------------- Docs ----------------------------- */
+  app.get('/docs/json', (_req, res) => {
+    res.json(OPENAPI_SPEC);
+  });
+  app.get('/docs', (_req, res) => {
+    res.type('html').send(DOCS_HTML);
+  });
+
+  /* ----------------------------- Meta ----------------------------- */
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, name: 'stitchgrid-api', version: '0.1.0', time: new Date().toISOString() });
+  });
+  app.get('/api/crafts', (_req, res) => {
+    res.json({ crafts: CRAFT_LIST });
+  });
+
+  /* ---------------------------- Charts ---------------------------- */
+  app.get('/api/charts', (_req, res) => {
+    res.json({ charts: charts.listCharts(db) });
+  });
+
+  app.post('/api/charts', (req, res) => {
+    try {
+      const body = req.body ?? {};
+      if (typeof body.craft !== 'string' || !body.craft) {
+        return res.status(422).json({ error: 'Request validation failed: craft is required.' });
       }
-    })
-    .onError(({ code, error, set }) => {
-      if (code === 'NOT_FOUND') {
-        set.status = 404;
-        return { error: 'Route not found. See /docs for the API reference.' };
+      const record = charts.createChart(db, {
+        title: typeof body.title === 'string' ? body.title : undefined,
+        craft: body.craft,
+        width: body.width,
+        height: body.height,
+        palette: body.palette as PaletteInputColor[] | undefined,
+      });
+      return res.status(201).json(record);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.get('/api/charts/:id', (req, res) => {
+    try {
+      return res.json(charts.getChart(db, req.params.id));
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.patch('/api/charts/:id', (req, res) => {
+    try {
+      const body = req.body ?? {};
+      return res.json(charts.patchChart(db, req.params.id, { title: body.title }));
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.delete('/api/charts/:id', (req, res) => {
+    try {
+      return res.json(charts.deleteChart(db, req.params.id));
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.post('/api/charts/:id/ops', (req, res) => {
+    try {
+      const body = req.body ?? {};
+      if (!Array.isArray(body.ops)) {
+        return res.status(422).json({ error: 'Request validation failed: ops must be an array.' });
       }
-      if (code === 'VALIDATION') {
-        set.status = 422;
-        const detail = (error as { all?: Array<{ summary?: string; path?: string }> }).all;
-        const summary = Array.isArray(detail)
-          ? detail.map((d) => `${d.path ?? ''} ${d.summary ?? ''}`.trim()).join('; ')
-          : (error as Error).message;
-        return { error: `Request validation failed: ${summary}` };
+      return res.json(charts.applyChartOps(db, req.params.id, body.ops as ChartOp[], body.note));
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.put('/api/charts/:id/state', (req, res) => {
+    try {
+      const body = req.body ?? {};
+      if (!Array.isArray(body.cells)) {
+        return res.status(422).json({ error: 'Request validation failed: cells must be a 2D array.' });
       }
-      if (code === 'PARSE') {
-        set.status = 400;
-        return { error: 'Request body could not be parsed as JSON.' };
+      return res.json(
+        charts.replaceChartState(db, req.params.id, {
+          width: body.width,
+          height: body.height,
+          cells: body.cells,
+          palette: body.palette as PaletteInputColor[] | undefined,
+          note: body.note,
+        }),
+      );
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  app.get('/api/charts/:id/render', (req, res) => {
+    try {
+      const record = charts.getChart(db, req.params.id);
+      const doc = docOf(record);
+      const format = (qstr(req.query.format) ?? 'png').toLowerCase();
+      const renderOpts = renderOptionsFromQuery(req.query as Record<string, unknown>);
+      const download = parseBool(qstr(req.query.download), false);
+      const base = slugify(doc.title);
+      if (format === 'svg') {
+        res.setHeader('content-type', 'image/svg+xml; charset=utf-8');
+        res.setHeader('cache-control', 'no-cache');
+        if (download) res.setHeader('content-disposition', `attachment; filename="${base}.svg"`);
+        return res.send(renderChartSVG(doc, renderOpts));
       }
-      set.status = 500;
-      console.error('[stitchgrid-api] unhandled error', error);
-      return { error: 'Internal server error' };
-    })
+      if (format !== 'png') {
+        return res.status(400).json({ error: 'format must be "png" or "svg".' });
+      }
+      const png = renderChartPNG(doc, renderOpts);
+      res.setHeader('content-type', 'image/png');
+      res.setHeader('cache-control', 'no-cache');
+      if (download) res.setHeader('content-disposition', `attachment; filename="${base}.png"`);
+      return res.send(Buffer.from(png));
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
 
-    /* ----------------------------- Meta ----------------------------- */
-    .get('/api/health', () => ({ ok: true, name: 'stitchgrid-api', version: '0.1.0', time: new Date().toISOString() }), {
-      detail: { tags: ['Meta'], summary: 'Health check' },
-    })
-    .get('/api/crafts', () => ({ crafts: CRAFT_LIST }), {
-      detail: {
-        tags: ['Meta'],
-        summary: 'List supported crafts, default sizes and default palettes',
-      },
-    })
-    .get(
-      '/llms.txt',
-      ({ request }) =>
-        new Response(agentGuide(publicBaseUrl(request)), {
-          headers: { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-cache' },
-        }),
-      {
-        detail: {
-          tags: ['Meta'],
-          summary: 'Agent quickstart guide (Markdown) — start here if you are an AI agent',
-        },
-      },
-    )
-    .get(
-      '/agent.md',
-      ({ request }) =>
-        new Response(agentGuide(publicBaseUrl(request)), {
-          headers: { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-cache' },
-        }),
-      {
-        detail: {
-          tags: ['Meta'],
-          summary: 'Alias of /llms.txt — agent quickstart guide (Markdown)',
-        },
-      },
-    )
+  app.get('/api/charts/:id/instructions', (req, res) => {
+    try {
+      const record = charts.getChart(db, req.params.id);
+      const ins = generateInstructions(docOf(record));
+      const format = (qstr(req.query.format) ?? 'markdown').toLowerCase();
+      if (format === 'json') return res.json(ins);
+      if (format === 'text' || format === 'txt') {
+        res.setHeader('content-type', 'text/plain; charset=utf-8');
+        return res.send(instructionsToText(ins));
+      }
+      res.setHeader('content-type', 'text/markdown; charset=utf-8');
+      return res.send(instructionsToMarkdown(ins));
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
 
-    /* ----------------------------- Auth ----------------------------- */
-    .post(
-      '/api/auth/register',
-      async ({ body, request, set }) => {
-        try {
-          if (!limiter.check('register', auth.clientIp(request))) {
-            set.status = 429;
-            return { error: 'Too many registration attempts. Try again later.' };
-          }
-          const user = await auth.registerUser(db, body);
-          const session = auth.createSession(db, user.id, { ttlDays: sessionTtlDays });
-          set.headers['set-cookie'] = auth.sessionCookie(session.token, cookieOptions);
-          set.status = 201;
-          return { user, expiresAt: session.expiresAt };
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        body: t.Object({
-          email: t.String({ description: 'Account email address' }),
-          password: t.String({ description: 'Password (minimum 8 characters)' }),
-          name: t.Optional(t.String({ description: 'Optional display name' })),
-        }),
-        detail: { tags: ['Auth'], summary: 'Create a local account and start a session' },
-      },
-    )
-    .post(
-      '/api/auth/login',
-      async ({ body, request, set }) => {
-        try {
-          if (!limiter.check('login', auth.clientIp(request))) {
-            set.status = 429;
-            return { error: 'Too many login attempts. Try again later.' };
-          }
-          const user = await auth.loginUser(db, body);
-          const session = auth.createSession(db, user.id, { ttlDays: sessionTtlDays });
-          set.headers['set-cookie'] = auth.sessionCookie(session.token, cookieOptions);
-          return { user, expiresAt: session.expiresAt };
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        body: t.Object({
-          email: t.String({ description: 'Account email address' }),
-          password: t.String({ description: 'Account password' }),
-        }),
-        detail: { tags: ['Auth'], summary: 'Log in and set an HttpOnly session cookie' },
-      },
-    )
-    .post(
-      '/api/auth/logout',
-      ({ request, set }) => {
-        const token = auth.readSessionToken(request);
-        if (token) auth.deleteSessionByToken(db, token);
-        set.headers['set-cookie'] = auth.clearSessionCookie(cookieOptions);
-        return { ok: true };
-      },
-      { detail: { tags: ['Auth'], summary: 'Log out and clear the session cookie' } },
-    )
-    .get(
-      '/api/auth/me',
-      ({ authCtx }) => ({ authEnabled: true, user: authCtx?.user ?? null }),
-      { detail: { tags: ['Auth'], summary: 'Current session user (or null); auth is always required' } },
-    )
-    .get(
-      '/api/auth/api-keys',
-      ({ authCtx, set }) => {
-        try {
-          const ctx = requireAuthCtx(authCtx);
-          return { apiKeys: auth.listApiKeys(db, ctx.user.id) };
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      { detail: { tags: ['Auth'], summary: 'List API keys for the current user (key values are shown only once at creation)' } },
-    )
-    .post(
-      '/api/auth/api-keys',
-      ({ authCtx, body, set }) => {
-        try {
-          const ctx = requireAuthCtx(authCtx);
-          const created = auth.createApiKey(db, ctx.user.id, body?.name);
-          set.status = 201;
-          return created;
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        body: t.Optional(t.Object({ name: t.Optional(t.String({ description: 'Label for the key, e.g. "MCP on laptop"' })) })),
-        detail: { tags: ['Auth'], summary: 'Create an API key for MCP/agent access; the full key is returned once' },
-      },
-    )
-    .delete(
-      '/api/auth/api-keys/:id',
-      ({ authCtx, params, set }) => {
-        try {
-          const ctx = requireAuthCtx(authCtx);
-          return auth.revokeApiKey(db, ctx.user.id, params.id);
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String() }),
-        detail: { tags: ['Auth'], summary: 'Revoke an API key' },
-      },
-    )
+  app.get('/api/charts/:id/ascii', (req, res) => {
+    try {
+      const record = charts.getChart(db, req.params.id);
+      const text = chartToAscii(docOf(record), {
+        numbers: parseBool(qstr(req.query.numbers), true),
+        legend: parseBool(qstr(req.query.legend), true),
+      });
+      res.setHeader('content-type', 'text/plain; charset=utf-8');
+      return res.send(text);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
 
-    /* ---------------------------- Charts ---------------------------- */
-    .get('/api/charts', ({ authCtx }) => ({ charts: charts.listCharts(db, ownerOf(authCtx)) }), {
-      detail: { tags: ['Charts'], summary: 'List charts (newest first)' },
-    })
-    .post(
-      '/api/charts',
-      ({ body, set, authCtx }) => {
-        try {
-          const record = charts.createChart(db, {
-            title: body.title,
-            craft: body.craft,
-            width: body.width,
-            height: body.height,
-            palette: body.palette as PaletteInputColor[] | undefined,
-            cells: body.cells as number[][] | undefined,
-            rows: body.rows as string[] | undefined,
-            symbolRows: body.symbolRows as string[] | undefined,
-            mapping: body.mapping as Record<string, string | null> | undefined,
-            note: body.note,
-            gauge: body.gauge,
-            pattern: body.pattern,
-          }, ownerOf(authCtx));
-          set.status = 201;
-          return record;
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        body: t.Object({
-          title: t.Optional(t.String({ description: 'Chart title (default "Untitled chart")' })),
-          craft: t.String({ description: 'One of: pixel, cross-stitch, fuse-beads, diamond-painting, knitting, crochet' }),
-          width: t.Optional(t.Integer({ minimum: 1, maximum: 200, description: 'Columns (default depends on craft, or inferred from cells/rows)' })),
-          height: t.Optional(t.Integer({ minimum: 1, maximum: 200, description: 'Rows (default depends on craft, or inferred from cells/rows)' })),
-          palette: t.Optional(paletteInput),
-          cells: t.Optional(
-            t.Array(t.Array(t.Integer()), {
-              description: 'Optional full rows x cols matrix of palette indices (-1 = empty) for one-shot import',
-            }),
-          ),
-          rows: t.Optional(
-            t.Array(t.String(), {
-              description: 'Optional symbol-grid rows (one equal-length string per grid row, e.g. ["DDTT..", "DDTT..", ".DD..."]) as an alternative to cells. Resolves chars by palette symbol, palette id, or mapping.',
-            }),
-          ),
-          symbolRows: t.Optional(t.Array(t.String(), { description: 'Alias for rows' })),
-          mapping: t.Optional(t.Record(t.String(), t.Union([t.String(), t.Null()]), { description: 'Optional char → color reference override used with rows' })),
-          note: t.Optional(t.String({ description: 'Optional label for the initial version snapshot' })),
-          gauge: t.Optional(
-            t.Any({
-              description:
-                'Optional swatch/gauge { swatchWidthCm, swatchHeightCm, stitches, rows, yarn? } to convert grid columns × rows into finished centimetres, or null to clear.',
-            }),
-          ),
-          pattern: t.Optional(
-            t.Any({
-              description:
-                'Optional written-pattern settings { mode?: "flat"|"round"|"c2c", start?: "left"|"right", rowWord?: string, notes?: string }.',
-            }),
-          ),
-        }),
-        detail: {
-          tags: ['Charts'],
-          summary: 'Create a chart (blank, from a cells matrix, or from symbol-grid rows)',
-          description:
-            'Creates a chart with a craft-appropriate (or custom) palette. Auto-generates a shareable id. ' +
-            'Examples: `{"title":"Little Fox","craft":"pixel","width":24,"height":24}` (blank), ' +
-            '`{"title":"Mug","craft":"pixel","palette":[{"name":"Tan","hex":"#d2a679"},{"name":"Brown","hex":"#5b3a29","symbol":"D"}],"rows":["DD..DD","DDDDDD"]}` ' +
-            '(symbol grid — width/height are inferred), or pass `cells` as a numeric matrix (-1 = empty, otherwise palette index). ' +
-            'For image uploads use `POST /api/charts/import`.',
-        },
-      },
-    )
-    .post(
-      '/api/charts/qr',
-      ({ body, set, authCtx }) => {
-        try {
-          const result = createQrChartDoc({
-            title: body.title,
-            text: body.text,
-            contentType: (body.contentType ?? 'text') as 'text' | 'url' | 'email' | 'phone',
-            errorCorrection: (body.errorCorrection ?? 'M') as 'L' | 'M' | 'Q' | 'H',
-            moduleSize: body.moduleSize,
-            quietZone: body.quietZone,
-            craft: (body.craft ?? 'pixel') as CraftId,
-            leaveLightEmpty: body.leaveLightEmpty,
-            darkHex: body.darkHex,
-            lightHex: body.lightHex,
-          });
-          const record = charts.createChart(
-            db,
-            {
-              title: result.doc.title,
-              craft: result.doc.craft,
-              width: result.doc.width,
-              height: result.doc.height,
-              palette: result.doc.palette,
-              cells: result.doc.cells,
-              note: body.note ?? `Generated QR code (${body.contentType ?? 'text'})`,
-            },
-            ownerOf(authCtx),
-          );
-          set.status = 201;
-          return {
-            ...record,
-            qr: {
-              content: result.content,
-              version: result.matrix.version,
-              modules: result.matrix.size,
-              moduleSize: body.moduleSize ?? 1,
-              quietZone: body.quietZone ?? 4,
-              errorCorrection: result.matrix.errorCorrection,
-            },
-          };
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        body: t.Object({
-          title: t.Optional(t.String({ description: 'Chart title (default derives from the QR content)' })),
-          text: t.String({ minLength: 1, description: 'Text, URL, email address or phone number to encode' }),
-          contentType: t.Optional(t.String({ description: '"text" (default), "url", "email" or "phone" — adds https://, mailto: or tel: as needed' })),
-          errorCorrection: t.Optional(t.String({ description: 'QR error correction level: L, M (default), Q or H' })),
-          moduleSize: t.Optional(t.Integer({ minimum: 1, maximum: 12, description: 'Stitches per QR module (default 1)' })),
-          quietZone: t.Optional(t.Integer({ minimum: 0, maximum: 16, description: 'Quiet-zone width in modules (default 4)' })),
-          craft: t.Optional(t.String({ description: 'Craft for the created chart (default pixel)' })),
-          leaveLightEmpty: t.Optional(t.Boolean({ description: 'Leave light modules as empty cells instead of white stitches' })),
-          darkHex: t.Optional(t.String({ description: 'Dark module color hex (default #111111)' })),
-          lightHex: t.Optional(t.String({ description: 'Light module color hex (default #ffffff)' })),
-          note: t.Optional(t.String({ description: 'Optional version-1 note' })),
-        }),
-        detail: {
-          tags: ['Charts'],
-          summary: 'Create a chart from a QR code (text, URL, email or phone)',
-          description:
-            'Encodes the content as a QR code, adds a quiet zone, scales each module to `moduleSize` stitches and creates a chart with QR Light / QR Dark palette colors. ' +
-            'Result includes `qr: { content, version, modules, moduleSize, quietZone, errorCorrection }`. ' +
-            'The resulting grid must fit within the 200 × 200 chart limit — shorten the content, use error correction L, reduce moduleSize or quietZone.',
-        },
-      },
-    )
-    .post(
-      '/api/charts/import',
-      async ({ body, set, authCtx }) => {
-        try {
-          const { parsed, analysis, bytes } = await analyzeImportRequest(body);
-          if (analysis && bytes) {
-            if (parsed.cells !== undefined || parsed.rows !== undefined) {
-              throw new ChartError('Provide either an image or cells/rows when importing, not both.');
-            }
-            const craft = parsed.craft ?? 'pixel';
-            if (!isCraftId(craft)) {
-              throw new ChartError(`Unknown craft "${craft}". Choose one of: pixel, cross-stitch, fuse-beads, diamond-painting, knitting, crochet.`);
-            }
-            const record = charts.createChart(db, {
-              title: parsed.title ?? analysis.title,
-              craft,
-              width: analysis.width,
-              height: analysis.height,
-              palette: analysis.palette.map((c) => ({ id: c.id, name: c.name, hex: c.hex, symbol: c.symbol })),
-              cells: analysis.cells,
-              note: parsed.note ?? 'Imported from image',
-              gauge: parsed.gauge,
-              pattern: parsed.pattern,
-            }, ownerOf(authCtx));
-            set.status = 201;
-            return record;
-          }
-          if (parsed.cells === undefined && parsed.rows === undefined) {
-            throw new ChartError('Provide an image (multipart "file" or JSON "image"), a "cells" matrix, or "rows" symbol-grid strings.');
-          }
-          if (!parsed.craft) {
-            throw new ChartError('Grid import needs "craft" (pixel, cross-stitch, fuse-beads, diamond-painting, knitting or crochet).');
-          }
-          const record = charts.createChart(db, {
-            title: parsed.title,
-            craft: parsed.craft,
-            width: parsed.width,
-            height: parsed.height,
-            palette: parsed.palette,
-            cells: parsed.cells,
-            rows: parsed.rows,
-            mapping: parsed.mapping,
-            note: parsed.note ?? 'Imported grid',
-            gauge: parsed.gauge,
-            pattern: parsed.pattern,
-          }, ownerOf(authCtx));
-          set.status = 201;
-          return record;
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        detail: {
-          tags: ['Import', 'Charts'],
-          summary: 'One-shot import: create a chart from an image, cells matrix, or symbol-grid rows',
-          description: [
-            'Creates a finished chart in a single call (version 1 already contains the imported artwork).',
-            '',
-            ...IMPORT_FIELDS_DOC.map((line) => `- ${line}`),
-            '- Grid import: `craft`, optional `palette`, and either `cells` (numeric matrix) or `rows` (symbol-grid strings); optional `mapping`.',
-            '',
-            'Examples: upload a PNG or Stitch Fiddle SVG with multipart form data (`curl -F craft=pixel -F file=@mockup.png .../api/charts/import`), ' +
-              'or JSON `{ "craft": "pixel", "image": "data:image/png;base64,...", "width": 50, "cellWidth": 9.64, "offsetX": 0 }`, ' +
-              'or JSON `{ "craft": "pixel", "title": "Mug", "rows": ["DD..DD", "DDDDDD"] }`.',
-          ].join('\n'),
-        },
-      },
-    )
-    .post(
-      '/api/import/image',
-      async ({ body, set, authCtx }) => {
-        try {
-          const { parsed, analysis, bytes, image } = await analyzeImportRequest(body);
-          if (!analysis || !bytes) {
-            throw new ChartError('No image found. Send a multipart form field named "file" (PNG/JPG/WebP) or JSON "image" with a base64 string or data URL.');
-          }
-          const result: Record<string, unknown> = {
-            imageWidth: image?.width,
-            imageHeight: image?.height,
-            width: analysis.width,
-            height: analysis.height,
-            grid: analysis.grid,
-            palette: analysis.palette,
-            cells: analysis.cells,
-            symbolRows: analysis.symbolRows,
-            background: analysis.background,
-            stats: analysis.stats,
-            gauge: parsed.gauge ?? null,
-            finishedSize: parsed.gauge ? finishedSizeForGrid(analysis.width, analysis.height, parsed.gauge) : null,
-          };
-          if (parsed.proposeParts && image) {
-            const baseImage = parsed.analyze.crop ? cropRgba(image, parsed.analyze.crop) : image;
-            const regions = detectParts(baseImage);
-            // Reuse the whole-image background detection: a tight part crop may have
-            // pattern colours touching every edge, which would make auto-detection treat
-            // a legitimate stitch colour as background.
-            const autoBg =
-              parsed.analyze.background === undefined || parsed.analyze.background === 'auto'
-                ? (analysis.background ?? 'none')
-                : parsed.analyze.background;
-            result.parts = regions.map((region) => {
-              const partAnalysis = analyzeImage(baseImage, {
-                ...parsed.analyze,
-                crop: region.crop,
-                grid: region.grid,
-                background: autoBg,
-              });
-              return {
-                id: region.id,
-                label: region.label,
-                crop: region.crop,
-                grid: partAnalysis.grid,
-                width: partAnalysis.width,
-                height: partAnalysis.height,
-                palette: partAnalysis.palette,
-                cells: partAnalysis.cells,
-                symbolRows: partAnalysis.symbolRows,
-                background: partAnalysis.background,
-                stats: partAnalysis.stats,
-                confidence: region.confidence,
-              };
-            });
-          }
-          if (parsed.includePreview) {
-            const craft = parsed.craft ?? 'pixel';
-            if (!isCraftId(craft)) {
-              throw new ChartError(`Unknown craft "${craft}". Choose one of: pixel, cross-stitch, fuse-beads, diamond-painting, knitting, crochet.`);
-            }
-            const cellSize = Math.max(8, Math.min(32, Math.floor(520 / Math.max(analysis.width, analysis.height))));
-            const png = renderChartPNG(
-              {
-                id: 'preview',
-                title: parsed.title ?? 'Preview',
-                craft,
-                width: analysis.width,
-                height: analysis.height,
-                palette: analysis.palette,
-                cells: analysis.cells,
-                version: 1,
-              },
-              { cellSize, showGrid: true, showNumbers: false, showLegend: false, showTitle: false, showSymbols: false },
-            );
-            result.previewPng = `data:image/png;base64,${Buffer.from(png).toString('base64')}`;
-          }
-          return result;
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        detail: {
-          tags: ['Import'],
-          summary: 'Preview an image → pattern conversion without saving (adjustable grid, sampling, palette & background)',
-          description: [
-            'Decodes the uploaded image, detects or applies the grid, samples each cell, detects the dominant palette (or quantizes into your palette) and turns background pixels into empty cells (-1). Stitch Fiddle SVGs with a `<g id="Grid">` rect layer are parsed directly into exact cells/colors. Returns the grid + palette + cells + symbolRows so you can preview before saving.',
-            '',
-            ...IMPORT_FIELDS_DOC.map((line) => `- ${line}`),
-            '',
-            'Save the result with `POST /api/charts/import` (same fields) or `POST /api/charts` with `{craft, palette, cells}`.',
-          ].join('\n'),
-        },
-      },
-    )
-    .get(
-      '/api/charts/:id',
-      ({ params, set, authCtx }) => {
-        try {
-          return charts.getChart(db, params.id, ownerOf(authCtx));
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      { params: t.Object({ id: t.String() }), detail: { tags: ['Charts'], summary: 'Get a chart (palette + cells matrix)' } },
-    )
-    .patch(
-      '/api/charts/:id',
-      ({ params, body, set, authCtx }) => {
-        try {
-          const patch: { title?: string; gauge?: unknown; pattern?: unknown; activeLayerId?: string } = {};
-          if (body.title !== undefined) patch.title = body.title;
-          if (Object.prototype.hasOwnProperty.call(body, 'gauge')) patch.gauge = body.gauge;
-          if (Object.prototype.hasOwnProperty.call(body, 'pattern')) patch.pattern = body.pattern;
-          if (body.activeLayerId !== undefined) patch.activeLayerId = body.activeLayerId;
-          return charts.patchChart(db, params.id, patch, ownerOf(authCtx));
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String() }),
-        body: t.Object({
-          title: t.Optional(t.String()),
-          gauge: t.Optional(
-            t.Any({
-              description:
-                'Swatch/gauge { swatchWidthCm, swatchHeightCm, stitches, rows, yarn? } or null to clear. Omit to leave unchanged.',
-            }),
-          ),
-          pattern: t.Optional(
-            t.Any({
-              description:
-                'Written-pattern settings { mode?: "flat"|"round"|"c2c", start?: "left"|"right", rowWord?: string, notes?: string } or null to clear. Omit to leave unchanged.',
-            }),
-          ),
-          activeLayerId: t.Optional(t.String({ description: 'Active layer id for ops that omit layerId.' })),
-        }),
-        detail: { tags: ['Charts'], summary: 'Update chart metadata (title, swatch gauge, pattern settings and/or active layer)' },
-      },
-    )
-    .delete(
-      '/api/charts/:id',
-      ({ params, set, authCtx }) => {
-        try {
-          return charts.deleteChart(db, params.id, ownerOf(authCtx));
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      { params: t.Object({ id: t.String() }), detail: { tags: ['Charts'], summary: 'Delete a chart' } },
-    )
-    .post(
-      '/api/charts/:id/ops',
-      ({ params, body, set, authCtx }) => {
-        try {
-          return charts.applyChartOps(db, params.id, body.ops as ChartOp[], body.note, ownerOf(authCtx));
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String() }),
-        body: t.Object({
-          ops: t.Array(t.Any(), {
-            description:
-              'Batch of operations applied atomically. Op types: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, tileRegion, resize, paletteAdd, paletteUpdate, paletteRemove, layerAdd, layerDuplicate, layerRename, layerUpdate, layerRemove, layerReorder, layerActivate. Drawing ops default to the active layer (override with layerId or allLayers:true).',
-          }),
-          note: t.Optional(t.String({ description: 'Optional snapshot label shown in version history' })),
-        }),
-        detail: {
-          tags: ['Charts'],
-          summary: 'Apply a batch of drawing / palette operations',
-          description: [
-            'Coordinates are 1-based. All ops in the batch are applied atomically; if one fails nothing is saved.',
-            '',
-            'Ops:',
-            '- `{"type":"set","cells":[[row,col,"colorId|null"], ...]}` — set individual cells (null erases)',
-            '- `{"type":"rect","row1":1,"col1":1,"row2":5,"col2":5,"color":"blue","outline":false}` — filled/outline rectangle',
-            '- `{"type":"fill","row":3,"col":4,"color":"blue"}` — flood fill connected area',
-            '- `{"type":"line","row1":1,"col1":1,"row2":8,"col2":8,"color":"blue"}` — Bresenham line',
-            '- `{"type":"clear","row1":1,"col1":1,"row2":4,"col2":4}` — erase a rectangle',
-            '- `{"type":"stamp","row":3,"col":4,"pattern":["x.x",".x."],"mapping":{"x":"red"}}` — paste ASCII art (`.` and space are transparent; chars fall back to palette symbols/ids)',
-            '- `{"type":"replaceColor","from":"red","to":"blue"}` — replace one color with another everywhere (`null` clears)',
-            '- `{"type":"swapColors","a":"red","b":"blue"}` — swap the cells of two colors with each other',
-            '- `{"type":"shift","dRow":1,"dCol":-1}` — move all cells',
-            '- `{"type":"flip","axis":"horizontal"}` — mirror the whole chart left↔right (or `"vertical"`)',
-            '- `{"type":"moveRegion","row1":8,"col1":5,"row2":13,"col2":9,"dRow":0,"dCol":4,"copy":false}` — move a rectangular section by (dRow, dCol); set `"copy":true` to duplicate it and leave the source in place',
-            '- `{"type":"flipRegion","row1":8,"col1":5,"row2":13,"col2":9,"axis":"horizontal"}` — mirror a rectangular section in place (`"horizontal"` or `"vertical"`)',
-            '- `{"type":"rotateRegion","row1":8,"col1":5,"row2":13,"col2":9,"direction":"cw"}` — rotate a rectangular section 90° right (`"cw"`, clockwise) or left (`"ccw"`); the rotated block is anchored at the section top-left and clipped to the grid',
-            '- `{"type":"resize","width":30,"height":30,"offsetRow":0,"offsetCol":0}` — resize the canvas; optional offsets shift existing content in the new grid (positive = add rows above / columns left and push content right/down; negative = crop from the top/left). Default offsets 0 crop/pad from the bottom-right',
-            '- `{"type":"swapColors","a":"red","b":"blue"}` — swap all cells of color a with color b',
-            '- `{"type":"paletteAdd","color":{"name":"Teal","hex":"#009688"}}` — add a color (symbol auto-assigned)',
-            '- `{"type":"paletteUpdate","id":"teal","hex":"#00bcd4"}` — change color name/hex/symbol',
-            '- `{"type":"paletteRemove","id":"teal"}` — remove color (its cells are cleared)',
-            '- `{"type":"layerAdd","name":"Details"}` — add a blank layer on top and make it active',
-            '- `{"type":"layerDuplicate","id":"base","name":"Base copy"}` — duplicate a layer above itself and make it active',
-            '- `{"type":"layerRename","id":"base","name":"Background"}` — rename a layer',
-            '- `{"type":"layerUpdate","id":"base","visible":false}` — show/hide or lock/unlock a layer (`visible`, `locked`)',
-            '- `{"type":"layerRemove","id":"layer-2"}` — remove a layer (the last layer cannot be removed)',
-            '- `{"type":"layerReorder","id":"layer-2","toIndex":0}` — move a layer in the bottom-to-top stack',
-            '- `{"type":"layerActivate","id":"layer-2"}` — set the active layer; drawing ops default to the active layer (pass `layerId` per op or `allLayers:true` to target other layers)',
-          ].join('\n'),
-        },
-      },
-    )
-    .put(
-      '/api/charts/:id/state',
-      ({ params, body, set, authCtx }) => {
-        try {
-          const input: charts.ReplaceStateRequest = {
-            width: body.width,
-            height: body.height,
-            cells: body.cells as number[][] | undefined,
-            rows: body.rows as string[] | undefined,
-            symbolRows: body.symbolRows as string[] | undefined,
-            mapping: body.mapping as Record<string, string | null> | undefined,
-            palette: body.palette as PaletteInputColor[] | undefined,
-            layers: body.layers,
-            activeLayerId: body.activeLayerId,
-            note: body.note,
-          };
-          if (Object.prototype.hasOwnProperty.call(body, 'gauge')) input.gauge = body.gauge;
-          if (Object.prototype.hasOwnProperty.call(body, 'pattern')) input.pattern = body.pattern;
-          return charts.replaceChartState(db, params.id, input, ownerOf(authCtx));
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String() }),
-        body: t.Object({
-          width: t.Optional(t.Integer({ minimum: 1, maximum: 200, description: 'Optional new width (defaults to current width; inferred from rows/cells for grid import)' })),
-          height: t.Optional(t.Integer({ minimum: 1, maximum: 200, description: 'Optional new height (defaults to current height; inferred from rows/cells for grid import)' })),
-          cells: t.Optional(t.Array(t.Array(t.Integer()), { description: 'rows x cols matrix of palette indices (-1 = empty)' })),
-          rows: t.Optional(t.Array(t.String(), { description: 'Symbol-grid rows as an alternative to cells (e.g. ["DDTT..", "DDTT.."])' })),
-          symbolRows: t.Optional(t.Array(t.String(), { description: 'Alias for rows' })),
-          mapping: t.Optional(t.Record(t.String(), t.Union([t.String(), t.Null()]), { description: 'Optional char → color override used with rows' })),
-          palette: paletteInput,
-          layers: t.Optional(t.Any({ description: 'Optional full layers array [{ id, name, visible?, locked?, cells }, ...] bottom-to-top. Replaces cells with the flattened visible composite. Used by undo/redo snapshots.' })),
-          activeLayerId: t.Optional(t.String({ description: 'Active layer id when restoring a layered state.' })),
-          note: t.Optional(t.String()),
-          gauge: t.Optional(t.Any({ description: 'Optional swatch/gauge to set alongside the state, or null to clear; omit to keep the current gauge.' })),
-          pattern: t.Optional(t.Any({ description: 'Optional pattern settings to set alongside the state, or null to clear; omit to keep the current settings.' })),
-        }),
-        detail: {
-          tags: ['Charts'],
-          summary: 'Replace the whole grid state (used by undo/redo, resize undo and bulk import)',
-          description:
-            'Pass either `cells` (numeric matrix), `rows` (symbol-grid strings), or `layers` (full layer stack) plus optional `palette`. ' +
-            'Example bulk import without numeric indices: `{ "palette": [{"name":"Tan","hex":"#d2a679"},{"name":"Brown","hex":"#5b3a29","symbol":"D"}], "rows": ["DD..", "DDDD"] }`.',
-        },
-      },
-    )
-    .get(
-      '/api/charts/:id/render',
-      ({ params, query, set, authCtx }) => {
-        try {
-          const record = charts.getChart(db, params.id, ownerOf(authCtx));
-          const doc = docOf(record);
-          const format = (query.format ?? 'png').toLowerCase();
-          if (!['png', 'svg', 'pdf', 'xlsx', 'docx'].includes(format)) {
-            set.status = 400;
-            return { error: 'format must be "png", "svg", "pdf", "xlsx" or "docx".' };
-          }
-          const opts = renderOptionsFromQuery(query);
-          if (format === 'svg' && (query.layout === 'stitchfiddle' || query.layout === 'grid')) {
-            opts.layout = 'stitchfiddle';
-          }
-          const slice = sliceFromQuery(query, doc);
-          const download = parseBool(query.download, false);
-          const base = slugify(doc.title);
+  /* ---------------------------- History --------------------------- */
+  app.get('/api/charts/:id/versions', (req, res) => {
+    try {
+      return res.json({ versions: charts.listVersions(db, req.params.id) });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
 
-          const pageCols = parseOptionalInt(query.pageCols, 1, 200) ?? doc.width;
-          const pageRows = parseOptionalInt(query.pageRows, 1, 200) ?? doc.height;
-          const plan = planPages(doc.width, doc.height, pageCols, pageRows);
-          const multiPage = plan.totalPages > 1;
-          let pageIndex: number | undefined;
-          if (query.page !== undefined && query.page !== '') {
-            const parsed = Number.parseInt(query.page, 10);
-            if (!Number.isInteger(parsed) || parsed < 1 || parsed > plan.totalPages) {
-              set.status = 400;
-              return { error: `page must be between 1 and ${plan.totalPages}.` };
-            }
-            pageIndex = parsed;
-          }
-          const pageDigits = Math.max(2, String(plan.totalPages).length);
-          const padPage = (n: number) => String(n).padStart(pageDigits, '0');
-          const pageLabel = (p: (typeof plan.pages)[number]) =>
-            pageLabelOf(p, { width: doc.width, height: doc.height, startRow: opts.startRow, startCol: opts.startCol });
+  app.post('/api/charts/:id/restore/:version', (req, res) => {
+    try {
+      const version = Number.parseInt(req.params.version, 10);
+      if (!Number.isInteger(version)) {
+        return res.status(400).json({ error: 'version must be an integer.' });
+      }
+      return res.json(charts.restoreVersion(db, req.params.id, version));
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
 
-          if (format === 'xlsx' || format === 'docx') {
-            const data =
-              format === 'xlsx'
-                ? renderChartXLSX(doc, { ...opts, showSymbols: opts.showSymbols ?? CRAFTS[doc.craft].showSymbols })
-                : renderChartDOCX(doc, { ...opts, showSymbols: opts.showSymbols ?? CRAFTS[doc.craft].showSymbols });
-            const headers: Record<string, string> = {
-              'content-type':
-                format === 'xlsx'
-                  ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-                  : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-              'cache-control': 'no-cache',
-            };
-            if (download) headers['content-disposition'] = `attachment; filename="${base}.${format}"`;
-            return new Response(Buffer.from(data), { headers });
-          }
-
-          if (format === 'pdf') {
-            const pageSize = query.pageSize === 'letter' ? 'letter' : 'a4';
-            const orientation =
-              query.orientation === 'portrait' || query.orientation === 'landscape' || query.orientation === 'auto'
-                ? query.orientation
-                : 'auto';
-            let pdfOpts: Parameters<typeof renderChartPDF>[1] = { ...opts, pageSize, orientation };
-            let fileSuffix = '';
-            if (multiPage && pageIndex !== undefined) {
-              const p = plan.pages[pageIndex - 1]!;
-              pdfOpts = {
-                ...pdfOpts,
-                slice: { rowStart: p.rowStart, rowEnd: p.rowEnd, colStart: p.colStart, colEnd: p.colEnd },
-                pageLabel: pageLabel(p),
-              };
-              fileSuffix = `-page-${padPage(p.page)}`;
-            } else if (multiPage) {
-              pdfOpts = { ...pdfOpts, pageCols, pageRows };
-            } else if (slice) {
-              pdfOpts = { ...pdfOpts, slice };
-            }
-            if (opts.showSymbols === undefined) pdfOpts.showSymbols = CRAFTS[doc.craft].showSymbols;
-            const pdf = renderChartPDF(doc, pdfOpts);
-            const headers: Record<string, string> = { 'content-type': 'application/pdf', 'cache-control': 'no-cache' };
-            if (download) headers['content-disposition'] = `attachment; filename="${base}${fileSuffix}.pdf"`;
-            return new Response(Buffer.from(pdf), { headers });
-          }
-
-          // Multi-page export without an explicit page → ZIP archive of every page image.
-          if (multiPage && pageIndex === undefined) {
-            const entries = plan.pages.map((p) => {
-              const pageOpts: RenderOptions = {
-                ...opts,
-                slice: { rowStart: p.rowStart, rowEnd: p.rowEnd, colStart: p.colStart, colEnd: p.colEnd },
-                pageLabel: pageLabel(p),
-              };
-              const data =
-                format === 'svg'
-                  ? new TextEncoder().encode(renderChartSVG(doc, pageOpts))
-                  : renderChartPNG(doc, pageOpts);
-              return { name: `${base}-page-${padPage(p.page)}.${format}`, data };
-            });
-            const zip = createZip(entries);
-            return new Response(Buffer.from(zip), {
-              headers: {
-                'content-type': 'application/zip',
-                'content-disposition': `attachment; filename="${base}-pages.zip"`,
-                'cache-control': 'no-cache',
-              },
-            });
-          }
-
-          let fileSuffix = '';
-          if (multiPage) {
-            const p = plan.pages[(pageIndex ?? 1) - 1]!;
-            opts.slice = { rowStart: p.rowStart, rowEnd: p.rowEnd, colStart: p.colStart, colEnd: p.colEnd };
-            opts.pageLabel = pageLabel(p);
-            fileSuffix = `-page-${padPage(p.page)}`;
-          } else if (slice) {
-            opts.slice = slice;
-          }
-
-          if (format === 'svg') {
-            const headers: Record<string, string> = { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'no-cache' };
-            if (download) headers['content-disposition'] = `attachment; filename="${base}${fileSuffix}.svg"`;
-            return new Response(renderChartSVG(doc, opts), { headers });
-          }
-          const png = renderChartPNG(doc, opts);
-          const headers: Record<string, string> = { 'content-type': 'image/png', 'cache-control': 'no-cache' };
-          if (download) headers['content-disposition'] = `attachment; filename="${base}${fileSuffix}.png"`;
-          return new Response(Buffer.from(png), { headers });
-        } catch (err) {
-          if (err instanceof charts.NotFoundError || err instanceof ChartError) return handleError(set, err);
-          throw err;
-        }
-      },
-      {
-        params: t.Object({ id: t.String() }),
-        query: t.Object({
-          format: t.Optional(t.String({ description: '"png" (default), "svg", "pdf", "xlsx" or "docx"' })),
-          cellSize: t.Optional(t.String({ description: '8–80 px per cell (default 28; PDF default 18 pt fitted to page)' })),
-          cells: t.Optional(t.String({ description: '1/0 — draw colored cells (0 = legend-only key sheet; PDF and SVG/PNG)' })),
-          grid: t.Optional(t.String({ description: '1/0 — draw grid lines' })),
-          symbols: t.Optional(t.String({ description: '1/0 — draw color symbols inside cells (default: craft dependent)' })),
-          numbers: t.Optional(t.String({ description: '1/0 — draw row/column numbers' })),
-          legend: t.Optional(t.String({ description: '1/0 — draw color legend below the chart' })),
-          title: t.Optional(t.String({ description: '1/0 — draw the chart title' })),
-          borderOpacity: t.Optional(t.String({ description: '0–1 — opacity/darkness of the outer chart border (default 0.55)' })),
-          borderWidth: t.Optional(t.String({ description: '0–8 — width of the outer chart border (default 1.5)' })),
-          gridOpacity: t.Optional(t.String({ description: '0–2 — multiplier for grid line darkness (default 1, 0 hides lines)' })),
-          startCol: t.Optional(t.String({ description: 'Starting column number printed at the rightmost column (default 1; numbering runs right to left; labels shift only)' })),
-          startRow: t.Optional(t.String({ description: 'Starting row number printed beside the bottom row (default 1; numbering runs bottom to top)' })),
-          majorEvery: t.Optional(t.String({ description: 'Highlight every Nth grid line (default 10; 0 disables)' })),
-          minorEvery: t.Optional(t.String({ description: 'Secondary grid highlight interval (default 5; 0 disables)' })),
-          row1: t.Optional(t.String({ description: 'Optional slice top row (1-based, inclusive) for exporting a selected area' })),
-          row2: t.Optional(t.String({ description: 'Optional slice bottom row' })),
-          col1: t.Optional(t.String({ description: 'Optional slice left column' })),
-          col2: t.Optional(t.String({ description: 'Optional slice right column' })),
-          pageCols: t.Optional(t.String({ description: 'Columns per printed page when splitting the chart (default: full width)' })),
-          pageRows: t.Optional(t.String({ description: 'Rows per printed page when splitting the chart (default: full height)' })),
-          page: t.Optional(t.String({ description: '1-based page to render when splitting; omit to receive a ZIP of pages (PNG/SVG) or one multi-page PDF' })),
-          pageSize: t.Optional(t.String({ description: 'PDF page size: "a4" (default) or "letter"' })),
-          orientation: t.Optional(t.String({ description: 'PDF orientation: "auto" (default), "portrait" or "landscape"' })),
-          layout: t.Optional(t.String({ description: 'SVG layout: "standard" (default) or "stitchfiddle" (Grid rect layers + rulers, re-importable)' })),
-          download: t.Optional(t.String({ description: '1 — send as an attachment' })),
-        }),
-        detail: {
-          tags: ['Charts'],
-          summary: 'Render the chart as PNG, SVG, vector PDF, XLSX or DOCX (preview / printable chart / download)',
-          description:
-            'Printed numbers use Stitch Fiddle ordering: columns count right to left (column 1 at the right) and rows count bottom to top (row 1 at the bottom); slice `row1`/`col1` coordinates remain top-left API coordinates. ' +
-            'Customize grid/border darkness and thickness, toggle cells/numbers/symbols/legend/title, export a selected area with `row1`/`row2`/`col1`/`col2`, and split large charts into printable pages with `pageCols`/`pageRows`. ' +
-            'PNG/SVG splits return a ZIP of page images (or one page image with `page=N`); PDF returns a single vector PDF containing every page (or one page with `page=N`). ' +
-            'Set `cells=0` for a legend-only key sheet. `startCol`/`startRow` shift printed numbers and `majorEvery`/`minorEvery` set grid highlight intervals (including PDF). ' +
-            'Add `layout=stitchfiddle` with `format=svg` for a Stitch Fiddle-style layered SVG (`<g id="Grid">` one rect per cell, grid highlights, ruler numbers) that can be re-imported. ' +
-            '`format=xlsx` returns a colored Excel workbook (Chart + Legend sheets); `format=docx` returns a Word document with the chart image, legend and written rows.',
-        },
-      },
-    )
-    .get(
-      '/api/charts/:id/offline',
-      ({ params, query, set, authCtx }) => {
-        try {
-          const owner = ownerOf(authCtx);
-          const record = charts.getChart(db, params.id, owner);
-          const doc = docOf(record);
-          const progress = charts.getChartProgress(db, params.id, owner);
-          const html = renderChartOfflineHTML(doc, { initialProgress: progress.state });
-          const headers: Record<string, string> = {
-            'content-type': 'text/html; charset=utf-8',
-            'cache-control': 'no-cache',
-          };
-          if (parseBool(query.download, false)) {
-            headers['content-disposition'] = `attachment; filename="${slugify(doc.title)}-offline.html"`;
-          }
-          return new Response(html, { headers });
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String() }),
-        query: t.Object({ download: t.Optional(t.String({ description: '1 — send as an attachment' })) }),
-        detail: {
-          tags: ['Charts'],
-          summary: 'Export a self-contained offline HTML chart + interactive Make mode + pattern sheet',
-          description:
-            'Returns a single HTML file that embeds the full grid, palette/stitch key, written rows and an interactive Make mode whose progress is saved in the browser (localStorage). ' +
-            'The file makes no network requests and works offline from file:// — no server, account or internet needed. Pass `download=1` to send it as an HTML attachment.',
-        },
-      },
-    )
-    .get(
-      '/api/charts/:id/instructions',
-      ({ params, query, set, authCtx }) => {
-        try {
-          const record = charts.getChart(db, params.id, ownerOf(authCtx));
-          const ins = generateInstructions(docOf(record));
-          const format = (query.format ?? 'markdown').toLowerCase();
-          if (format === 'json') return ins;
-          if (format === 'text' || format === 'txt') {
-            return new Response(instructionsToText(ins), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
-          }
-          return new Response(instructionsToMarkdown(ins), { headers: { 'content-type': 'text/markdown; charset=utf-8' } });
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String() }),
-        query: t.Object({ format: t.Optional(t.String({ description: 'markdown (default), text or json' })) }),
-        detail: { tags: ['Charts'], summary: 'Generate row-by-row written instructions and a color legend' },
-      },
-    )
-    .get(
-      '/api/charts/:id/ascii',
-      ({ params, query, set, authCtx }) => {
-        try {
-          const record = charts.getChart(db, params.id, ownerOf(authCtx));
-          const text = chartToAscii(docOf(record), { numbers: parseBool(query.numbers, true), legend: parseBool(query.legend, true) });
-          return new Response(text, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String() }),
-        query: t.Object({ numbers: t.Optional(t.String()), legend: t.Optional(t.String()) }),
-        detail: { tags: ['Charts'], summary: 'Token-friendly ASCII map of the chart (legend + grid)' },
-      },
-    )
-
-    .get(
-      '/api/charts/:id/check',
-      ({ params, set, authCtx }) => {
-        try {
-          const record = charts.getChart(db, params.id, ownerOf(authCtx));
-          return checkPattern(docOf(record));
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String() }),
-        detail: {
-          tags: ['Charts'],
-          summary: 'Check the chart for stitch-count errors and craft hygiene warnings',
-          description:
-            'For knitting/crochet charts (or any chart whose palette entries carry stitch metadata), compares each row\'s consumed stitches with the previous row\'s produced stitches — accounting for increases, decreases, yarn overs and no-stitch spacers. ' +
-            'Also reports empty rows, colorwork row warnings and per-row stitch/color counts.',
-        },
-      },
-    )
-    .get(
-      '/api/charts/:id/progress',
-      ({ params, set, authCtx }) => {
-        try {
-          return charts.getChartProgress(db, params.id, ownerOf(authCtx));
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String() }),
-        detail: {
-          tags: ['Charts'],
-          summary: 'Get personal make-mode progress (cursor, direction, dimming and marked cells)',
-          description: 'Returns the saved follow-along state for this chart, or a sensible default (row 1, dim except current) when none has been saved yet.',
-        },
-      },
-    )
-    .put(
-      '/api/charts/:id/progress',
-      ({ params, body, set, authCtx }) => {
-        try {
-          return charts.saveChartProgress(db, params.id, body, ownerOf(authCtx));
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String() }),
-        body: t.Any({
-          description:
-            'Progress object { direction?: "row"|"column"|"diagonal", cursor?: number, start?: "start"|"end", dim?: "done"|"todo"|"except-current"|"none", brightness?: number, done?: string[] }. Values are clamped to the chart grid.',
-        }),
-        detail: {
-          tags: ['Charts'],
-          summary: 'Save personal make-mode progress (cursor, direction, dimming and marked cells)',
-          description: 'Upserts the progress state for this chart. Invalid values are normalized/clamped to the chart grid; a malformed body (non-object) is rejected.',
-        },
-      },
-    )
-
-    /* ---------------------------- Projects -------------------------- */
-    .get('/api/projects', ({ authCtx }) => ({ projects: projects.listProjects(db, ownerOf(authCtx)) }), {
-      detail: { tags: ['Projects'], summary: 'List multi-part projects (newest first)' },
-    })
-    .post(
-      '/api/projects',
-      ({ body, set, authCtx }) => {
-        try {
-          set.status = 201;
-          return projects.createProject(db, body as unknown as projects.CreateProjectRequest, ownerOf(authCtx));
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        body: t.Object({
-          title: t.Optional(t.String({ description: 'Project title (default "Untitled project")' })),
-          craft: t.Optional(t.String({ description: 'Default craft for inline parts (pixel, cross-stitch, fuse-beads, diamond-painting, knitting, crochet)' })),
-          sourceWidth: t.Optional(t.Number({ description: 'Optional source image width in pixels (shared coordinate space)' })),
-          sourceHeight: t.Optional(t.Number({ description: 'Optional source image height in pixels (shared coordinate space)' })),
-          gauge: t.Optional(
-            t.Any({
-              description:
-                'Optional project-wide swatch/gauge { swatchWidthCm, swatchHeightCm, stitches, rows, yarn? } inherited by parts without their own gauge.',
-            }),
-          ),
-          note: t.Optional(t.String()),
-          parts: t.Array(t.Any(), {
-            description:
-              'Parts (at least one). Each part: { label?, placement?: {x,y,width,height}, chartId } to attach an existing chart, ' +
-              'or inline chart data: { label?, placement?, chart?: { craft?, title?, width?, height?, palette?, cells?, rows?, symbolRows?, mapping? }, note? } ' +
-              '(inline chart fields may also be supplied directly on the part).',
-          }),
-        }),
-        detail: {
-          tags: ['Projects'],
-          summary: 'Create a multi-part project (parts keep their own grids, palettes & versions)',
-          description: [
-            'A project groups charts ("parts") that belong to one piece — e.g. a cap body (50×56) and a cuff (80×28) with different stitch gauges.',
-            'Each part is a normal chart row (own grid, palette, cells, versions and REST/MCP tools) plus a placement box `{x,y,width,height}` in shared project/source pixels.',
-            'Parts can be created inline (same fields as POST /api/charts) or attached by `chartId`. Attaching a chart that already belongs to another project is rejected.',
-            'All parts and the project are created atomically in one transaction. Edit parts individually via `/api/charts/{partId}/ops`, or together via `POST /api/projects/{id}/ops` and render the composite with `GET /api/projects/{id}/render`.',
-          ].join('\n'),
-        },
-      },
-    )
-    .get(
-      '/api/projects/:id',
-      ({ params, set, authCtx }) => {
-        try {
-          return projects.getProject(db, params.id, ownerOf(authCtx));
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      { params: t.Object({ id: t.String() }), detail: { tags: ['Projects'], summary: 'Get a project with all parts (placement + full charts + totals)' } },
-    )
-    .patch(
-      '/api/projects/:id',
-      ({ params, body, set, authCtx }) => {
-        try {
-          const patch: { title?: string; gauge?: unknown } = {};
-          if (body.title !== undefined) patch.title = body.title;
-          if (Object.prototype.hasOwnProperty.call(body, 'gauge')) patch.gauge = body.gauge;
-          return projects.patchProject(db, params.id, patch, ownerOf(authCtx));
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String() }),
-        body: t.Object({
-          title: t.Optional(t.String()),
-          gauge: t.Optional(t.Any({ description: 'Project-wide swatch/gauge object, or null to clear. Omit to leave unchanged.' })),
-        }),
-        detail: { tags: ['Projects'], summary: 'Rename a project and/or set its swatch gauge' },
-      },
-    )
-    .delete(
-      '/api/projects/:id',
-      ({ params, query, set, authCtx }) => {
-        try {
-          return projects.deleteProject(db, params.id, { keepCharts: parseBool(query.keepCharts, false) }, ownerOf(authCtx));
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String() }),
-        query: t.Object({ keepCharts: t.Optional(t.String({ description: '1 — detach and keep part charts instead of deleting them' })) }),
-        detail: { tags: ['Projects'], summary: 'Delete a project (by default also deletes its part charts; keepCharts=1 keeps them)' },
-      },
-    )
-    .post(
-      '/api/projects/:id/parts',
-      ({ params, body, set, authCtx }) => {
-        try {
-          return projects.addProjectPart(db, params.id, body as unknown as projects.ProjectPartInput, ownerOf(authCtx));
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String() }),
-        body: t.Any(),
-        detail: {
-          tags: ['Projects'],
-          summary: 'Add a part to a project (attach chartId or inline chart data + placement)',
-          description:
-            'Body is one part: `{ label?, placement?: {x,y,width,height}, chartId }` or inline chart fields (`craft`, `title`, `width`, `height`, `palette`, `cells`, `rows`, `mapping`). ' +
-            'Placement defaults to 10 px per cell, stacked below existing parts.',
-        },
-      },
-    )
-    .patch(
-      '/api/projects/:id/parts/:chartId',
-      ({ params, body, set, authCtx }) => {
-        try {
-          return projects.patchProjectPart(db, params.id, params.chartId, { label: body.label, placement: body.placement }, ownerOf(authCtx));
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String(), chartId: t.String() }),
-        body: t.Object({
-          label: t.Optional(t.String({ description: 'Part label, e.g. "Cap" or "Cuff"' })),
-          placement: t.Optional(
-            t.Object({
-              x: t.Optional(t.Number()),
-              y: t.Optional(t.Number()),
-              width: t.Optional(t.Number()),
-              height: t.Optional(t.Number()),
-            }),
-          ),
-        }),
-        detail: { tags: ['Projects'], summary: 'Update a part label and/or placement box' },
-      },
-    )
-    .delete(
-      '/api/projects/:id/parts/:chartId',
-      ({ params, query, set, authCtx }) => {
-        try {
-          return projects.removeProjectPart(db, params.id, params.chartId, { deleteChart: parseBool(query.deleteChart, false) }, ownerOf(authCtx));
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String(), chartId: t.String() }),
-        query: t.Object({ deleteChart: t.Optional(t.String({ description: '1 — also delete the detached chart' })) }),
-        detail: { tags: ['Projects'], summary: 'Remove a part from a project (detaches the chart by default; deleteChart=1 deletes it)' },
-      },
-    )
-    .post(
-      '/api/projects/:id/ops',
-      ({ params, body, set, authCtx }) => {
-        try {
-          return projects.applyProjectOps(db, params.id, body.ops as unknown[], body.note, ownerOf(authCtx));
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String() }),
-        body: t.Object({
-          ops: t.Array(t.Any(), {
-            description:
-              'Chart ops each with a `part` selector (chart id or label): e.g. {"part":"Cap","type":"set","cells":[[1,1,"dark"]]}. ' +
-              'When the project has one part the selector may be omitted. All ops are validated and applied atomically.',
-          }),
-          note: t.Optional(t.String({ description: 'Optional version note for every affected part' })),
-        }),
-        detail: {
-          tags: ['Projects'],
-          summary: 'Edit one or more parts atomically in a single batch (composite editing)',
-          description: [
-            'Each op is a regular chart op plus a `part` field naming the part (chart id or label, e.g. `"Cap"` / `"Cuff"`).',
-            'Example: `{ "ops": [ { "part": "Cap", "type": "set", "cells": [[1, 25, "dark"]] }, { "part": "Cuff", "type": "replaceColor", "from": "cream", "to": "yellow" } ] }`.',
-            'Every affected part gets a new version snapshot (in one SQLite transaction) and the project version increments. If any op fails, nothing changes.',
-          ].join('\n'),
-        },
-      },
-    )
-    .get(
-      '/api/projects/:id/render',
-      ({ params, query, set, authCtx }) => {
-        try {
-          const { doc } = projects.getProjectDoc(db, params.id, ownerOf(authCtx));
-          const format = (query.format ?? 'png').toLowerCase();
-          if (format !== 'png' && format !== 'svg') {
-            set.status = 400;
-            return { error: 'format must be "png" or "svg".' };
-          }
-          const width = query.width !== undefined && query.width !== '' ? parseOptionalInt(query.width, 16, 8000) : undefined;
-          let background = '#ffffff';
-          if (query.background !== undefined && query.background !== '') background = normalizeHex(query.background);
-          const opts = {
-            width,
-            background,
-            showGrid: parseBool(query.grid, false),
-            showPartLabels: parseBool(query.labels, false),
-          };
-          const download = parseBool(query.download, false);
-          const base = slugify(doc.title);
-          if (format === 'svg') {
-            const headers: Record<string, string> = { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'no-cache' };
-            if (download) headers['content-disposition'] = `attachment; filename="${base}-composite.svg"`;
-            return new Response(renderProjectSVG(doc, opts), { headers });
-          }
-          const png = renderProjectPNG(doc, opts);
-          const headers: Record<string, string> = { 'content-type': 'image/png', 'cache-control': 'no-cache' };
-          if (download) headers['content-disposition'] = `attachment; filename="${base}-composite.png"`;
-          return new Response(Buffer.from(png), { headers });
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String() }),
-        query: t.Object({
-          format: t.Optional(t.String({ description: '"png" (default) or "svg"' })),
-          width: t.Optional(t.String({ description: 'Output width in px (16–8000, default: project bounds capped at 1400)' })),
-          grid: t.Optional(t.String({ description: '1/0 — draw faint cell lines per part' })),
-          labels: t.Optional(t.String({ description: '1/0 — draw part labels' })),
-          background: t.Optional(t.String({ description: 'Background hex colour (default #ffffff)' })),
-          download: t.Optional(t.String({ description: '1 — send as an attachment' })),
-        }),
-        detail: {
-          tags: ['Projects'],
-          summary: 'Render the composite project (all parts at true physical scale) as PNG or SVG',
-          description:
-            'Renders every part at its placement box using its own grid, so a 50-column cap above an 80-column cuff stays square and aligned like the source mockup. Each part is still rendered separately via `/api/charts/{partId}/render` for printable pattern sheets.',
-        },
-      },
-    )
-    .get(
-      '/api/projects/:id/instructions',
-      ({ params, query, set, authCtx }) => {
-        try {
-          const data = projects.getProjectInstructions(db, params.id, ownerOf(authCtx));
-          const format = (query.format ?? 'markdown').toLowerCase();
-          if (format === 'json') return data;
-          if (format === 'text' || format === 'txt') {
-            return new Response(projects.projectInstructionsToText(data), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
-          }
-          return new Response(projects.projectInstructionsToMarkdown(data), { headers: { 'content-type': 'text/markdown; charset=utf-8' } });
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String() }),
-        query: t.Object({ format: t.Optional(t.String({ description: 'markdown (default), text or json' })) }),
-        detail: { tags: ['Projects'], summary: 'Written instructions for every part with project totals' },
-      },
-    )
-
-    /* ---------------------------- History --------------------------- */
-    .get(
-      '/api/charts/:id/versions',
-      ({ params, set, authCtx }) => {
-        try {
-          return { versions: charts.listVersions(db, params.id, ownerOf(authCtx)) };
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      { params: t.Object({ id: t.String() }), detail: { tags: ['History'], summary: 'List version snapshots (newest first)' } },
-    )
-    .post(
-      '/api/charts/:id/restore/:version',
-      ({ params, set, authCtx }) => {
-        try {
-          const version = Number.parseInt(params.version, 10);
-          if (!Number.isInteger(version)) {
-            set.status = 400;
-            return { error: 'version must be an integer.' };
-          }
-          return charts.restoreVersion(db, params.id, version, ownerOf(authCtx));
-        } catch (err) {
-          return handleError(set, err);
-        }
-      },
-      {
-        params: t.Object({ id: t.String(), version: t.String() }),
-        detail: { tags: ['History'], summary: 'Restore a previous version (creates a new version on top)' },
-      },
-    );
+  // Unknown API route 404
+  app.all('/api/{*splat}', (_req, res) => {
+    res.status(404).json({ error: 'Route not found. See /docs for the API reference.' });
+  });
 
   // Serve the built web editor when available (single-port production mode).
   if (serveWeb && existsSync(join(webDist, 'index.html'))) {
-    const indexFile = join(webDist, 'index.html');
-    const html = () =>
-      new Response(Bun.file(indexFile), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } });
-    app.get('/', () => html());
-    app.get('/garment-fit', () => html());
-    app.get('/beanie-design', () => html());
-    app.get('/charts/:id', () => html());
-    app.get('/make/:id', () => html());
-    app.get('/projects/:id', () => html());
-    app.get('/favicon.svg', () => new Response(Bun.file(join(webDist, 'favicon.svg'))));
-    app.get('/assets/*', ({ params, set, authCtx }) => {
-      const rel = String((params as Record<string, string>)['*'] ?? '');
-      const assetsRoot = join(webDist, 'assets');
-      const file = resolve(assetsRoot, rel);
-      if (!file.startsWith(assetsRoot + sep) || !existsSync(file)) {
-        set.status = 404;
-        return 'Not found';
-      }
-      return new Response(Bun.file(file));
+    app.use(express.static(webDist));
+    app.get('/{*splat}', (_req, res) => {
+      res.sendFile(join(webDist, 'index.html'));
     });
   }
 
-  return { app, db, sqlite, webDist };
+  return { app, db, webDist };
 }
 
 export type Api = ReturnType<typeof createApi>;

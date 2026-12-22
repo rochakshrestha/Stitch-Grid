@@ -8,31 +8,6 @@
 export {};
 
 const API = (process.env.STITCHGRID_API_URL ?? 'http://localhost:3001').replace(/\/+$/, '');
-const API_KEY = process.env.STITCHGRID_API_KEY?.trim() || '';
-let cookieHeader = '';
-
-async function authenticate() {
-  if (API_KEY || cookieHeader) return;
-  const email = process.env.STITCHGRID_EMAIL?.trim();
-  const password = process.env.STITCHGRID_PASSWORD;
-  if (!email || !password) {
-    throw new Error(
-      'StitchGrid requires auth. Set STITCHGRID_API_KEY (create one via POST /api/auth/api-keys), ' +
-        'or set STITCHGRID_EMAIL + STITCHGRID_PASSWORD for an existing account.',
-    );
-  }
-  const res = await fetch(`${API}/api/auth/login`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ email, password }),
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`Login failed for ${email}: ${res.status} ${text}`);
-  }
-  cookieHeader = (res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
-  if (!cookieHeader) throw new Error('Login succeeded but no session cookie was returned.');
-}
 
 const BLUEBIRD = [
   '....................',
@@ -77,16 +52,11 @@ const STRAWBERRY = [
 ];
 
 async function api<T>(method: string, path: string, body?: unknown): Promise<T> {
-  await authenticate();
-  const headers: Record<string, string> = {};
-  if (API_KEY) headers.authorization = `Bearer ${API_KEY}`;
-  else if (cookieHeader) headers.cookie = cookieHeader;
-  if (body) headers['content-type'] = 'application/json';
   let res: Response;
   try {
     res = await fetch(`${API}${path}`, {
       method,
-      headers,
+      headers: body ? { 'content-type': 'application/json' } : undefined,
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch {

@@ -8,14 +8,14 @@
     "stitchgrid-mcp": "./src/index.ts"
   },
   "scripts": {
-    "start": "bun src/index.ts"
+    "start": "tsx src/index.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
-    "@stitchgrid/core": "workspace:*",
+    "@stitchgrid/core": "*",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/bun": "^1.5.0"
+    "@types/node": "^22.15.0"
   }
 }

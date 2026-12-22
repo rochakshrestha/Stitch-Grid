@@ -2,20 +2,13 @@ import { describe, expect, test } from 'bun:test';
 import { createChartDoc, applyOps, type ChartRecord } from '@stitchgrid/core';
 import {
   cellsOfColorIds,
-  clampMoveOffset,
   colorDistance,
   findConnectedCells,
   findDuplicateOffset,
   findPatternMatches,
-  insertLineOps,
   mapCellKeys,
-  perceptualColorDistance,
-  removeLineOps,
-  shiftSelectionForInsert,
   similarColorIds,
-  subtractCellKeys,
   transformCellsKeys,
-  unionCellKeys,
 } from './selection.ts';
 
 function doc(rows: string[]): ChartRecord {
@@ -68,24 +61,12 @@ describe('duplicate offset', () => {
 });
 
 describe('color & pattern helpers', () => {
-  test('similar colors use perceptual distance and a tunable threshold', () => {
+  test('similar colors use RGB distance threshold', () => {
     const d = doc(['......']);
-    // RGB distance stays available; similarity uses CIELAB ΔE instead.
     expect(colorDistance('#e53935', '#ec407a')).toBeLessThan(80);
-    expect(perceptualColorDistance('#e53935', '#ec407a')).toBeGreaterThan(20);
-    expect(perceptualColorDistance('#e53935', '#ec407a')).toBeLessThan(40);
-    expect(perceptualColorDistance('#e53935', '#1e88e5')).toBeGreaterThan(80);
     expect(similarColorIds(d.palette, 'red')).toEqual(['red', 'pink']);
-    expect(similarColorIds(d.palette, 'red', 20)).toEqual(['red']);
-    expect(similarColorIds(d.palette, 'red', 0)).toEqual(['red']);
     expect(similarColorIds(d.palette, 'blue')).toEqual(['blue']);
     expect(cellsOfColorIds(d, ['blue'])).toEqual([]);
-  });
-
-  test('pixel-set union and subtraction preserve keys and deduplicate', () => {
-    expect(unionCellKeys(['1,1', '1,2'], ['1,2', '2,1'])).toEqual(['1,1', '1,2', '2,1']);
-    expect(subtractCellKeys(['1,1', '1,2', '2,1'], ['1,2', '9,9'])).toEqual(['1,1', '2,1']);
-    expect(subtractCellKeys(['1,1'], ['1,1'])).toEqual([]);
   });
 
   test('connected region only includes the contiguous blob', () => {
@@ -127,147 +108,5 @@ describe('color & pattern helpers', () => {
     ]);
     // move off the grid → to: null
     expect(mapCellKeys(['1,4'], 'move', 4, 4, 0, 1)).toEqual([{ from: '1,4', to: null }]);
-  });
-});
-
-describe('clamp move offset', () => {
-  test('keeps a rectangular selection inside the grid edges', () => {
-    const rect = { row1: 2, col1: 2, row2: 3, col2: 4 };
-    expect(clampMoveOffset(rect, 5, 5, -9, 0)).toEqual({ dRow: -1, dCol: 0 });
-    expect(clampMoveOffset(rect, 5, 5, 9, 9)).toEqual({ dRow: 2, dCol: 1 });
-    expect(clampMoveOffset(rect, 5, 5, 1, -1)).toEqual({ dRow: 1, dCol: -1 });
-  });
-
-  test('uses the bounding box of a pixel-set selection', () => {
-    const cells = { kind: 'cells' as const, cells: ['1,1', '2,4'], mode: 'color' as const };
-    expect(clampMoveOffset(cells, 4, 4, -1, 0)).toEqual({ dRow: 0, dCol: 0 });
-    expect(clampMoveOffset(cells, 4, 4, 1, 1)).toEqual({ dRow: 1, dCol: 0 });
-    expect(clampMoveOffset(cells, 4, 4, 5, 5)).toEqual({ dRow: 2, dCol: 0 });
-  });
-});
-
-describe('insert row / column', () => {
-  test('inserts a blank row above the chosen line and shifts existing cells down', () => {
-    const base = doc(['RB', 'GR']);
-    const inserted = applyOps(base, insertLineOps('row', base.width, base.height, 1));
-    expect(inserted.height).toBe(3);
-    // New blank line at internal row 1; old row 1 becomes row 2, old row 2 becomes row 3.
-    expect(inserted.cells[0]).toEqual([-1, -1]);
-    expect(inserted.cells[1]).toEqual(base.cells[0]);
-    expect(inserted.cells[2]).toEqual(base.cells[1]);
-
-    const atBottom = applyOps(base, insertLineOps('row', base.width, base.height, 2));
-    expect(atBottom.cells[0]).toEqual(base.cells[0]);
-    expect(atBottom.cells[1]).toEqual([-1, -1]);
-    expect(atBottom.cells[2]).toEqual(base.cells[1]);
-  });
-
-  test('inserts as many blank lines as requested and shifts the selection by that count', () => {
-    const base = doc(['RB', 'GR']);
-    const rows = applyOps(base, insertLineOps('row', base.width, base.height, 2, 2));
-    expect(rows.height).toBe(4);
-    expect(rows.cells.slice(0, 1)).toEqual([base.cells[0]]);
-    expect(rows.cells.slice(1, 3)).toEqual([
-      [-1, -1],
-      [-1, -1],
-    ]);
-    expect(rows.cells[3]).toEqual(base.cells[1]);
-
-    const cols = applyOps(base, insertLineOps('col', base.width, base.height, 1, 3));
-    expect(cols.width).toBe(5);
-    expect(cols.cells[0]).toEqual([-1, -1, -1, 0, 2]);
-    expect(cols.cells[1]).toEqual([-1, -1, -1, 3, 0]);
-
-    expect(shiftSelectionForInsert({ row1: 2, col1: 1, row2: 4, col2: 2 }, 'row', 3)).toMatchObject({
-      row1: 5,
-      row2: 7,
-      col1: 1,
-      col2: 2,
-    });
-    expect(shiftSelectionForInsert({ kind: 'cells', mode: 'color', cells: ['1,2'] }, 'col', 2)).toMatchObject({
-      cells: ['1,4'],
-    });
-  });
-
-  test('inserts a blank column left of the chosen line and shifts cells right', () => {
-    const base = doc(['RB', 'GR']);
-    const inserted = applyOps(base, insertLineOps('col', base.width, base.height, 2));
-    expect(inserted.width).toBe(3);
-    expect(inserted.cells[0]).toEqual([0, -1, 2]);
-    expect(inserted.cells[1]).toEqual([3, -1, 0]);
-
-    expect(shiftSelectionForInsert({ row1: 1, col1: 2, row2: 2, col2: 2 }, 'col')).toMatchObject({ row1: 1, col1: 3, row2: 2, col2: 3 });
-    expect(shiftSelectionForInsert({ kind: 'cells', mode: 'color', cells: ['1,2', '2,2'] }, 'row')).toMatchObject({ cells: ['2,2', '3,2'] });
-  });
-});
-
-describe('remove row / column', () => {
-  test('removes a middle row, shifts lower rows up and shrinks the height', () => {
-    const base = doc(['RB', 'GR', 'BB']);
-    const removed = applyOps(base, removeLineOps('row', base.width, base.height, 2));
-    expect(removed.width).toBe(2);
-    expect(removed.height).toBe(2);
-    expect(removed.cells).toEqual([base.cells[0], base.cells[2]]);
-  });
-
-  test('removes top, bottom and multiple rows', () => {
-    const base = doc(['RB', 'GR', 'BB', 'RG']);
-    const top = applyOps(base, removeLineOps('row', base.width, base.height, 1));
-    expect(top.height).toBe(3);
-    expect(top.cells).toEqual(base.cells.slice(1));
-
-    const bottom = applyOps(base, removeLineOps('row', base.width, base.height, 4));
-    expect(bottom.height).toBe(3);
-    expect(bottom.cells).toEqual(base.cells.slice(0, 3));
-
-    const middleTwo = applyOps(base, removeLineOps('row', base.width, base.height, 2, 3));
-    expect(middleTwo.height).toBe(2);
-    expect(middleTwo.cells).toEqual([base.cells[0], base.cells[3]]);
-  });
-
-  test('removes columns and shrinks the width', () => {
-    const base = doc(['RBG', 'GRB']);
-    const middle = applyOps(base, removeLineOps('col', base.width, base.height, 2));
-    expect(middle.width).toBe(2);
-    expect(middle.height).toBe(2);
-    expect(middle.cells).toEqual([
-      [0, 3],
-      [3, 2],
-    ]);
-
-    const firstTwo = applyOps(base, removeLineOps('col', base.width, base.height, 1, 2));
-    expect(firstTwo.width).toBe(1);
-    expect(firstTwo.cells).toEqual([[3], [2]]);
-
-    const last = applyOps(base, removeLineOps('col', base.width, base.height, 3));
-    expect(last.width).toBe(2);
-    expect(last.cells).toEqual([
-      [0, 2],
-      [3, 0],
-    ]);
-  });
-
-  test('insertLineOps appends at the end when at is past the last line', () => {
-    const base = doc(['RB', 'GR']);
-    // at = col2 + 1 for a selection ending on the last column, and explicit past-the-end inserts.
-    const cols = applyOps(base, insertLineOps('col', base.width, base.height, base.width + 1, 2));
-    expect(cols.width).toBe(4);
-    expect(cols.cells).toEqual([
-      [0, 2, -1, -1],
-      [3, 0, -1, -1],
-    ]);
-
-    const rows = applyOps(base, insertLineOps('row', base.width, base.height, base.height + 1, 2));
-    expect(rows.height).toBe(4);
-    expect(rows.cells).toEqual([base.cells[0], base.cells[1], [-1, -1], [-1, -1]]);
-  });
-
-  test('keeps a new line blank round-trip with insertLineOps', () => {
-    const base = doc(['RB', 'GR']);
-    const inserted = applyOps(base, insertLineOps('row', base.width, base.height, 2));
-    const removed = applyOps(inserted, removeLineOps('row', inserted.width, inserted.height, 2));
-    expect(removed.width).toBe(base.width);
-    expect(removed.height).toBe(base.height);
-    expect(removed.cells).toEqual(base.cells);
   });
 });

@@ -13,12 +13,14 @@ export default defineConfig({
     __MCP_ENTRY__: JSON.stringify(resolve(import.meta.dirname, '../mcp/src/index.ts')),
   },
   server: {
-    port: 5173,
+    host: '0.0.0.0',
+    port: 3000,
+    allowedHosts: true,
+    hmr: false,
+    ws: false,
     proxy: {
-      '/api': { target: 'http://localhost:3001', changeOrigin: true },
-      '/docs': { target: 'http://localhost:3001', changeOrigin: true },
-      '/llms.txt': { target: 'http://localhost:3001', changeOrigin: true },
-      '/agent.md': { target: 'http://localhost:3001', changeOrigin: true },
+      '/api': { target: 'http://localhost:3000', changeOrigin: true },
+      '/docs': { target: 'http://localhost:3000', changeOrigin: true },
     },
   },
 });

@@ -1,16 +1,9 @@
 import { useState } from 'react';
-import { Check, Copy, KeyRound, Loader2, Terminal } from 'lucide-react';
-import { api } from '@/lib/api';
+import { Check, Copy, Terminal } from 'lucide-react';
 import { cn, copyText } from '@/lib/utils';
 
 const TOOLS = [
   'create_chart',
-  'import_grid',
-  'import_image',
-  'import_project',
-  'list_projects',
-  'get_project',
-  'edit_project',
   'list_crafts',
   'list_charts',
   'get_chart',
@@ -30,23 +23,14 @@ const TOOLS = [
 
 type TabId = 'mcp' | 'claude' | 'curl';
 
-export function defaultApiUrl(): string {
-  if (typeof window === 'undefined') return 'http://localhost:3001';
-  const { hostname, port, origin } = window.location;
-  if ((hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1') && port !== '3001') {
-    return 'http://localhost:3001';
-  }
-  return origin;
-}
-
-export function mcpConfigJson(entry = __MCP_ENTRY__, apiUrl = defaultApiUrl(), apiKey = 'sg_...'): string {
+export function mcpConfigJson(entry = __MCP_ENTRY__): string {
   return JSON.stringify(
     {
       mcpServers: {
         stitchgrid: {
           command: 'bun',
           args: ['run', entry],
-          env: { STITCHGRID_API_URL: apiUrl, STITCHGRID_API_KEY: apiKey },
+          env: { STITCHGRID_API_URL: 'http://localhost:3001' },
         },
       },
     },
@@ -58,40 +42,18 @@ export function mcpConfigJson(entry = __MCP_ENTRY__, apiUrl = defaultApiUrl(), a
 export function McpSetup() {
   const [tab, setTab] = useState<TabId>('mcp');
   const [copied, setCopied] = useState(false);
-  const [apiKey, setApiKey] = useState('');
-  const [creating, setCreating] = useState(false);
-  const [keyError, setKeyError] = useState<string | null>(null);
-  const apiUrl = defaultApiUrl();
-  const snippetKey = apiKey || 'sg_...';
 
   const snippets: Record<TabId, { label: string; code: string }> = {
-    mcp: { label: 'MCP config — Claude Desktop / Cursor', code: mcpConfigJson(__MCP_ENTRY__, apiUrl, snippetKey) },
-    claude: {
-      label: 'Claude Code one-liner',
-      code: `claude mcp add stitchgrid -e STITCHGRID_API_URL=${apiUrl} -e STITCHGRID_API_KEY=${snippetKey} -- bun run "${__MCP_ENTRY__}"`,
-    },
+    mcp: { label: 'MCP config — Claude Desktop / Cursor', code: mcpConfigJson() },
+    claude: { label: 'Claude Code one-liner', code: `claude mcp add stitchgrid -- bun run "${__MCP_ENTRY__}"` },
     curl: {
       label: 'REST API — try it now',
-      code: `curl -X POST ${apiUrl}/api/charts \\
+      code: `curl -X POST http://localhost:3001/api/charts \\
   -H 'content-type: application/json' \\
-  -H 'authorization: Bearer ${snippetKey}' \\
   -d '{"title":"Sunset fox","craft":"cross-stitch","width":30,"height":30}'`,
     },
   };
   const active = snippets[tab];
-
-  async function createKey() {
-    setCreating(true);
-    setKeyError(null);
-    try {
-      const created = await api.createApiKey('MCP / agent');
-      setApiKey(created.key);
-    } catch (err) {
-      setKeyError(err instanceof Error ? err.message : 'Could not create an API key.');
-    } finally {
-      setCreating(false);
-    }
-  }
 
   async function onCopy() {
     const ok = await copyText(active.code);
@@ -102,9 +64,9 @@ export function McpSetup() {
   }
 
   return (
-    <div className="card min-w-0 max-w-full overflow-hidden">
-      <div className="flex min-w-0 flex-col gap-0 border-b border-line md:flex-row md:items-center md:justify-between">
-        <div className="flex min-w-0 flex-wrap items-center gap-1 p-2">
+    <div className="card overflow-hidden">
+      <div className="flex flex-col gap-0 border-b border-line md:flex-row md:items-center md:justify-between">
+        <div className="flex items-center gap-1 p-2">
           {(Object.keys(snippets) as TabId[]).map((id) => (
             <button
               key={id}
@@ -114,7 +76,7 @@ export function McpSetup() {
                 setCopied(false);
               }}
               className={cn(
-                'shrink-0 rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer',
+                'rounded-xl px-3.5 py-2 text-xs font-semibold transition cursor-pointer',
                 tab === id ? 'bg-ink text-cream shadow-[0_3px_0_#0a1517]' : 'text-ink-soft hover:bg-ink/5 hover:text-ink',
               )}
             >
@@ -127,21 +89,8 @@ export function McpSetup() {
           {active.label}
         </div>
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-paper/60 px-4 py-2.5 text-[11.5px] text-ink-soft">
-        <span className="inline-flex items-center gap-1.5">
-          <KeyRound className="h-3.5 w-3.5 text-teal" />
-          {apiKey
-            ? 'API key ready — it is filled into the snippets below and only shown now.'
-            : 'Agents need an API key. Create one to fill it into the snippets.'}
-        </span>
-        <button type="button" onClick={() => void createKey()} disabled={creating} className="btn btn-outline px-2.5 py-1.5 text-[11.5px]">
-          {creating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
-          {creating ? 'Creating…' : apiKey ? 'Create another key' : 'Create API key'}
-        </button>
-      </div>
-      {keyError && <p className="border-b border-coral/25 bg-coral-soft px-4 py-2 text-xs text-coral-dark">{keyError}</p>}
-      <div className="relative min-w-0 max-w-full">
-        <pre className="thin-scroll max-w-full overflow-x-auto overscroll-contain bg-forest px-4 py-5 pr-20 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere] text-[#e9f2ee] sm:px-5 sm:text-[12.5px] sm:whitespace-pre">
+      <div className="relative">
+        <pre className="thin-scroll overflow-x-auto bg-forest px-5 py-5 font-mono text-[12.5px] leading-relaxed text-[#e9f2ee]">
           <code>{active.code}</code>
         </pre>
         <button
@@ -160,7 +109,7 @@ export function McpSetup() {
 
 export function ToolChips() {
   return (
-    <div className="flex min-w-0 flex-wrap gap-1.5">
+    <div className="flex flex-wrap gap-1.5">
       {TOOLS.map((t) => (
         <span key={t} className="rounded-lg border border-line bg-cream px-2 py-1 font-mono text-[11px] font-medium text-ink/80">
           {t}

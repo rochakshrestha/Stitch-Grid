@@ -1,116 +1,27 @@
-import { Database } from 'bun:sqlite';
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { drizzle } from 'drizzle-orm/bun-sqlite';
-import * as schema from './schema.ts';
+import type { ChartDoc, ChartRecord } from '@stitchgrid/core';
 
-const CREATE_SQL = `
-CREATE TABLE IF NOT EXISTS users (
-  id TEXT PRIMARY KEY,
-  email TEXT NOT NULL UNIQUE,
-  name TEXT,
-  password_hash TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sessions (
-  id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  created_at TEXT NOT NULL,
-  expires_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
-CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
-CREATE TABLE IF NOT EXISTS api_keys (
-  id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  name TEXT NOT NULL,
-  key_hash TEXT NOT NULL UNIQUE,
-  key_prefix TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  last_used_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_api_keys_user ON api_keys(user_id);
-CREATE TABLE IF NOT EXISTS charts (
-  id TEXT PRIMARY KEY,
-  owner_id TEXT REFERENCES users(id) ON DELETE CASCADE,
-  title TEXT NOT NULL,
-  craft TEXT NOT NULL,
-  width INTEGER NOT NULL,
-  height INTEGER NOT NULL,
-  palette TEXT NOT NULL,
-  cells TEXT NOT NULL,
-  layers TEXT,
-  active_layer_id TEXT,
-  gauge TEXT,
-  pattern TEXT,
-  version INTEGER NOT NULL DEFAULT 1,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS chart_versions (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  chart_id TEXT NOT NULL REFERENCES charts(id) ON DELETE CASCADE,
-  version INTEGER NOT NULL,
-  note TEXT,
-  snapshot TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_chart_versions_chart ON chart_versions(chart_id, version);
-CREATE TABLE IF NOT EXISTS chart_progress (
-  chart_id TEXT PRIMARY KEY REFERENCES charts(id) ON DELETE CASCADE,
-  state TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS projects (
-  id TEXT PRIMARY KEY,
-  owner_id TEXT REFERENCES users(id) ON DELETE CASCADE,
-  title TEXT NOT NULL,
-  craft TEXT NOT NULL,
-  source_width INTEGER,
-  source_height INTEGER,
-  gauge TEXT,
-  version INTEGER NOT NULL DEFAULT 1,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS project_parts (
-  chart_id TEXT PRIMARY KEY REFERENCES charts(id) ON DELETE CASCADE,
-  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  label TEXT NOT NULL,
-  sort_order INTEGER NOT NULL DEFAULT 0,
-  x INTEGER NOT NULL DEFAULT 0,
-  y INTEGER NOT NULL DEFAULT 0,
-  width INTEGER NOT NULL,
-  height INTEGER NOT NULL,
-  created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_project_parts_project ON project_parts(project_id, sort_order);
-`;
-
-function ensureColumn(sqlite: Database, table: string, column: string, definition: string) {
-  const columns = sqlite.query(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-  if (!columns.some((c) => c.name === column)) {
-    sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
-  }
+export interface StoredVersion {
+  id: number;
+  chartId: string;
+  version: number;
+  note: string | null;
+  snapshot: ChartDoc;
+  createdAt: string;
 }
 
-export function createDb(path: string) {
-  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-  const sqlite = new Database(path, { create: true });
-  sqlite.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
-  sqlite.exec(CREATE_SQL);
-  // Lightweight forward-compatible migrations for existing local databases.
-  ensureColumn(sqlite, 'charts', 'gauge', 'TEXT');
-  ensureColumn(sqlite, 'charts', 'pattern', 'TEXT');
-  ensureColumn(sqlite, 'charts', 'layers', 'TEXT');
-  ensureColumn(sqlite, 'charts', 'active_layer_id', 'TEXT');
-  ensureColumn(sqlite, 'projects', 'gauge', 'TEXT');
-  ensureColumn(sqlite, 'charts', 'owner_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE');
-  ensureColumn(sqlite, 'projects', 'owner_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE');
-  sqlite.exec('CREATE INDEX IF NOT EXISTS idx_charts_owner ON charts(owner_id); CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner_id);');
-  const db = drizzle(sqlite, { schema });
-  return { db, sqlite };
+export interface MemoryDb {
+  charts: Map<string, ChartRecord>;
+  versions: Map<string, StoredVersion[]>;
+  nextVersionId: number;
 }
 
-export type AppDb = ReturnType<typeof createDb>['db'];
+export function createDb(_path?: string): { db: MemoryDb } {
+  const db: MemoryDb = {
+    charts: new Map<string, ChartRecord>(),
+    versions: new Map<string, StoredVersion[]>(),
+    nextVersionId: 1,
+  };
+  return { db };
+}
+
+export type AppDb = MemoryDb;

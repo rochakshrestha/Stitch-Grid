@@ -29,8 +29,6 @@ export const CRAFT_META: Record<CraftId, { short: string; chipClass: string; dot
   'cross-stitch': { short: 'Cross stitch', chipClass: 'bg-teal-soft text-teal-dark', dotClass: 'bg-teal' },
   'fuse-beads': { short: 'Fuse beads', chipClass: 'bg-butter-soft text-[#8a6410]', dotClass: 'bg-butter' },
   'diamond-painting': { short: 'Diamond painting', chipClass: 'bg-[#ece7f8] text-[#5b478f]', dotClass: 'bg-lilac' },
-  knitting: { short: 'Knitting', chipClass: 'bg-[#fde8df] text-[#a13f24]', dotClass: 'bg-coral' },
-  crochet: { short: 'Crochet', chipClass: 'bg-[#e7f0e6] text-[#2f6b3d]', dotClass: 'bg-teal' },
 };
 
 export function contrastText(hex: string): string {

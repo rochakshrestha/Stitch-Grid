@@ -3,24 +3,32 @@
   "private": true,
   "version": "0.1.0",
   "description": "Agent-native pattern studio — design grid charts for pixel art, cross-stitch, fuse beads and diamond painting, with a REST API and MCP server for AI agents.",
+  "type": "module",
   "workspaces": [
     "packages/*",
     "apps/*"
   ],
   "scripts": {
-    "dev": "bun run scripts/dev.ts",
-    "dev:api": "bun --hot apps/api/src/index.ts",
-    "dev:web": "bun run --cwd apps/web dev",
-    "build": "bun run --cwd apps/web build",
-    "start": "NODE_ENV=production bun apps/api/src/index.ts",
-    "mcp": "bun apps/mcp/src/index.ts",
-    "seed": "bun scripts/seed-demo.ts",
-    "demo": "bun apps/mcp/scripts/demo-agent.ts",
-    "test": "bun test packages/core apps/api apps/mcp",
+    "dev": "tsx server.ts",
+    "dev:api": "tsx apps/api/src/index.ts",
+    "dev:web": "npm run dev --workspace=apps/web",
+    "build": "npm run build --workspace=apps/web",
+    "start": "NODE_ENV=production tsx server.ts",
+    "mcp": "tsx apps/mcp/src/index.ts",
+    "seed": "tsx scripts/seed-demo.ts",
+    "demo": "tsx apps/mcp/scripts/demo-agent.ts",
+    "lint": "tsc --noEmit -p apps/web/tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^5.1.0"
+  },
   "devDependencies": {
-    "@types/bun": "^1.5.0",
-    "typescript": "^7.1.2"
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3"
   }
 }

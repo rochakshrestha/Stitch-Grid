@@ -193,14 +193,6 @@
   transition-delay: 0.05s, 0.05s, 0s;
 }
 /* to the right of the control (left-hand tool rail) */
-/* Un-delayed tooltips (e.g. icon-only selection toolbar) */
-.qtip-immediate::after {
-  transition: none;
-}
-.qtip-immediate:hover::after,
-.qtip-immediate:focus-visible::after {
-  transition: none;
-}
 .qtip-right::after {
   left: calc(100% + 8px);
   top: 50%;

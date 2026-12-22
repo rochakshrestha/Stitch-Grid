@@ -1,12 +1,8 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
 import {
   ArrowLeft,
-  BetweenHorizontalStart,
-  BetweenVerticalEnd,
-  BetweenVerticalStart,
   Braces,
   CheckCircle2,
   ChevronDown,
@@ -22,115 +18,71 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   Frame,
-  Hand,
   History,
   Image as ImageIcon,
-  Keyboard,
   Layers,
-  LayoutGrid,
   Link2,
-  ListChecks,
   Loader2,
   Maximize2,
   Minus,
   MousePointer2,
-  Move,
   PaintBucket,
   PanelRight,
   Pencil,
   Pipette,
+  Plus,
   Redo2,
   RotateCcw,
   RotateCw,
   Rows3,
-  Ruler,
   Scaling,
   ScanSearch,
   Scissors,
   Shirt,
-  SlidersHorizontal,
-  Sparkles,
   Square,
   Trash2,
   Type,
   Undo2,
   Wand2,
-  WifiOff,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import {
-  BASE_LAYER_ID,
   CRAFTS,
   applyOps,
-  baseLayer,
   computeStats,
-  finishedSizeForGrid,
-  flattenLayers,
-  generateLayerId,
-  gridColLabel,
-  gridRowLabel,
-  resolveChartLayers,
-  type ChartLayer,
   type ChartOp,
   type ChartRecord,
-  type GaugeSpec,
   type PaletteColor,
 } from '@stitchgrid/core';
-import { api, instructionsUrl, offlineChartUrl, renderUrl } from '@/lib/api';
+import { api, instructionsUrl, renderUrl } from '@/lib/api';
 import { EditorCanvas, type ClipboardData, type Tool } from '@/components/editor/EditorCanvas';
-import { PaletteRail } from '@/components/editor/PaletteRail';
-import { LayersPanel } from '@/components/editor/LayersPanel';
-import { SidebarAccordion } from '@/components/editor/SidebarAccordion';
-import { InspectorPanel } from '@/components/editor/InspectorPanel';
+import { PalettePanel } from '@/components/editor/PalettePanel';
 import { InstructionsDrawer } from '@/components/editor/InstructionsDrawer';
-import { PatternCheckDrawer } from '@/components/editor/PatternCheckDrawer';
 import { HistoryDrawer } from '@/components/editor/HistoryDrawer';
 import { ResizeDialog } from '@/components/editor/ResizeDialog';
-import { ShiftChartDialog } from '@/components/editor/ShiftChartDialog';
-import { ImportImageDialog } from '@/components/editor/ImportImageDialog';
-import type { ImportedImagePayload } from '@/components/ImageImportStudio';
-import { ExportDialog } from '@/components/editor/ExportDialog';
-import { RepeatDialog } from '@/components/editor/RepeatDialog';
-import { GaugeSettingCard } from '@/components/GaugeForm';
-import { EditorViewMenu } from '@/components/editor/EditorViewMenu';
-import { loadEditorViewOptions, saveEditorViewOptions, type EditorViewOptions } from '@/lib/editor-view';
-import { formatFinishedSize } from '@/lib/gauge';
 import { KnitPreviewModal } from '@/components/editor/KnitPreviewModal';
 import { LivePreviewPane } from '@/components/editor/LivePreviewPane';
-import { ShortcutsHelpDialog } from '@/components/ShortcutsHelpDialog';
 import type { Garment } from '@/components/editor/KnitwearSvg';
 import {
   cellsOfColorIds,
-  clampMoveOffset,
   findConnectedCells,
   findDuplicateOffset,
   findPatternMatches,
   isCellsSelection,
   keyOf,
   mapCellKeys,
-  insertLineOps,
   parseKey,
-  removeLineOps,
-  selectionBounds,
-  shiftSelectionForInsert,
-  SIMILAR_COLOR_MAX,
-  SIMILAR_COLOR_THRESHOLD,
   similarColorIds,
-  subtractCellKeys,
   transformCellsKeys,
-  unionCellKeys,
   type CellsSelection,
-  type CellsSelectionMode,
   type RectSelection,
   type Selection,
   type WandMode,
 } from '@/lib/selection';
 import { BrandMark } from '@/components/Brand';
-import { editorShortcutGroups } from '@/lib/shortcuts';
-import { CRAFT_META, cn, copyText } from '@/lib/utils';
-import { clampCellSize, zoomCellSizeByWheel } from '@/lib/zoom';
+import { CRAFT_META, cn, contrastText, copyText } from '@/lib/utils';
 
 export const Route = createFileRoute('/charts/$chartId')({
   component: EditorPage,
@@ -141,91 +93,29 @@ interface Snapshot {
   height: number;
   palette: PaletteColor[];
   cells: number[][];
-  layers?: ChartLayer[];
-  activeLayerId?: string;
-}
-
-function cloneLayers(layers: ChartLayer[]): ChartLayer[] {
-  return layers.map((layer) => ({
-    ...layer,
-    cells: layer.cells.map((row) => row.slice()),
-  }));
 }
 
 function snapshotOf(d: ChartRecord): Snapshot {
-  const resolved = resolveChartLayers(d);
   return {
     width: d.width,
     height: d.height,
     palette: d.palette.map((c) => ({ ...c })),
     cells: d.cells.map((row) => row.slice()),
-    layers: cloneLayers(resolved.layers),
-    activeLayerId: resolved.activeLayerId,
   };
 }
 
-/** Cells of the active layer (falls back to the flattened grid for old charts). */
-function activeCellsOf(doc: ChartRecord, activeLayerId: string): number[][] {
-  const layer = (doc.layers ?? []).find((l) => l.id === activeLayerId);
-  return layer ? layer.cells : doc.cells;
-}
-
-const LAYER_SCOPED_OPS = new Set<string>([
-  'set',
-  'clear',
-  'rect',
-  'fill',
-  'line',
-  'stamp',
-  'replaceColor',
-  'swapColors',
-  'moveRegion',
-  'flipRegion',
-  'rotateRegion',
-  'tileRegion',
-]);
-
-const ACTIVE_LAYER_CHANGING_OPS = new Set<string>(['layerAdd', 'layerDuplicate', 'layerRemove', 'layerActivate']);
-
 /** Snapshot a rectangular section as palette color ids (null = empty cell). */
-function extractRegion(doc: ChartRecord, sel: RectSelection, cells = doc.cells): ClipboardData {
-  const out: Array<Array<string | null>> = [];
+function extractRegion(doc: ChartRecord, sel: RectSelection): ClipboardData {
+  const cells: Array<Array<string | null>> = [];
   for (let r = sel.row1; r <= sel.row2; r++) {
     const row: Array<string | null> = [];
     for (let c = sel.col1; c <= sel.col2; c++) {
-      const idx = cells[r - 1]?.[c - 1] ?? -1;
+      const idx = doc.cells[r - 1]?.[c - 1] ?? -1;
       row.push(idx >= 0 ? (doc.palette[idx]?.id ?? null) : null);
     }
-    out.push(row);
+    cells.push(row);
   }
-  const width = sel.col2 - sel.col1 + 1;
-  const height = sel.row2 - sel.row1 + 1;
-  return { width, height, cells: out };
-}
-
-/** Snapshot an irregular pixel-set selection as a masked clipboard block. */
-function extractCellsSelection(doc: ChartRecord, sel: CellsSelection, cells = doc.cells): ClipboardData {
-  const bounds = selectionBounds(sel);
-  if (!bounds) return { width: 0, height: 0, cells: [] };
-  const wanted = new Set(sel.cells);
-  const out: Array<Array<string | null>> = [];
-  const mask: string[] = [];
-  for (let r = bounds.row1; r <= bounds.row2; r++) {
-    const row: Array<string | null> = [];
-    for (let c = bounds.col1; c <= bounds.col2; c++) {
-      if (wanted.has(keyOf(r, c))) {
-        const idx = cells[r - 1]?.[c - 1] ?? -1;
-        row.push(idx >= 0 ? (doc.palette[idx]?.id ?? null) : null);
-        mask.push(`${r - bounds.row1},${c - bounds.col1}`);
-      } else {
-        row.push(null);
-      }
-    }
-    out.push(row);
-  }
-  const width = bounds.col2 - bounds.col1 + 1;
-  const height = bounds.row2 - bounds.row1 + 1;
-  return { width, height, cells: out, mask, mode: sel.mode, colorId: sel.colorId, colorIds: sel.colorIds, label: sel.label };
+  return { width: sel.col2 - sel.col1 + 1, height: sel.row2 - sel.row1 + 1, cells };
 }
 
 const TOOLS: Array<{ id: Tool; icon: typeof Pencil; label: string; key: string }> = [
@@ -255,38 +145,18 @@ function EditorPage() {
 
   const [doc, setDoc] = useState<ChartRecord | null>(null);
   const docRef = useRef<ChartRecord | null>(null);
-  const [activeLayerId, setActiveLayerId] = useState('');
   const [selectedColorId, setSelectedColorId] = useState('');
   const [showSymbols, setShowSymbols] = useState(false);
-  const [viewOptions, setViewOptions] = useState<EditorViewOptions>(() => loadEditorViewOptions());
-  const [viewOpen, setViewOpen] = useState(false);
   const [titleInput, setTitleInput] = useState('');
   const [tool, setTool] = useState<Tool>('draw');
   const [cellSize, setCellSize] = useState(28);
-  const [showPanel, setShowPanel] = useState<boolean>(() => {
-    try {
-      // On phones the details panel is an overlay — keep it closed until requested.
-      return window.matchMedia('(min-width: 1024px)').matches;
-    } catch {
-      return true;
-    }
-  });
+  const [showPanel, setShowPanel] = useState(true);
+  const [addingColor, setAddingColor] = useState(false);
   const [instructionsOpen, setInstructionsOpen] = useState(false);
-  const [checkOpen, setCheckOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
-  const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [arrangeOpen, setArrangeOpen] = useState(false);
   const [resizeOpen, setResizeOpen] = useState(false);
-  const [shiftOpen, setShiftOpen] = useState(false);
-  const [repeatOpen, setRepeatOpen] = useState(false);
-  const [importOpen, setImportOpen] = useState(false);
-  const [helpOpen, setHelpOpen] = useState(false);
-  const [spaceHeld, setSpaceHeld] = useState(false);
-  const [panning, setPanning] = useState(false);
-  const [pinching, setPinching] = useState(false);
-  const [importPending, setImportPending] = useState(false);
-  const [importError, setImportError] = useState<string | null>(null);
   const [knitOpen, setKnitOpen] = useState(false);
   const [knitGarment, setKnitGarment] = useState<Garment>('sweater');
   const [livePreviewOpen, setLivePreviewOpen] = useState<boolean>(() => {
@@ -297,29 +167,7 @@ function EditorPage() {
     }
   });
   const [liveStroke, setLiveStroke] = useState<Array<{ row: number; col: number; colorId: string | null }> | null>(null);
-  const [wandMode, setWandMode] = useState<WandMode>(() => {
-    try {
-      const saved = window.localStorage.getItem('stitchgrid:wand-mode');
-      if (saved === 'same' || saved === 'similar' || saved === 'connected') return saved;
-    } catch {
-      /* ignore */
-    }
-    return 'same';
-  });
-  const [wandTolerance, setWandTolerance] = useState<number>(() => {
-    try {
-      const saved = window.localStorage.getItem('stitchgrid:wand-tolerance');
-      if (saved !== null) {
-        const n = Number(saved);
-        if (Number.isFinite(n)) return Math.max(0, Math.min(SIMILAR_COLOR_MAX, Math.round(n)));
-      }
-    } catch {
-      /* ignore */
-    }
-    return SIMILAR_COLOR_THRESHOLD;
-  });
-  /** Swatches the user clicked to exclude for the currently previewed base color. */
-  const [wandExcluded, setWandExcluded] = useState<{ baseId: string; ids: string[] }>({ baseId: '', ids: [] });
+  const [wandMode, setWandMode] = useState<WandMode>('same');
   const [selectionBarVertical, setSelectionBarVertical] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('stitchgrid:selection-bar-vertical') === '1';
@@ -327,24 +175,9 @@ function EditorPage() {
       return false;
     }
   });
-  const [selectionBarPinned, setSelectionBarPinned] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem('stitchgrid:selection-bar-pinned') !== '0';
-    } catch {
-      return true;
-    }
-  });
-  const [selectionBarLabels, setSelectionBarLabels] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem('stitchgrid:selection-bar-labels') !== '0';
-    } catch {
-      return true;
-    }
-  });
   const [selection, setSelection] = useState<Selection | null>(null);
   const [clipboard, setClipboard] = useState<ClipboardData | null>(null);
   const [pasteMode, setPasteMode] = useState(false);
-  const [pasteNewLayer, setPasteNewLayer] = useState(false);
   const [hoverCell, setHoverCell] = useState<{ row: number; col: number } | null>(null);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -354,9 +187,6 @@ function EditorPage() {
   selectionRef.current = selection;
   const clipboardRef = useRef<ClipboardData | null>(null);
   clipboardRef.current = clipboard;
-  const activeLayerIdRef = useRef('');
-  const pasteNewLayerRef = useRef(false);
-  pasteNewLayerRef.current = pasteNewLayer;
 
   const undoRef = useRef<Snapshot[]>([]);
   const redoRef = useRef<Snapshot[]>([]);
@@ -365,15 +195,6 @@ function EditorPage() {
   const toastTimerRef = useRef<number | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const fittedRef = useRef<string | null>(null);
-  const cellSizeRef = useRef(cellSize);
-  cellSizeRef.current = cellSize;
-  const spaceHeldRef = useRef(false);
-  const panRef = useRef<{ pointerId: number; startX: number; startY: number; scrollLeft: number; scrollTop: number } | null>(null);
-  const touchPointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
-  const suppressTouchRef = useRef(false);
-  const pinchRef = useRef<{ startDist: number; startCell: number; fx: number; fy: number } | null>(null);
-  const pinchMidRef = useRef({ x: 0, y: 0 });
-  const pinchFrameRef = useRef<number | null>(null);
 
   const applyDoc = useCallback(
     (next: ChartRecord) => {
@@ -383,14 +204,6 @@ function EditorPage() {
     },
     [queryClient, chartId],
   );
-
-  useEffect(() => {
-    saveEditorViewOptions(viewOptions);
-  }, [viewOptions]);
-
-  const updateViewOptions = useCallback((patch: Partial<EditorViewOptions>) => {
-    setViewOptions((prev) => ({ ...prev, ...patch }));
-  }, []);
 
   const notify = useCallback((text: string, kind: Toast['kind'] = 'info') => {
     setToast({ text, kind });
@@ -410,11 +223,8 @@ function EditorPage() {
     const data = chartQuery.data;
     if (!data) return;
     if (docRef.current?.id === data.id) return;
-    const resolvedLayers = resolveChartLayers(data);
     docRef.current = data;
     setDoc(data);
-    setActiveLayerId(resolvedLayers.activeLayerId);
-    activeLayerIdRef.current = resolvedLayers.activeLayerId;
     setTitleInput(data.title);
     setSelectedColorId((cur) => (data.palette.some((c) => c.id === cur) ? cur : (data.palette[0]?.id ?? '')));
     setShowSymbols(CRAFTS[data.craft].showSymbols);
@@ -422,9 +232,9 @@ function EditorPage() {
     setSelection(null);
     setClipboard(null);
     setPasteMode(false);
-    setPasteNewLayer(false);
     setLiveStroke(null);
     setHoverCell(null);
+    setAddingColor(false);
     undoRef.current = [];
     redoRef.current = [];
     bumpHist();
@@ -443,48 +253,24 @@ function EditorPage() {
     (ops: ChartOp[], label: string) => {
       const cur = docRef.current;
       if (!cur) return;
-      const targetLayerId = activeLayerIdRef.current || resolveChartLayers(cur).activeLayerId;
-      const opsToApply: ChartOp[] = ops.map((op) => {
-        if (!LAYER_SCOPED_OPS.has(op.type)) return op;
-        const targeted = op as ChartOp & { layerId?: string; allLayers?: boolean };
-        if (targeted.layerId || targeted.allLayers) return op;
-        return { ...op, layerId: targetLayerId } as ChartOp;
-      });
       let next: ChartRecord;
-      let nextActive = targetLayerId;
       try {
-        const applied = applyOps(cur, opsToApply);
+        const applied = applyOps(cur, ops);
         next = { ...cur, ...applied };
-        if (opsToApply.some((op) => ACTIVE_LAYER_CHANGING_OPS.has(op.type))) {
-          const resolved = resolveChartLayers(next);
-          nextActive = resolved.activeLayerId;
-          next = { ...next, activeLayerId: nextActive };
-        }
       } catch (err) {
         notify(err instanceof Error ? err.message : 'That edit is not valid.', 'error');
         return;
       }
-      const previousActive = activeLayerIdRef.current;
       pushUndo(snapshotOf(cur));
       applyDoc(next); // optimistic
-      if (nextActive !== previousActive) {
-        activeLayerIdRef.current = nextActive;
-        setActiveLayerId(nextActive);
-      }
       setSaving(true);
       pendingRef.current++;
       const task = async () => {
         try {
-          const res = await api.ops(cur.id, opsToApply, label);
+          const res = await api.ops(cur.id, ops, label);
           pendingRef.current--;
           if (pendingRef.current === 0) {
-            const resolved = resolveChartLayers(res.chart);
-            const kept = resolved.layers.some((l) => l.id === activeLayerIdRef.current)
-              ? activeLayerIdRef.current
-              : resolved.activeLayerId;
-            activeLayerIdRef.current = kept;
-            setActiveLayerId(kept);
-            applyDoc({ ...res.chart, activeLayerId: kept });
+            applyDoc(res.chart);
             setSaving(false);
           }
           queryClient.invalidateQueries({ queryKey: ['charts'] });
@@ -493,8 +279,6 @@ function EditorPage() {
           pendingRef.current--;
           if (pendingRef.current === 0) {
             applyDoc(cur);
-            activeLayerIdRef.current = previousActive;
-            setActiveLayerId(previousActive);
             setSaving(false);
           }
           notify(err instanceof Error ? err.message : 'Could not save your changes.', 'error');
@@ -506,24 +290,8 @@ function EditorPage() {
   );
 
   const replaceStateAndSave = useCallback(
-    (snap: Snapshot, cur: ChartRecord, note: string, gauge?: GaugeSpec | null) => {
-      const snapLayers = snap.layers && snap.layers.length > 0 ? cloneLayers(snap.layers) : [baseLayer(snap.cells)];
-      const snapActive =
-        snap.activeLayerId && snapLayers.some((l) => l.id === snap.activeLayerId)
-          ? snap.activeLayerId
-          : snapLayers[snapLayers.length - 1]!.id;
-      activeLayerIdRef.current = snapActive;
-      setActiveLayerId(snapActive);
-      applyDoc({
-        ...cur,
-        width: snap.width,
-        height: snap.height,
-        palette: snap.palette,
-        cells: snap.cells,
-        layers: snapLayers,
-        activeLayerId: snapActive,
-        ...(gauge !== undefined ? { gauge } : {}),
-      });
+    (snap: Snapshot, cur: ChartRecord, note: string) => {
+      applyDoc({ ...cur, width: snap.width, height: snap.height, palette: snap.palette, cells: snap.cells });
       // Undo/redo can restore different colors or grid dimensions, so drop pixel-set selections
       // (their color/label metadata may be stale) and rectangle selections that no longer fit.
       const sel = selectionRef.current;
@@ -540,10 +308,7 @@ function EditorPage() {
             height: snap.height,
             cells: snap.cells,
             palette: snap.palette,
-            layers: snapLayers,
-            activeLayerId: snapActive,
             note,
-            ...(gauge !== undefined ? { gauge } : {}),
           });
           pendingRef.current--;
           if (pendingRef.current === 0) {
@@ -615,22 +380,18 @@ function EditorPage() {
     }
   }, [applyDoc, notify, queryClient, titleInput]);
 
-  const zoom = useCallback((direction: 1 | -1) => {
-    setCellSize((s) => {
-      const step = s < 2 ? 0.25 : s < 8 ? 0.5 : s < 16 ? 1 : 4;
-      return clampCellSize(s + direction * step);
-    });
+  const zoom = useCallback((delta: number) => {
+    setCellSize((s) => Math.max(8, Math.min(64, s + delta)));
   }, []);
 
   const fitToScreen = useCallback(() => {
     const cur = docRef.current;
     const vp = viewportRef.current;
     if (!cur || !vp) return;
-    const availW = Math.max(1, vp.clientWidth - 56);
-    const availH = Math.max(1, vp.clientHeight - 56);
-    const ratio = Math.min(availW / cur.width, availH / cur.height);
-    const cs = Number.isFinite(ratio) && ratio > 0 ? Math.round(ratio * 100) / 100 : 24;
-    setCellSize(clampCellSize(Math.min(56, cs)));
+    const availW = vp.clientWidth - 56;
+    const availH = vp.clientHeight - 56;
+    const cs = Math.floor(Math.min(availW / cur.width, availH / cur.height));
+    setCellSize(Math.max(8, Math.min(56, Number.isFinite(cs) && cs > 0 ? cs : 24)));
   }, []);
 
   // Auto-fit once per chart load
@@ -643,212 +404,6 @@ function EditorPage() {
     }, 60);
     return () => window.clearTimeout(t);
   }, [doc, fitToScreen]);
-
-  // Trackpad pinch / Ctrl(⌘)+scroll zoom, anchored at the pointer so the stitch under the cursor stays put.
-  useEffect(() => {
-    const vp = viewportRef.current;
-    if (!vp) return;
-    const onWheel = (e: WheelEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
-      e.preventDefault();
-      const canvas = vp.querySelector<HTMLCanvasElement>('[data-editor-canvas]');
-      const rect = canvas?.getBoundingClientRect();
-      const fx = rect && rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
-      const fy = rect && rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
-      const current = cellSizeRef.current;
-      const next = zoomCellSizeByWheel(current, e.deltaY, e.deltaMode);
-      if (next === current) return;
-      cellSizeRef.current = next;
-      setCellSize(next);
-      if (!canvas || !rect) return;
-      requestAnimationFrame(() => {
-        const updated = vp.querySelector<HTMLCanvasElement>('[data-editor-canvas]');
-        if (!updated) return;
-        const nextRect = updated.getBoundingClientRect();
-        vp.scrollLeft += nextRect.left + fx * nextRect.width - e.clientX;
-        vp.scrollTop += nextRect.top + fy * nextRect.height - e.clientY;
-      });
-    };
-    vp.addEventListener('wheel', onWheel, { passive: false });
-    return () => vp.removeEventListener('wheel', onWheel);
-  }, [doc?.id]);
-
-  // Space + drag (or middle-button drag) pans the canvas with a mouse or trackpad click-drag.
-  useEffect(() => {
-    const editable = (target: EventTarget | null) => {
-      if (!(target instanceof HTMLElement)) return false;
-      return target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable;
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== 'Space' || e.repeat) return;
-      const target = e.target;
-      if (editable(target)) return;
-      if (target instanceof Element && target.closest('button, a, input, textarea, select, summary, [contenteditable="true"], [role="dialog"]')) return;
-      e.preventDefault();
-      spaceHeldRef.current = true;
-      setSpaceHeld(true);
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.code !== 'Space') return;
-      spaceHeldRef.current = false;
-      setSpaceHeld(false);
-    };
-    const onBlur = () => {
-      spaceHeldRef.current = false;
-      setSpaceHeld(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', onBlur);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
-    };
-  }, []);
-
-  const beginTouchPinch = () => {
-    const vp = viewportRef.current;
-    const pts = [...touchPointersRef.current.values()];
-    if (!vp || pts.length < 2) return;
-    const [a, b] = pts;
-    const dist = Math.hypot(a.x - b.x, a.y - b.y);
-    const midX = (a.x + b.x) / 2;
-    const midY = (a.y + b.y) / 2;
-    const canvas = vp.querySelector<HTMLCanvasElement>('[data-editor-canvas]');
-    const rect = canvas?.getBoundingClientRect();
-    pinchRef.current = {
-      startDist: Math.max(1, dist),
-      startCell: cellSizeRef.current,
-      fx: rect && rect.width > 0 ? (midX - rect.left) / rect.width : 0.5,
-      fy: rect && rect.height > 0 ? (midY - rect.top) / rect.height : 0.5,
-    };
-    suppressTouchRef.current = true;
-    setPinching(true);
-  };
-
-  const updateTouchPinch = (midX: number, midY: number) => {
-    const pinch = pinchRef.current;
-    const vp = viewportRef.current;
-    if (!pinch || !vp) return;
-    const pts = [...touchPointersRef.current.values()];
-    if (pts.length < 2) return;
-    const [a, b] = pts;
-    const dist = Math.hypot(a.x - b.x, a.y - b.y);
-    const next = clampCellSize(pinch.startCell * (dist / pinch.startDist));
-    if (next !== cellSizeRef.current) {
-      cellSizeRef.current = next;
-      setCellSize(next);
-    }
-    pinchMidRef.current = { x: midX, y: midY };
-    if (pinchFrameRef.current !== null) return;
-    pinchFrameRef.current = requestAnimationFrame(() => {
-      pinchFrameRef.current = null;
-      const activePinch = pinchRef.current;
-      const vpNow = viewportRef.current;
-      if (!activePinch || !vpNow) return;
-      const updated = vpNow.querySelector<HTMLCanvasElement>('[data-editor-canvas]');
-      if (!updated) return;
-      const rect = updated.getBoundingClientRect();
-      const mid = pinchMidRef.current;
-      vpNow.scrollLeft += rect.left + activePinch.fx * rect.width - mid.x;
-      vpNow.scrollTop += rect.top + activePinch.fy * rect.height - mid.y;
-    });
-  };
-
-  const handleViewportPointerDownCapture = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.pointerType === 'touch') {
-      touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-      if (suppressTouchRef.current || touchPointersRef.current.size >= 2) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-      if (touchPointersRef.current.size === 2) beginTouchPinch();
-      return;
-    }
-    if (e.button !== 1 && !(e.button === 0 && spaceHeldRef.current)) return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('button, a, input, textarea, select, [role="dialog"]')) return;
-    const vp = viewportRef.current;
-    if (!vp) return;
-    e.preventDefault();
-    e.stopPropagation();
-    try {
-      vp.setPointerCapture(e.pointerId);
-    } catch {
-      /* ignore */
-    }
-    panRef.current = {
-      pointerId: e.pointerId,
-      startX: e.clientX,
-      startY: e.clientY,
-      scrollLeft: vp.scrollLeft,
-      scrollTop: vp.scrollTop,
-    };
-    setPanning(true);
-  };
-
-  const handleViewportPointerMoveCapture = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.pointerType !== 'touch') return;
-    const touch = touchPointersRef.current;
-    if (!touch.has(e.pointerId)) return;
-    touch.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pinchRef.current) {
-      e.preventDefault();
-      e.stopPropagation();
-      const pts = [...touch.values()];
-      if (pts.length >= 2) {
-        const [a, b] = pts;
-        updateTouchPinch((a.x + b.x) / 2, (a.y + b.y) / 2);
-      }
-      return;
-    }
-    if (suppressTouchRef.current) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-  };
-
-  const handleViewportPointerEndCapture = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.pointerType !== 'touch') return;
-    const touch = touchPointersRef.current;
-    touch.delete(e.pointerId);
-    const wasSuppressed = suppressTouchRef.current;
-    if (touch.size < 2 && pinchRef.current) {
-      pinchRef.current = null;
-      if (pinchFrameRef.current !== null) {
-        cancelAnimationFrame(pinchFrameRef.current);
-        pinchFrameRef.current = null;
-      }
-      setPinching(false);
-    }
-    if (touch.size === 0) suppressTouchRef.current = false;
-    if (wasSuppressed) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-  };
-
-  const handleViewportPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const p = panRef.current;
-    const vp = viewportRef.current;
-    if (!p || !vp || p.pointerId !== e.pointerId) return;
-    vp.scrollLeft = p.scrollLeft - (e.clientX - p.startX);
-    vp.scrollTop = p.scrollTop - (e.clientY - p.startY);
-  };
-
-  const finishViewportPan = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const p = panRef.current;
-    if (!p || p.pointerId !== e.pointerId) return;
-    const vp = viewportRef.current;
-    try {
-      if (vp?.hasPointerCapture(e.pointerId)) vp.releasePointerCapture(e.pointerId);
-    } catch {
-      /* ignore */
-    }
-    panRef.current = null;
-    setPanning(false);
-  };
 
   /* ------------------------------- Callbacks -------------------------------- */
 
@@ -867,13 +422,111 @@ function EditorPage() {
   const selectTool = useCallback((t: Tool) => {
     setTool(t);
     if (t !== 'select') {
-      // Keep a pixel-set selection when switching to the wand so Shift/Alt clicks can add/subtract.
-      const keepCells = t === 'wand' && selectionRef.current && isCellsSelection(selectionRef.current);
-      if (!keepCells) setSelection(null);
+      setSelection(null);
       setPasteMode(false);
-      setPasteNewLayer(false);
     }
   }, []);
+
+  /* --------------------------- Section selection ---------------------------- */
+
+  const copySelection = useCallback(
+    (silent = false): boolean => {
+      const cur = docRef.current;
+      const sel = selectionRef.current;
+      if (!cur || !sel || isCellsSelection(sel)) return false;
+      const data = extractRegion(cur, sel);
+      clipboardRef.current = data;
+      setClipboard(data);
+      if (!silent) notify(`Copied ${data.width}×${data.height} section — press ⌘V or Paste to place it.`);
+      return true;
+    },
+    [notify],
+  );
+
+  const cutSelection = useCallback(() => {
+    const sel = selectionRef.current;
+    if (!sel || isCellsSelection(sel)) return;
+    if (!copySelection(true)) return;
+    applyOpsAndSave([{ type: 'clear', row1: sel.row1, col1: sel.col1, row2: sel.row2, col2: sel.col2 }], 'Cut section');
+    setSelection(null);
+    notify('Cut section to the clipboard — press ⌘V to paste it.');
+  }, [applyOpsAndSave, copySelection, notify]);
+
+  const enterPasteMode = useCallback(() => {
+    if (!clipboardRef.current) {
+      notify('Nothing to paste yet — select a section and copy it first.', 'error');
+      return;
+    }
+    setTool('select');
+    setSelection(null);
+    setPasteMode(true);
+    setExportOpen(false);
+    setArrangeOpen(false);
+  }, [notify]);
+
+  const handlePasteAt = useCallback(
+    (row: number, col: number) => {
+      const cur = docRef.current;
+      const clip = clipboardRef.current;
+      if (!cur || !clip) return;
+      const cells: Array<[number, number, string | null]> = [];
+      for (let i = 0; i < clip.height; i++) {
+        for (let j = 0; j < clip.width; j++) {
+          const r = row + i;
+          const c = col + j;
+          if (r < 1 || r > cur.height || c < 1 || c > cur.width) continue;
+          const raw = clip.cells[i]?.[j] ?? null;
+          const cid = raw && cur.palette.some((p) => p.id === raw) ? raw : null;
+          cells.push([r, c, cid]);
+        }
+      }
+      if (cells.length === 0) {
+        notify('That spot is outside the grid.', 'error');
+        return;
+      }
+      const sel: Selection = {
+        row1: Math.max(1, row),
+        col1: Math.max(1, col),
+        row2: Math.min(cur.height, row + clip.height - 1),
+        col2: Math.min(cur.width, col + clip.width - 1),
+      };
+      setPasteMode(false);
+      applyOpsAndSave([{ type: 'set', cells }], 'Paste section');
+      setSelection(sel);
+      notify(`Pasted ${clip.width}×${clip.height} section — drag it to reposition.`, 'success');
+    },
+    [applyOpsAndSave, notify],
+  );
+
+  const deleteSelection = useCallback(() => {
+    const sel = selectionRef.current;
+    if (!sel || isCellsSelection(sel)) return;
+    applyOpsAndSave([{ type: 'clear', row1: sel.row1, col1: sel.col1, row2: sel.row2, col2: sel.col2 }], 'Delete section');
+    setSelection(null);
+    notify('Section deleted.');
+  }, [applyOpsAndSave, notify]);
+
+  const duplicateSelection = useCallback(() => {
+    const cur = docRef.current;
+    const sel = selectionRef.current;
+    if (!cur || !sel || isCellsSelection(sel)) return;
+    const placement = findDuplicateOffset(sel, cur.width, cur.height);
+    if (!placement) {
+      notify('No room to duplicate — the selection fills the chart.', 'error');
+      return;
+    }
+    const { dRow, dCol, adjacent, direction } = placement;
+    applyOpsAndSave([{ type: 'moveRegion', ...sel, dRow, dCol, copy: true }], 'Duplicate section');
+    setSelection({ row1: sel.row1 + dRow, col1: sel.col1 + dCol, row2: sel.row2 + dRow, col2: sel.col2 + dCol });
+    notify(
+      adjacent
+        ? `Duplicated ${direction} as a full copy — drag it to reposition.`
+        : 'Not enough free space for a separate copy — placed overlapping, drag it away from the original.',
+      adjacent ? 'success' : 'info',
+    );
+  }, [applyOpsAndSave, notify]);
+
+  /* ------------------ Pixel-set selections (color / pattern) ------------------ */
 
   /** Apply a map of cell key → palette color id (or null to erase) as one atomic `set` op. */
   const applyCellSet = useCallback(
@@ -890,268 +543,6 @@ function EditorPage() {
     [applyOpsAndSave],
   );
 
-  /* --------------------------- Section selection ---------------------------- */
-
-  const copySelection = useCallback(
-    (silent = false): boolean => {
-      const cur = docRef.current;
-      const sel = selectionRef.current;
-      if (!cur || !sel) return false;
-      const activeCells = activeCellsOf(cur, activeLayerIdRef.current);
-      let data: ClipboardData;
-      let what: string;
-      if (isCellsSelection(sel)) {
-        if (sel.cells.length === 0) return false;
-        data = extractCellsSelection(cur, sel, activeCells);
-        what = `${data.mask?.length ?? sel.cells.length} cells`;
-      } else {
-        data = extractRegion(cur, sel, activeCells);
-        what = `${data.width}×${data.height} section`;
-      }
-      clipboardRef.current = data;
-      setClipboard(data);
-      if (!silent) notify(`Copied ${what} — press ⌘V or Paste to place it.`);
-      return true;
-    },
-    [notify],
-  );
-
-  const cutSelection = useCallback(() => {
-    const cur = docRef.current;
-    const sel = selectionRef.current;
-    if (!cur || !sel) return;
-    if (isCellsSelection(sel)) {
-      if (sel.cells.length === 0) return;
-      if (!copySelection(true)) return;
-      const cells: Array<[number, number, string | null]> = [];
-      for (const k of sel.cells) {
-        const [r, c] = parseKey(k);
-        cells.push([r, c, null]);
-      }
-      applyOpsAndSave([{ type: 'set', cells }], 'Cut cells');
-      setSelection(null);
-      notify(`Cut ${sel.cells.length} ${sel.cells.length === 1 ? 'cell' : 'cells'} to the clipboard — press ⌘V to paste.`);
-      return;
-    }
-    if (!copySelection(true)) return;
-    applyOpsAndSave([{ type: 'clear', row1: sel.row1, col1: sel.col1, row2: sel.row2, col2: sel.col2 }], 'Cut section');
-    setSelection(null);
-    notify('Cut section to the clipboard — press ⌘V to paste it.');
-  }, [applyOpsAndSave, copySelection, notify]);
-
-  const enterPasteMode = useCallback(
-    (newLayer = false) => {
-      if (!clipboardRef.current) {
-        notify('Nothing to paste yet — select a section or color group and copy it first.', 'error');
-        return;
-      }
-      setTool('select');
-      setSelection(null);
-      setPasteNewLayer(newLayer);
-      pasteNewLayerRef.current = newLayer;
-      setPasteMode(true);
-      setExportOpen(false);
-      setArrangeOpen(false);
-    },
-    [notify],
-  );
-
-  const handlePasteAt = useCallback(
-    (row: number, col: number) => {
-      const cur = docRef.current;
-      const clip = clipboardRef.current;
-      if (!cur || !clip) return;
-      const cells: Array<[number, number, string | null]> = [];
-      const pastedKeys: string[] = [];
-      const mask = clip.mask;
-      if (mask) {
-        for (const m of mask) {
-          const [i, j] = parseKey(m);
-          const r = row + i;
-          const c = col + j;
-          if (r < 1 || r > cur.height || c < 1 || c > cur.width) continue;
-          const raw = clip.cells[i]?.[j] ?? null;
-          const cid = raw && cur.palette.some((p) => p.id === raw) ? raw : null;
-          cells.push([r, c, cid]);
-          pastedKeys.push(keyOf(r, c));
-        }
-      } else {
-        for (let i = 0; i < clip.height; i++) {
-          for (let j = 0; j < clip.width; j++) {
-            const r = row + i;
-            const c = col + j;
-            if (r < 1 || r > cur.height || c < 1 || c > cur.width) continue;
-            const raw = clip.cells[i]?.[j] ?? null;
-            const cid = raw && cur.palette.some((p) => p.id === raw) ? raw : null;
-            cells.push([r, c, cid]);
-          }
-        }
-      }
-      if (cells.length === 0) {
-        notify('That spot is outside the grid.', 'error');
-        return;
-      }
-      const what = mask ? `${cells.length} ${cells.length === 1 ? 'cell' : 'cells'}` : `${clip.width}×${clip.height} section`;
-      let sel: Selection;
-      if (mask) {
-        const colorId = clip.colorId && cur.palette.some((p) => p.id === clip.colorId) ? clip.colorId : undefined;
-        const colorIds = clip.colorIds?.filter((id) => cur.palette.some((p) => p.id === id));
-        const wantMode: CellsSelectionMode = clip.mode === 'pattern' || !clip.mode ? 'combined' : clip.mode;
-        const mode: CellsSelectionMode =
-          (wantMode === 'color' || wantMode === 'similar') && !colorId ? 'combined' : wantMode;
-        sel = {
-          kind: 'cells',
-          cells: pastedKeys,
-          mode,
-          ...(colorId ? { colorId } : {}),
-          ...(colorIds && colorIds.length > 0 ? { colorIds } : {}),
-          label: clip.label ? `Pasted · ${clip.label}` : 'Pasted selection',
-        };
-      } else {
-        sel = {
-          row1: Math.max(1, row),
-          col1: Math.max(1, col),
-          row2: Math.min(cur.height, row + clip.height - 1),
-          col2: Math.min(cur.width, col + clip.width - 1),
-        };
-      }
-      const toNewLayer = pasteNewLayerRef.current;
-      setPasteMode(false);
-      setPasteNewLayer(false);
-      pasteNewLayerRef.current = false;
-      if (toNewLayer) {
-        const resolved = resolveChartLayers(cur);
-        const newId = generateLayerId(resolved.layers.map((l) => l.id));
-        applyOpsAndSave(
-          [
-            { type: 'layerAdd', id: newId, name: 'Pasted' },
-            { type: 'set', layerId: newId, cells },
-          ],
-          'Paste to new layer',
-        );
-        notify(`Pasted ${what} onto a new layer — drag it to reposition.`, 'success');
-      } else {
-        applyOpsAndSave([{ type: 'set', cells }], mask ? 'Paste cells' : 'Paste section');
-        notify(`Pasted ${what} — drag it to reposition.`, 'success');
-      }
-      setSelection(sel);
-    },
-    [applyOpsAndSave, notify],
-  );
-
-  const deleteSelection = useCallback(() => {
-    const cur = docRef.current;
-    const sel = selectionRef.current;
-    if (!cur || !sel || isCellsSelection(sel)) return;
-    const bounds = selectionBounds(sel);
-    if (!bounds) return;
-    const spansAllCols = bounds.col1 === 1 && bounds.col2 === cur.width;
-    const spansAllRows = bounds.row1 === 1 && bounds.row2 === cur.height;
-    // A whole row / column (but not the entire chart) is removed and the canvas shrinks to match.
-    if (spansAllCols && !spansAllRows) {
-      const count = bounds.row2 - bounds.row1 + 1;
-      applyOpsAndSave(
-        removeLineOps('row', cur.width, cur.height, bounds.row1, bounds.row2),
-        count === 1 ? 'Remove row' : `Remove ${count} rows`,
-      );
-      setSelection(null);
-      window.setTimeout(() => fitToScreen(), 140);
-      notify(count === 1 ? 'Row removed — canvas height reduced by 1.' : `${count} rows removed — canvas height reduced by ${count}.`);
-      return;
-    }
-    if (spansAllRows && !spansAllCols) {
-      const count = bounds.col2 - bounds.col1 + 1;
-      applyOpsAndSave(
-        removeLineOps('col', cur.width, cur.height, bounds.col1, bounds.col2),
-        count === 1 ? 'Remove column' : `Remove ${count} columns`,
-      );
-      setSelection(null);
-      window.setTimeout(() => fitToScreen(), 140);
-      notify(count === 1 ? 'Column removed — canvas width reduced by 1.' : `${count} columns removed — canvas width reduced by ${count}.`);
-      return;
-    }
-    applyOpsAndSave([{ type: 'clear', row1: bounds.row1, col1: bounds.col1, row2: bounds.row2, col2: bounds.col2 }], 'Delete section');
-    setSelection(null);
-    notify('Section deleted.');
-  }, [applyOpsAndSave, fitToScreen, notify]);
-
-  const duplicateSelection = useCallback(() => {
-    const cur = docRef.current;
-    const sel = selectionRef.current;
-    if (!cur || !sel) return;
-    if (isCellsSelection(sel)) {
-      if (sel.cells.length === 0) return;
-      const bounds = selectionBounds(sel);
-      if (!bounds) return;
-      const placement = findDuplicateOffset(bounds, cur.width, cur.height);
-      if (!placement) {
-        notify('No room to duplicate — the selection fills the chart.', 'error');
-        return;
-      }
-      const { dRow, dCol, adjacent, direction } = placement;
-      const activeCells = activeCellsOf(cur, activeLayerIdRef.current);
-      const changes = new Map<string, string | null>();
-      const newKeys: string[] = [];
-      for (const k of sel.cells) {
-        const [r, c] = parseKey(k);
-        const idx = activeCells[r - 1]?.[c - 1] ?? -1;
-        if (idx < 0 || idx >= cur.palette.length) continue;
-        const nr = r + dRow;
-        const nc = c + dCol;
-        if (nr < 1 || nr > cur.height || nc < 1 || nc > cur.width) continue;
-        const nk = keyOf(nr, nc);
-        changes.set(nk, cur.palette[idx]!.id);
-        newKeys.push(nk);
-      }
-      if (newKeys.length === 0) {
-        notify('The selection has no stitches on the active layer to duplicate.', 'error');
-        return;
-      }
-      if (!applyCellSet(changes, 'Duplicate cells')) return;
-      setSelection({ ...sel, cells: newKeys });
-      notify(
-        adjacent
-          ? `Duplicated ${direction} as a full copy — drag it to reposition.`
-          : 'Not enough free space for a separate copy — placed overlapping, drag it away from the original.',
-        adjacent ? 'success' : 'info',
-      );
-      return;
-    }
-    const placement = findDuplicateOffset(sel, cur.width, cur.height);
-    if (!placement) {
-      notify('No room to duplicate — the selection fills the chart.', 'error');
-      return;
-    }
-    const { dRow, dCol, adjacent, direction } = placement;
-    applyOpsAndSave([{ type: 'moveRegion', ...sel, dRow, dCol, copy: true }], 'Duplicate section');
-    setSelection({ row1: sel.row1 + dRow, col1: sel.col1 + dCol, row2: sel.row2 + dRow, col2: sel.col2 + dCol });
-    notify(
-      adjacent
-        ? `Duplicated ${direction} as a full copy — drag it to reposition.`
-        : 'Not enough free space for a separate copy — placed overlapping, drag it away from the original.',
-      adjacent ? 'success' : 'info',
-    );
-  }, [applyCellSet, applyOpsAndSave, notify]);
-
-  const repeatSelection = useCallback(
-    (opts: { repeatCols: number; repeatRows: number; gapCols: number; gapRows: number }) => {
-      const cur = docRef.current;
-      const sel = selectionRef.current;
-      if (!cur || !sel || isCellsSelection(sel)) return;
-      applyOpsAndSave([{ type: 'tileRegion', ...sel, ...opts }], 'Repeat section');
-      const w = sel.col2 - sel.col1 + 1;
-      const h = sel.row2 - sel.row1 + 1;
-      const row2 = Math.min(cur.height, sel.row1 + h * opts.repeatRows + opts.gapRows * (opts.repeatRows - 1) - 1);
-      const col2 = Math.min(cur.width, sel.col1 + w * opts.repeatCols + opts.gapCols * (opts.repeatCols - 1) - 1);
-      setSelection({ ...sel, row2, col2 });
-      setRepeatOpen(false);
-      notify(`Tiled ${opts.repeatCols}×${opts.repeatRows} copies — selected the repeated block.`, 'success');
-    },
-    [applyOpsAndSave, notify],
-  );
-
-  /* ------------------ Pixel-set selections (color / pattern) ------------------ */
-
   const startSelectionTool = useCallback(() => {
     setTool('select');
     setPasteMode(false);
@@ -1159,101 +550,43 @@ function EditorPage() {
     setArrangeOpen(false);
   }, []);
 
-  const buildColorCells = useCallback(
-    (colorId: string, similar: boolean, threshold = SIMILAR_COLOR_THRESHOLD, excludedIds: string[] = []): CellsSelection | null => {
-      const cur = docRef.current;
-      if (!cur) return null;
-      const color = cur.palette.find((c) => c.id === colorId);
-      if (!color) return null;
-      const colorIds = similar
-        ? similarColorIds(cur.palette, colorId, threshold).filter((id) => id === colorId || !excludedIds.includes(id))
-        : [colorId];
-      const scoped = { ...cur, cells: activeCellsOf(cur, activeLayerIdRef.current) };
-      const cells = cellsOfColorIds(scoped, colorIds);
-      const label = colorIds.length > 1 ? `${color.name} + ${colorIds.length - 1} similar` : color.name;
-      return { kind: 'cells', cells, mode: similar ? 'similar' : 'color', colorId, colorIds, label };
-    },
-    [],
-  );
+  const buildColorCells = useCallback((colorId: string, similar: boolean): CellsSelection | null => {
+    const cur = docRef.current;
+    if (!cur) return null;
+    const color = cur.palette.find((c) => c.id === colorId);
+    if (!color) return null;
+    const colorIds = similar ? similarColorIds(cur.palette, colorId) : [colorId];
+    const cells = cellsOfColorIds(cur, colorIds);
+    const label = colorIds.length > 1 ? `${color.name} + ${colorIds.length - 1} similar` : color.name;
+    return { kind: 'cells', cells, mode: similar ? 'similar' : 'color', colorId, colorIds, label };
+  }, []);
 
   /** Wand click: select all stitches of the clicked color, similar shades, or the connected shape. */
   const handleColorWand = useCallback(
-    (row: number, col: number, modifiers?: { add?: boolean; subtract?: boolean }) => {
+    (row: number, col: number) => {
       const cur = docRef.current;
       if (!cur) return;
-      const scoped = { ...cur, cells: activeCellsOf(cur, activeLayerIdRef.current) };
-      const idx = scoped.cells[row - 1]?.[col - 1] ?? -1;
+      const idx = cur.cells[row - 1]?.[col - 1] ?? -1;
       if (idx < 0 || idx >= cur.palette.length) {
-        notify('Click a colored cell to select its stitches on the active layer.', 'info');
+        notify('Click a colored cell to select its stitches.', 'info');
         return;
       }
       const color = cur.palette[idx]!;
-      let picked: CellsSelection | null;
       if (wandMode === 'connected') {
-        const res = findConnectedCells(scoped, row, col);
+        const res = findConnectedCells(cur, row, col);
         if (!res || res.cells.length === 0) return;
-        picked = { kind: 'cells', cells: res.cells, mode: 'connected', colorId: color.id, colorIds: [color.id], label: `Connected · ${color.name}` };
-      } else {
-        const excluded = wandMode === 'similar' && wandExcluded.baseId === color.id ? wandExcluded.ids : [];
-        picked = buildColorCells(color.id, wandMode === 'similar', wandTolerance, excluded);
-      }
-      if (!picked) return;
-
-      const prev = selectionRef.current;
-      const add = Boolean(modifiers?.add);
-      const subtract = Boolean(modifiers?.subtract);
-      if ((add || subtract) && prev && isCellsSelection(prev) && prev.cells.length > 0) {
-        if (add) {
-          const prevSet = new Set(prev.cells);
-          const fresh = picked.cells.filter((k) => !prevSet.has(k));
-          if (fresh.length === 0) {
-            notify(`All ${picked.cells.length} matching ${picked.cells.length === 1 ? 'cell is' : 'cells are'} already selected.`, 'info');
-            return;
-          }
-          const merged = unionCellKeys(prev.cells, picked.cells);
-          const next: CellsSelection = {
-            kind: 'cells',
-            cells: merged,
-            mode: 'combined',
-            colorId: prev.colorId,
-            colorIds: [...new Set([...(prev.colorIds ?? []), ...(picked.colorIds ?? [])])],
-            label: `${prev.label ?? 'Selection'} + ${picked.label ?? 'selection'}`,
-          };
-          startSelectionTool();
-          setSelection(next);
-          notify(`Added ${fresh.length} ${fresh.length === 1 ? 'cell' : 'cells'} — ${merged.length} selected.`);
-          return;
-        }
-        const kept = subtractCellKeys(prev.cells, picked.cells);
-        const removed = prev.cells.length - kept.length;
-        if (removed === 0) {
-          notify('None of those matching cells were selected — nothing to subtract.', 'info');
-          return;
-        }
         startSelectionTool();
-        if (kept.length === 0) {
-          setSelection(null);
-          notify(`Removed all ${removed} selected ${removed === 1 ? 'cell' : 'cells'} — selection cleared.`);
-          return;
-        }
-        const next: CellsSelection = {
-          kind: 'cells',
-          cells: kept,
-          mode: 'combined',
-          colorId: prev.colorId,
-          colorIds: prev.colorIds,
-          label: prev.label ? `${prev.label} − ${picked.label ?? 'selection'}` : undefined,
-        };
-        setSelection(next);
-        notify(`Removed ${removed} ${removed === 1 ? 'cell' : 'cells'} — ${kept.length} selected.`);
+        setSelection({ kind: 'cells', cells: res.cells, mode: 'connected', colorId: color.id, colorIds: [color.id], label: `Connected · ${color.name}` });
+        notify(`Selected the connected ${color.name} shape (${res.cells.length} cells).`);
         return;
       }
-
+      const sel = buildColorCells(color.id, wandMode === 'similar');
+      if (!sel) return;
       startSelectionTool();
-      setSelection(picked);
-      notify(picked.cells.length === 0 ? `No ${color.name} stitches on the chart yet.` : `Selected ${picked.cells.length} cells · ${picked.label}.`);
+      setSelection(sel);
+      notify(sel.cells.length === 0 ? `No ${color.name} stitches on the chart yet.` : `Selected ${sel.cells.length} cells · ${sel.label}.`);
     },
-    [buildColorCells, notify, startSelectionTool, wandExcluded, wandMode, wandTolerance],
+    [buildColorCells, notify, startSelectionTool, wandMode],
   );
 
   /** Palette panel row action: select every stitch of one color. */
@@ -1278,7 +611,7 @@ function EditorPage() {
   const toggleSimilarCells = useCallback(() => {
     const sel = selectionRef.current;
     if (!sel || !isCellsSelection(sel) || !sel.colorId) return;
-    const next = buildColorCells(sel.colorId, sel.mode !== 'similar', wandTolerance);
+    const next = buildColorCells(sel.colorId, sel.mode !== 'similar');
     if (!next) return;
     setSelection(next);
     notify(
@@ -1286,7 +619,7 @@ function EditorPage() {
         ? `Included similar shades — ${next.cells.length} cells selected (${next.label}).`
         : `Back to the exact color — ${next.cells.length} cells selected.`,
     );
-  }, [buildColorCells, notify, wandTolerance]);
+  }, [buildColorCells, notify]);
 
   /** Rect toolbar action: find every exact copy of the selected pattern in the chart. */
   const patternSelectMatches = useCallback(() => {
@@ -1295,8 +628,7 @@ function EditorPage() {
     if (!cur || !sel || isCellsSelection(sel)) return;
     const w = sel.col2 - sel.col1 + 1;
     const h = sel.row2 - sel.row1 + 1;
-    const scoped = { ...cur, cells: activeCellsOf(cur, activeLayerIdRef.current) };
-    const res = findPatternMatches(scoped, sel);
+    const res = findPatternMatches(cur, sel);
     if (res.matches <= 1) {
       notify(
         res.matches === 0
@@ -1352,20 +684,19 @@ function EditorPage() {
       for (const p of pairs) changes.set(p.from, null);
       const newKeys: string[] = [];
       let dropped = 0;
-      const activeCells = activeCellsOf(cur, activeLayerIdRef.current);
       for (const p of pairs) {
         if (!p.to) {
           dropped++;
           continue;
         }
         const [r, c] = parseKey(p.from);
-        const idx = activeCells[r - 1]?.[c - 1] ?? -1;
+        const idx = cur.cells[r - 1]?.[c - 1] ?? -1;
         if (idx < 0) continue;
         changes.set(p.to, cur.palette[idx]!.id);
         newKeys.push(p.to);
       }
       if (newKeys.length === 0) {
-        notify('The selection has no stitches on the active layer (or would leave the grid).', 'error');
+        notify('The selection would leave the grid.', 'error');
         return;
       }
       const label = action === 'mirror-h' ? 'Mirror horizontal' : action === 'mirror-v' ? 'Mirror vertical' : action === 'rotate-cw' ? 'Rotate right' : 'Rotate left';
@@ -1459,35 +790,6 @@ function EditorPage() {
     );
   }, [applyOpsAndSave, selectedColorId]);
 
-  /** Replace the chart grid + palette from an image import (undoable, versioned). */
-  const importImageIntoChart = useCallback(
-    async (payload: ImportedImagePayload) => {
-      const cur = docRef.current;
-      if (!cur) return;
-      setImportPending(true);
-      setImportError(null);
-      try {
-        pushUndo(snapshotOf(cur));
-        setSelection(null);
-        setPasteMode(false);
-        replaceStateAndSave(
-          { width: payload.width, height: payload.height, palette: payload.palette, cells: payload.cells },
-          cur,
-          'Import image',
-          payload.gauge,
-        );
-        setImportOpen(false);
-        window.setTimeout(() => fitToScreen(), 160);
-        notify(`Imported ${payload.width}×${payload.height} grid from image (${payload.palette.length} colors).`, 'success');
-      } catch (err) {
-        setImportError(err instanceof Error ? err.message : 'Could not import the image.');
-      } finally {
-        setImportPending(false);
-      }
-    },
-    [fitToScreen, notify, pushUndo, replaceStateAndSave],
-  );
-
   /** Apply canvas-size ops (resize / crop) and re-fit the view afterwards. */
   const resizeAndSave = useCallback(
     (ops: ChartOp[], label: string) => {
@@ -1541,146 +843,61 @@ function EditorPage() {
   }, [applyOpsAndSave, fitToScreen, notify]);
 
   const moveSelection = useCallback(
-    (dRow: number, dCol: number, allowOutside = false) => {
+    (dRow: number, dCol: number) => {
       const cur = docRef.current;
       const sel = selectionRef.current;
       if (!cur || !sel) return;
-      let rowDelta = dRow;
-      let colDelta = dCol;
-      if (!allowOutside) {
-        // Keyboard nudges stop at the edge instead of clipping stitches.
-        const clamped = clampMoveOffset(sel, cur.width, cur.height, rowDelta, colDelta);
-        rowDelta = clamped.dRow;
-        colDelta = clamped.dCol;
-      }
-      if (rowDelta === 0 && colDelta === 0) return;
       if (isCellsSelection(sel)) {
         if (sel.cells.length === 0) return;
-        const pairs = mapCellKeys(sel.cells, 'move', cur.width, cur.height, rowDelta, colDelta);
+        const pairs = mapCellKeys(sel.cells, 'move', cur.width, cur.height, dRow, dCol);
+        if (!pairs.some((p) => p.to !== null)) {
+          notify('The selection would leave the grid.', 'error');
+          return;
+        }
         const changes = new Map<string, string | null>();
         for (const p of pairs) changes.set(p.from, null);
         const newKeys: string[] = [];
-        const activeCells = activeCellsOf(cur, activeLayerIdRef.current);
+        let dropped = 0;
         for (const p of pairs) {
-          if (!p.to) continue;
+          if (!p.to) {
+            dropped++;
+            continue;
+          }
           const [r, c] = parseKey(p.from);
-          const idx = activeCells[r - 1]?.[c - 1] ?? -1;
+          const idx = cur.cells[r - 1]?.[c - 1] ?? -1;
           if (idx < 0) continue;
           changes.set(p.to, cur.palette[idx]!.id);
           newKeys.push(p.to);
         }
         if (newKeys.length === 0 || !applyCellSet(changes, 'Move cells')) return;
         setSelection({ ...sel, cells: newKeys });
+        if (dropped > 0) notify(`${dropped} selected ${dropped === 1 ? 'cell was' : 'cells were'} clipped at the grid edge.`, 'info');
         return;
       }
-      const bounds = selectionBounds(sel);
-      if (!bounds) return;
-      // Dragged selections may travel past an edge without losing cells; on drop, cells still
-      // outside the grid are clipped and the selection snaps to the remaining bounds.
-      const moved: Selection = {
-        row1: bounds.row1 + rowDelta,
-        col1: bounds.col1 + colDelta,
-        row2: bounds.row2 + rowDelta,
-        col2: bounds.col2 + colDelta,
-      };
-      const clipped: Selection = {
-        row1: Math.max(1, moved.row1),
-        col1: Math.max(1, moved.col1),
-        row2: Math.min(cur.height, moved.row2),
-        col2: Math.min(cur.width, moved.col2),
-      };
-      if (clipped.row1 > clipped.row2 || clipped.col1 > clipped.col2) {
-        // Dropped completely outside the grid — cancel instead of wiping the artwork.
+      const nr1 = sel.row1 + dRow;
+      const nr2 = sel.row2 + dRow;
+      const nc1 = sel.col1 + dCol;
+      const nc2 = sel.col2 + dCol;
+      if (nr2 < 1 || nr1 > cur.height || nc2 < 1 || nc1 > cur.width) {
+        notify('The section would leave the grid.', 'error');
         return;
       }
-      applyOpsAndSave(
-        [{ type: 'moveRegion', row1: bounds.row1, col1: bounds.col1, row2: bounds.row2, col2: bounds.col2, dRow: rowDelta, dCol: colDelta }],
-        'Move section',
-      );
-      setSelection(clipped);
+      const clamped: Selection = {
+        row1: Math.max(1, nr1),
+        col1: Math.max(1, nc1),
+        row2: Math.min(cur.height, nr2),
+        col2: Math.min(cur.width, nc2),
+      };
+      applyOpsAndSave([{ type: 'moveRegion', ...sel, dRow, dCol }], 'Move section');
+      setSelection(clamped);
     },
-    [applyCellSet, applyOpsAndSave],
+    [applyCellSet, applyOpsAndSave, notify],
   );
 
   const clearSelection = useCallback(() => {
     setSelection(null);
     setPasteMode(false);
-    setPasteNewLayer(false);
   }, []);
-
-  /** Switch the active editing layer and remember it on the chart (no version snapshot). */
-  const selectLayer = useCallback(
-    (id: string) => {
-      const cur = docRef.current;
-      if (!cur) return;
-      const resolved = resolveChartLayers(cur);
-      if (!resolved.layers.some((l) => l.id === id)) return;
-      activeLayerIdRef.current = id;
-      setActiveLayerId(id);
-      setPasteMode(false);
-      setPasteNewLayer(false);
-      applyDoc({ ...cur, activeLayerId: id });
-      void api.patchChart(cur.id, { activeLayerId: id }).catch(() => {
-        /* non-critical persisted preference */
-      });
-    },
-    [applyDoc],
-  );
-
-  /** Move the selected stitches from the active layer onto a brand-new layer above it. */
-  const moveSelectionToNewLayer = useCallback(() => {
-    const cur = docRef.current;
-    const sel = selectionRef.current;
-    if (!cur || !sel) return;
-    const resolved = resolveChartLayers(cur);
-    const sourceId = activeLayerIdRef.current || resolved.activeLayerId;
-    const sourceLayer = resolved.layers.find((l) => l.id === sourceId);
-    if (sourceLayer?.locked) {
-      notify(`Layer "${sourceLayer.name}" is locked — unlock it before moving its stitches.`, 'error');
-      return;
-    }
-    if (sourceLayer && !sourceLayer.visible) {
-      notify(`Layer "${sourceLayer.name}" is hidden — show it before moving its stitches.`, 'error');
-      return;
-    }
-    const sourceCells = activeCellsOf(cur, sourceId);
-    const moved: Array<[number, number, string]> = [];
-    const cleared: Array<[number, number, string | null]> = [];
-    const collect = (r: number, c: number) => {
-      const idx = sourceCells[r - 1]?.[c - 1] ?? -1;
-      if (idx < 0) return;
-      const colorId = cur.palette[idx]?.id;
-      if (!colorId) return;
-      moved.push([r, c, colorId]);
-      cleared.push([r, c, null]);
-    };
-    if (isCellsSelection(sel)) {
-      for (const k of sel.cells) {
-        const [r, c] = parseKey(k);
-        collect(r, c);
-      }
-    } else {
-      const bounds = selectionBounds(sel);
-      if (!bounds) return;
-      for (let r = bounds.row1; r <= bounds.row2; r++) {
-        for (let c = bounds.col1; c <= bounds.col2; c++) collect(r, c);
-      }
-    }
-    if (moved.length === 0) {
-      notify('No stitches from the active layer in this selection.', 'info');
-      return;
-    }
-    const newId = generateLayerId(resolved.layers.map((l) => l.id));
-    applyOpsAndSave(
-      [
-        { type: 'layerAdd', id: newId, name: 'Moved' },
-        { type: 'set', layerId: newId, cells: moved },
-        { type: 'set', layerId: sourceId, cells: cleared },
-      ],
-      'Move to new layer',
-    );
-    notify(`Moved ${moved.length} ${moved.length === 1 ? 'stitch' : 'stitches'} to a new layer.`, 'success');
-  }, [applyOpsAndSave, notify]);
 
   /** Show / hide the docked live knit preview and remember the choice. */
   const setLivePreview = useCallback((open: boolean) => {
@@ -1705,78 +922,8 @@ function EditorPage() {
     });
   }, []);
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem('stitchgrid:selection-bar-pinned', selectionBarPinned ? '1' : '0');
-    } catch {
-      /* ignore */
-    }
-  }, [selectionBarPinned]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem('stitchgrid:selection-bar-labels', selectionBarLabels ? '1' : '0');
-    } catch {
-      /* ignore */
-    }
-  }, [selectionBarLabels]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem('stitchgrid:wand-mode', wandMode);
-    } catch {
-      /* ignore */
-    }
-  }, [wandMode]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem('stitchgrid:wand-tolerance', String(wandTolerance));
-    } catch {
-      /* ignore */
-    }
-  }, [wandTolerance]);
-
-  /** Insert as many blank rows above / columns left or right of the selection as it spans. */
-  const addRowOrColumn = useCallback(
-    (axis: 'row' | 'col', side: 'before' | 'after' = 'before') => {
-      const cur = docRef.current;
-      const sel = selectionRef.current;
-      if (!cur || !sel) return;
-      const bounds = selectionBounds(sel);
-      if (!bounds) return;
-      const count = axis === 'row' ? bounds.row2 - bounds.row1 + 1 : bounds.col2 - bounds.col1 + 1;
-      if (axis === 'row') {
-        if (cur.height + count > 200) {
-          notify(`Canvas height can be at most 200 rows — only ${Math.max(0, 200 - cur.height)} more can be added.`, 'error');
-          return;
-        }
-        applyOpsAndSave(
-          insertLineOps('row', cur.width, cur.height, bounds.row1, count),
-          count === 1 ? 'Add row' : `Add ${count} rows`,
-        );
-        setSelection(shiftSelectionForInsert(sel, axis, count));
-      } else {
-        if (cur.width + count > 200) {
-          notify(`Canvas width can be at most 200 columns — only ${Math.max(0, 200 - cur.width)} more can be added.`, 'error');
-          return;
-        }
-        const at = side === 'before' ? bounds.col1 : bounds.col2 + 1;
-        const where = side === 'before' ? 'left' : 'right';
-        applyOpsAndSave(
-          insertLineOps('col', cur.width, cur.height, at, count),
-          count === 1 ? `Add column ${where}` : `Add ${count} columns ${where}`,
-        );
-        // Columns added to the right leave the selected artwork at the same coordinates.
-        if (side === 'before') setSelection(shiftSelectionForInsert(sel, axis, count));
-      }
-    },
-    [applyOpsAndSave, notify],
-  );
-
   const handleSelectionChange = useCallback((sel: Selection | null) => {
     setPasteMode(false);
-    setPasteNewLayer(false);
     if (sel) {
       // Selecting from the row / column numbers works from any tool — switch to Select so the
       // selection overlay and its action bar are shown.
@@ -1785,30 +932,13 @@ function EditorPage() {
     setSelection(sel);
   }, []);
 
-  const saveGauge = useCallback(
-    async (gauge: GaugeSpec | null) => {
-      const cur = docRef.current;
-      if (!cur) return;
-      const res = await api.patchChart(cur.id, { gauge });
-      const latest = docRef.current ?? cur;
-      applyDoc({ ...latest, gauge: res.gauge ?? null, updatedAt: res.updatedAt });
-      queryClient.invalidateQueries({ queryKey: ['charts'] });
-      notify(gauge ? 'Swatch saved — finished size updated.' : 'Swatch cleared.', 'success');
-    },
-    [applyDoc, notify, queryClient],
-  );
-
   const handleRestored = useCallback(
     (chart: ChartRecord, version: number) => {
-      const resolved = resolveChartLayers(chart);
-      activeLayerIdRef.current = resolved.activeLayerId;
-      setActiveLayerId(resolved.activeLayerId);
       applyDoc(chart);
       setTitleInput(chart.title);
       setSelectedColorId((cur) => (chart.palette.some((c) => c.id === cur) ? cur : (chart.palette[0]?.id ?? '')));
       setSelection(null);
       setPasteMode(false);
-      setPasteNewLayer(false);
       setClipboard(null);
       clipboardRef.current = null;
       undoRef.current = [];
@@ -1828,293 +958,165 @@ function EditorPage() {
     notify(ok ? 'Agent prompt copied — paste it into your MCP client.' : 'Could not copy to the clipboard.', ok ? 'success' : 'error');
   }, [notify]);
 
-  const cycleColor = (direction: 1 | -1) => {
-    const cur = docRef.current;
-    if (!cur || cur.palette.length < 2) return;
-    const index = cur.palette.findIndex((c) => c.id === selectedColorId);
-    const nextIndex = (index < 0 ? 0 : (index + direction + cur.palette.length) % cur.palette.length);
-    const next = cur.palette[nextIndex];
-    if (next) setSelectedColorId(next.id);
-  };
-
   // Keyboard shortcuts
-  useHotkeys(
-    [
-      {
-        hotkey: 'Mod+Z',
-        callback: (e) => {
-          e.preventDefault();
-          handleUndo();
-        },
-      },
-      {
-        hotkey: 'Mod+Shift+Z',
-        callback: (e) => {
-          e.preventDefault();
-          handleRedo();
-        },
-      },
-      {
-        hotkey: 'Mod+Y',
-        callback: (e) => {
-          e.preventDefault();
-          handleRedo();
-        },
-      },
-      {
-        hotkey: 'Mod+C',
-        callback: (e) => {
-          if (!selectionRef.current) return;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) return;
+      if (resizeOpen || knitOpen) return;
+      const mod = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+      if (mod && key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if (mod && key === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      // Section clipboard shortcuts (rectangular selections)
+      const rectSel = selectionRef.current && !isCellsSelection(selectionRef.current) ? selectionRef.current : null;
+      if (mod && key === 'c') {
+        if (rectSel) {
           e.preventDefault();
           copySelection();
-        },
-      },
-      {
-        hotkey: 'Mod+X',
-        callback: (e) => {
-          if (!selectionRef.current) return;
+        }
+        return;
+      }
+      if (mod && key === 'x') {
+        if (rectSel) {
           e.preventDefault();
           cutSelection();
-        },
-      },
-      {
-        hotkey: 'Mod+V',
-        callback: (e) => {
-          e.preventDefault();
-          if (clipboardRef.current) enterPasteMode();
-        },
-      },
-      {
-        hotkey: 'Mod+D',
-        callback: (e) => {
-          e.preventDefault();
-          if (selectionRef.current) duplicateSelection();
-        },
-      },
-      {
-        hotkey: 'Escape',
-        callback: () => {
-          if (pasteMode) {
-            setPasteMode(false);
-            setPasteNewLayer(false);
-          } else if (selectionRef.current) setSelection(null);
-          setExportOpen(false);
-          setArrangeOpen(false);
-        },
-      },
-      {
-        hotkey: 'Delete',
-        callback: (e) => {
-          if (pasteMode) return;
-          const curSel = selectionRef.current;
-          if (!curSel) return;
-          e.preventDefault();
-          if (isCellsSelection(curSel)) deleteCellsSelection();
-          else deleteSelection();
-        },
-      },
-      {
-        hotkey: 'Backspace',
-        callback: (e) => {
-          if (pasteMode) return;
-          const curSel = selectionRef.current;
-          if (!curSel) return;
-          e.preventDefault();
-          if (isCellsSelection(curSel)) deleteCellsSelection();
-          else deleteSelection();
-        },
-      },
-      ...(
-        [
-          ['ArrowUp', 'ArrowUp', -1, 0],
-          ['ArrowDown', 'ArrowDown', 1, 0],
-          ['ArrowLeft', 'ArrowLeft', 0, -1],
-          ['ArrowRight', 'ArrowRight', 0, 1],
-        ] as const
-      ).flatMap(([plain, shifted, dx, dy]) => [
-        {
-          hotkey: plain,
-          callback: (e: KeyboardEvent) => {
-            if (pasteMode || !selectionRef.current) return;
-            e.preventDefault();
-            moveSelection(dx, dy);
-          },
-        },
-        {
-          hotkey: `Shift+${shifted}` as const,
-          callback: (e: KeyboardEvent) => {
-            if (pasteMode || !selectionRef.current) return;
-            e.preventDefault();
-            moveSelection(dx * 5, dy * 5);
-          },
-        },
-      ]),
-      {
-        hotkey: 'H',
-        callback: () => {
-          if (!pasteMode && selectionRef.current) mirrorSelection('horizontal');
-        },
-      },
-      {
-        hotkey: 'V',
-        callback: () => {
-          if (!pasteMode && selectionRef.current) mirrorSelection('vertical');
-        },
-      },
-      {
-        hotkey: 'B',
-        callback: () => {
-          if (!pasteMode) selectTool('draw');
-        },
-      },
-      {
-        hotkey: 'E',
-        callback: () => {
-          if (!pasteMode) selectTool('erase');
-        },
-      },
-      {
-        hotkey: 'S',
-        callback: () => {
-          if (!pasteMode) selectTool('select');
-        },
-      },
-      {
-        hotkey: 'W',
-        callback: () => {
-          if (!pasteMode) selectTool('wand');
-        },
-      },
-      {
-        hotkey: 'G',
-        callback: () => {
-          if (!pasteMode) selectTool('fill');
-        },
-      },
-      {
-        hotkey: 'L',
-        callback: () => {
-          if (!pasteMode) selectTool('line');
-        },
-      },
-      {
-        hotkey: 'R',
-        callback: () => {
-          if (!pasteMode) selectTool('rect');
-        },
-      },
-      {
-        hotkey: 'I',
-        callback: () => {
-          if (!pasteMode) selectTool('eyedrop');
-        },
-      },
-      {
-        hotkey: '=',
-        callback: (e) => {
-          if (pasteMode) return;
-          e.preventDefault();
-          zoom(1);
-        },
-      },
-      {
-        hotkey: '+',
-        callback: (e) => {
-          if (pasteMode) return;
-          e.preventDefault();
-          zoom(1);
-        },
-      },
-      {
-        hotkey: '-',
-        callback: (e) => {
-          if (pasteMode) return;
-          e.preventDefault();
-          zoom(-1);
-        },
-      },
-      {
-        hotkey: '_',
-        callback: (e) => {
-          if (pasteMode) return;
-          e.preventDefault();
-          zoom(-1);
-        },
-      },
-      {
-        hotkey: '0',
-        callback: (e) => {
-          if (pasteMode) return;
-          e.preventDefault();
-          fitToScreen();
-        },
-      },
-      { hotkey: '[', callback: () => cycleColor(-1) },
-      { hotkey: ']', callback: () => cycleColor(1) },
-      {
-        hotkey: { key: '=', mod: true },
-        callback: (e) => {
-          if (pasteMode) return;
-          e.preventDefault();
-          zoom(1);
-        },
-      },
-      {
-        hotkey: { key: '+', mod: true },
-        callback: (e) => {
-          if (pasteMode) return;
-          e.preventDefault();
-          zoom(1);
-        },
-      },
-      {
-        hotkey: { key: '-', mod: true },
-        callback: (e) => {
-          if (pasteMode) return;
-          e.preventDefault();
-          zoom(-1);
-        },
-      },
-      {
-        hotkey: { key: '_', mod: true },
-        callback: (e) => {
-          if (pasteMode) return;
-          e.preventDefault();
-          zoom(-1);
-        },
-      },
-      {
-        hotkey: { key: '0', mod: true },
-        callback: (e) => {
-          if (pasteMode) return;
-          e.preventDefault();
-          fitToScreen();
-        },
-      },
-    ],
-    {
-      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen || shiftOpen),
-      ignoreInputs: true,
-      preventDefault: false,
-      stopPropagation: false,
-      conflictBehavior: 'allow',
-    },
-  );
+        }
+        return;
+      }
+      if (mod && key === 'v') {
+        e.preventDefault();
+        if (clipboardRef.current) enterPasteMode();
+        return;
+      }
+      if (mod && key === 'd') {
+        e.preventDefault();
+        if (rectSel) duplicateSelection();
+        return;
+      }
+      if (mod) return;
 
-  useHotkey(
-    '?',
-    () => {
-      setExportOpen(false);
-      setArrangeOpen(false);
-      setViewOpen(false);
-      setHelpOpen(true);
-    },
-    {
-      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen || shiftOpen),
-      ignoreInputs: true,
-      conflictBehavior: 'allow',
-    },
-  );
+      if (key === 'escape') {
+        if (pasteMode) setPasteMode(false);
+        else if (selectionRef.current) setSelection(null);
+        setExportOpen(false);
+        setArrangeOpen(false);
+        return;
+      }
+      if (pasteMode) return;
+
+      if (key === 'delete' || key === 'backspace') {
+        const curSel = selectionRef.current;
+        if (curSel) {
+          e.preventDefault();
+          if (isCellsSelection(curSel)) deleteCellsSelection();
+          else deleteSelection();
+        }
+        return;
+      }
+      if (selectionRef.current) {
+        const step = e.shiftKey ? 5 : 1;
+        if (key === 'arrowup') {
+          e.preventDefault();
+          moveSelection(-step, 0);
+          return;
+        }
+        if (key === 'arrowdown') {
+          e.preventDefault();
+          moveSelection(step, 0);
+          return;
+        }
+        if (key === 'arrowleft') {
+          e.preventDefault();
+          moveSelection(0, -step);
+          return;
+        }
+        if (key === 'arrowright') {
+          e.preventDefault();
+          moveSelection(0, step);
+          return;
+        }
+        if (key === 'h') {
+          mirrorSelection('horizontal');
+          return;
+        }
+        if (key === 'v') {
+          mirrorSelection('vertical');
+          return;
+        }
+      }
+      switch (key) {
+        case 'b':
+          selectTool('draw');
+          break;
+        case 'e':
+          selectTool('erase');
+          break;
+        case 's':
+          selectTool('select');
+          break;
+        case 'w':
+          selectTool('wand');
+          break;
+        case 'g':
+          selectTool('fill');
+          break;
+        case 'l':
+          selectTool('line');
+          break;
+        case 'r':
+          selectTool('rect');
+          break;
+        case 'i':
+          selectTool('eyedrop');
+          break;
+        case '+':
+        case '=':
+          e.preventDefault();
+          zoom(4);
+          break;
+        case '-':
+        case '_':
+          e.preventDefault();
+          zoom(-4);
+          break;
+        case '0':
+          e.preventDefault();
+          fitToScreen();
+          break;
+        default:
+          return;
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [
+    fitToScreen,
+    handleRedo,
+    handleUndo,
+    zoom,
+    copySelection,
+    cutSelection,
+    enterPasteMode,
+    duplicateSelection,
+    deleteSelection,
+    deleteCellsSelection,
+    mirrorSelection,
+    moveSelection,
+    selectTool,
+    pasteMode,
+    resizeOpen,
+    knitOpen,
+  ]);
 
   const stats = useMemo(() => (doc ? computeStats(doc) : null), [doc]);
 
@@ -2153,7 +1155,6 @@ function EditorPage() {
   }
 
   const meta = CRAFT_META[doc.craft] ?? CRAFT_META.pixel;
-  const finishedSize = doc.gauge ? finishedSizeForGrid(doc.width, doc.height, doc.gauge) : null;
   const currentColor = doc.palette.find((c) => c.id === selectedColorId) ?? doc.palette[0]!;
   const slug = doc.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'chart';
   const canUndo = undoRef.current.length > 0;
@@ -2163,89 +1164,26 @@ function EditorPage() {
     ? (() => {
         const idx = doc.cells[hoverCell.row - 1]?.[hoverCell.col - 1] ?? -1;
         const color = idx >= 0 ? doc.palette[idx] : null;
-        const rowLabel = gridRowLabel(hoverCell.row, doc.height, viewOptions.startRow);
-        const colLabel = gridColLabel(hoverCell.col, doc.width, viewOptions.startCol);
-        return `Row ${rowLabel} · Col ${colLabel} — ${color ? `${color.name} (${color.symbol}) ${color.hex}` : 'empty'}`;
+        return `Row ${hoverCell.row} · Col ${hoverCell.col} — ${color ? `${color.name} (${color.symbol}) ${color.hex}` : 'empty'}`;
       })()
     : 'Hover a cell to inspect it · Alt-click picks a color';
 
   const rectSel = selection && !isCellsSelection(selection) ? selection : null;
   const cellsSel = selection && isCellsSelection(selection) ? selection : null;
-  const resolvedLayers = resolveChartLayers(doc);
-  const visibleActiveLayerId = resolvedLayers.layers.some((l) => l.id === activeLayerId)
-    ? activeLayerId
-    : resolvedLayers.activeLayerId;
-  activeLayerIdRef.current = visibleActiveLayerId;
-  const activeLayer = resolvedLayers.layers.find((l) => l.id === visibleActiveLayerId) ?? resolvedLayers.layers[resolvedLayers.layers.length - 1]!;
-
-  // Hover preview for the wand's Similar colors mode: which palette swatches are within tolerance.
-  const wandPreview = (() => {
-    if (tool !== 'wand' || wandMode !== 'similar' || !hoverCell) return null;
-    const cells = activeCellsOf(doc, visibleActiveLayerId);
-    const idx = cells[hoverCell.row - 1]?.[hoverCell.col - 1] ?? -1;
-    const color = idx >= 0 && idx < doc.palette.length ? doc.palette[idx] : null;
-    if (!color) return null;
-    const within = similarColorIds(doc.palette, color.id, wandTolerance);
-    const excluded = wandExcluded.baseId === color.id ? wandExcluded.ids : [];
-    return { color, within, excluded };
-  })();
-
-  const renderWandSwatches = () => {
-    if (wandMode !== 'similar' || !wandPreview) return null;
-    const baseId = wandPreview.color.id;
-    const excluded = wandPreview.excluded;
-    const matchedCount = wandPreview.within.filter((id) => id === baseId || !excluded.includes(id)).length;
-    return (
-      <div className="mx-1 flex shrink-0 items-center gap-1">
-        <span className="text-[11px] whitespace-nowrap text-ink-soft">Palette:</span>
-        {wandPreview.within.map((id) => {
-          const color = doc.palette.find((c) => c.id === id);
-          if (!color) return null;
-          const isBase = id === baseId;
-          const isExcluded = !isBase && excluded.includes(id);
-          return (
-            <button
-              key={id}
-              type="button"
-              disabled={isBase}
-              aria-pressed={!isExcluded}
-              aria-label={`${color.name}${isBase ? ' (base color)' : isExcluded ? ' — click to include' : ' — click to exclude'}`}
-              title={isBase ? `${color.name} (base color)` : isExcluded ? `${color.name} — click to include` : `${color.name} — click to exclude`}
-              onClick={() => {
-                if (isBase) return;
-                setWandExcluded((prev) => {
-                  const ids = prev.baseId === baseId ? prev.ids : [];
-                  const nextIds = ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id];
-                  return { baseId, ids: nextIds };
-                });
-              }}
-              className={cn(
-                'h-5 w-5 shrink-0 rounded-full border-2 transition',
-                isBase ? 'cursor-default border-ink' : 'cursor-pointer border-white shadow-sm hover:scale-110',
-                isExcluded && 'opacity-30 saturate-0',
-              )}
-              style={{ backgroundColor: color.hex }}
-            />
-          );
-        })}
-        <span className="text-[10.5px] whitespace-nowrap text-ink-soft">{matchedCount} colors</span>
-      </div>
-    );
-  };
 
   const toolHint: Record<Tool, string> = {
     draw: 'Click or drag to paint cells',
     erase: 'Click or drag to erase cells',
     select: cellsSel
       ? cellsSel.mode === 'pattern'
-        ? 'Drag a selected cell to move all matches · arrows nudge · ⌘C copy · ⌘D duplicate · ⌫ deletes · Fill recolors'
-        : 'Drag a selected cell to move them · Shift-click adds · Alt-click subtracts · ⌘C copy · ⌘D duplicate · ⌫ deletes'
+        ? 'Drag a selected cell to move all matches · arrows nudge · ⌫ deletes · Fill recolors'
+        : 'Drag a selected cell to move them · arrows nudge · H/V mirror · Rotate · Fill recolors · ⌫ deletes'
       : rectSel
         ? 'Drag inside the selection to move it · arrows nudge · H/V mirror · ⌘C copy · ⌘D duplicate'
         : pasteMode
           ? 'Click a cell to place the copied section · Esc cancels'
           : 'Drag to select a section, or click / drag the row & column numbers to select whole lines',
-    wand: 'Click a cell to select its stitches · Shift-click adds · Alt-click subtracts — pick a mode above the canvas',
+    wand: 'Click a cell to select its stitches — pick Same color, Similar colors or Connected shape above the canvas',
     fill: 'Click to flood-fill a connected area',
     line: 'Drag to draw a straight line',
     rect: 'Drag to draw a filled rectangle',
@@ -2255,16 +1193,15 @@ function EditorPage() {
   const selW = rectSel ? rectSel.col2 - rectSel.col1 + 1 : 0;
   const selH = rectSel ? rectSel.row2 - rectSel.row1 + 1 : 0;
 
-  // Live knit preview document: includes the in-progress stroke / shape on the active layer while dragging.
+  // Live knit preview document: includes the in-progress stroke / shape while dragging.
   let previewDoc: ChartRecord = doc;
   if (liveStroke && liveStroke.length > 0) {
-    const layers = cloneLayers(resolvedLayers.layers);
-    const target = layers.find((l) => l.id === visibleActiveLayerId) ?? layers[layers.length - 1]!;
+    const cells = doc.cells.map((row) => row.slice());
     for (const ch of liveStroke) {
       if (ch.row < 1 || ch.row > doc.height || ch.col < 1 || ch.col > doc.width) continue;
-      target.cells[ch.row - 1]![ch.col - 1] = ch.colorId ? doc.palette.findIndex((p) => p.id === ch.colorId) : -1;
+      cells[ch.row - 1]![ch.col - 1] = ch.colorId ? doc.palette.findIndex((p) => p.id === ch.colorId) : -1;
     }
-    previewDoc = { ...doc, cells: flattenLayers(layers, doc.width, doc.height), layers };
+    previewDoc = { ...doc, cells };
   }
 
   const selectionBarWrapCls = cn(
@@ -2272,151 +1209,14 @@ function EditorPage() {
     selectionBarVertical ? 'justify-end' : 'justify-center',
   );
   const selectionBarCardCls = cn(
-    selectionBarPinned
-      ? 'card pointer-events-auto flex min-w-0 max-w-full gap-0.5 rounded-xl border-line bg-paper/70 p-1'
-      : 'card pointer-events-auto flex min-w-0 max-w-full gap-0.5 rounded-2xl bg-cream/95 p-1.5 shadow-pop backdrop-blur',
-    selectionBarVertical
-      ? selectionBarPinned
-        ? selectionBarLabels
-          ? 'max-h-[calc(100dvh-9rem)] flex-col items-stretch overflow-y-auto max-sm:max-h-none max-sm:flex-row max-sm:items-center max-sm:overflow-x-auto max-sm:overflow-y-visible'
-          : 'flex-col items-stretch overflow-visible max-sm:flex-row max-sm:items-center max-sm:overflow-x-auto'
-        : 'flex-col items-center overflow-visible max-sm:flex-row max-sm:items-center max-sm:overflow-x-auto'
-      : selectionBarPinned
-        ? 'flex-row flex-nowrap items-center overflow-x-auto sm:flex-wrap sm:overflow-visible'
-        : 'flex-row items-center overflow-x-auto sm:overflow-visible',
+    'card pointer-events-auto flex max-w-full items-center gap-0.5 rounded-2xl bg-cream/95 p-1.5 shadow-pop backdrop-blur',
+    selectionBarVertical ? 'flex-col overflow-visible' : 'flex-row overflow-visible',
   );
 
-  const rectCoversAllCols = rectSel ? rectSel.col1 === 1 && rectSel.col2 === doc.width : false;
-  const rectCoversAllRows = rectSel ? rectSel.row1 === 1 && rectSel.row2 === doc.height : false;
-  const isRowSelection = rectCoversAllCols && !rectCoversAllRows;
-  const isColumnSelection = rectCoversAllRows && !rectCoversAllCols;
-  const showAddRow = !isColumnSelection;
-  const showAddColumn = !isRowSelection;
-  const showRotate = !isRowSelection && !isColumnSelection;
-
-  const selectionToolbar = rectSel ? (
-    <div className={selectionBarCardCls} role="toolbar" aria-label="Selection actions" aria-orientation={selectionBarVertical ? 'vertical' : 'horizontal'}>
-      <SelectionAction icon={Copy} label="Copy" hint="⌘C" showLabel={selectionBarLabels} onClick={() => copySelection()} />
-      <SelectionAction icon={Scissors} label="Cut" hint="⌘X" showLabel={selectionBarLabels} onClick={cutSelection} />
-      <SelectionAction icon={ClipboardPaste} label="Paste" hint="⌘V · paste onto the active layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode()} />
-      <SelectionAction icon={Layers} label="Paste new" hint="paste onto a new layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode(true)} />
-      <SelectionAction icon={Layers} label="New layer" hint="move selected stitches to a new layer" showLabel={selectionBarLabels} onClick={moveSelectionToNewLayer} />
-      <SelectionAction icon={CopyPlus} label="Duplicate" hint="⌘D" showLabel={selectionBarLabels} onClick={() => duplicateSelection()} />
-      <SelectionAction icon={LayoutGrid} label="Repeat" hint="tile this section across & down" showLabel={selectionBarLabels} onClick={() => setRepeatOpen(true)} />
-      <SelectionAction
-        icon={Trash2}
-        label="Delete"
-        hint={isRowSelection ? 'remove selected row(s) and shrink the chart' : isColumnSelection ? 'remove selected column(s) and shrink the chart' : '⌫'}
-        danger
-        showLabel={selectionBarLabels}
-        onClick={deleteSelection}
-      />
-      <ToolbarSep vertical={selectionBarVertical} />
-      <SelectionAction icon={FlipHorizontal2} label="Mirror H" hint="H" showLabel={selectionBarLabels} onClick={() => mirrorSelection('horizontal')} />
-      <SelectionAction icon={FlipVertical2} label="Mirror V" hint="V" showLabel={selectionBarLabels} onClick={() => mirrorSelection('vertical')} />
-      {showRotate && (
-        <>
-          <SelectionAction icon={RotateCcw} label="Rotate L" showLabel={selectionBarLabels} onClick={() => rotateSelection('ccw')} />
-          <SelectionAction icon={RotateCw} label="Rotate R" showLabel={selectionBarLabels} onClick={() => rotateSelection('cw')} />
-        </>
-      )}
-      <ToolbarSep vertical={selectionBarVertical} />
-      <SelectionAction icon={PaintBucket} label="Fill" hint={`with ${currentColor.name}`} showLabel={selectionBarLabels} onClick={fillSelection} />
-      <SelectionAction icon={Frame} label="Border" hint={`1-cell outline in ${currentColor.name}`} showLabel={selectionBarLabels} onClick={addBorder} />
-      <SelectionAction icon={Crop} label="Crop" hint="crop the chart to this section" showLabel={selectionBarLabels} onClick={cropToSelection} />
-      <SelectionAction icon={ScanSearch} label="Matches" hint="select every copy of this pattern in the chart" showLabel={selectionBarLabels} onClick={patternSelectMatches} />
-      <ToolbarSep vertical={selectionBarVertical} />
-      <SelectionAction icon={X} label="Deselect" hint="Esc" showLabel={selectionBarLabels} onClick={clearSelection} />
-      {(showAddRow || showAddColumn) && (
-        <>
-          <ToolbarSep vertical={selectionBarVertical} />
-          {showAddRow && (
-            <SelectionAction
-              icon={BetweenHorizontalStart}
-              label="Add row"
-              hint="insert a blank row above the selection"
-              showLabel={selectionBarLabels}
-              onClick={() => addRowOrColumn('row')}
-            />
-          )}
-          {showAddColumn && (
-            <>
-              <SelectionAction
-                icon={BetweenVerticalStart}
-                label="Add col left"
-                hint="insert blank column(s) left of the selection"
-                showLabel={selectionBarLabels}
-                onClick={() => addRowOrColumn('col', 'before')}
-              />
-              <SelectionAction
-                icon={BetweenVerticalEnd}
-                label="Add col right"
-                hint="insert blank column(s) right of the selection"
-                showLabel={selectionBarLabels}
-                onClick={() => addRowOrColumn('col', 'after')}
-              />
-            </>
-          )}
-        </>
-      )}
-      <ToolbarSep vertical={selectionBarVertical} />
-      <SelectionAction
-        icon={selectionBarVertical ? Rows3 : Columns3}
-        label={selectionBarVertical ? 'Horizontal layout' : 'Vertical layout'}
-        hint="switch toolbar orientation"
-        showLabel={selectionBarLabels}
-        onClick={toggleSelectionBarLayout}
-      />
-    </div>
-  ) : cellsSel ? (
-    <div className={selectionBarCardCls} role="toolbar" aria-label="Selection actions" aria-orientation={selectionBarVertical ? 'vertical' : 'horizontal'}>
-      <SelectionAction icon={Copy} label="Copy" hint="⌘C" showLabel={selectionBarLabels} onClick={() => copySelection()} />
-      <SelectionAction icon={Scissors} label="Cut" hint="⌘X" showLabel={selectionBarLabels} onClick={cutSelection} />
-      <SelectionAction icon={ClipboardPaste} label="Paste" hint="⌘V · paste onto the active layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode()} />
-      <SelectionAction icon={Layers} label="Paste new" hint="paste onto a new layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode(true)} />
-      <SelectionAction icon={CopyPlus} label="Duplicate" hint="⌘D" showLabel={selectionBarLabels} onClick={() => duplicateSelection()} />
-      <ToolbarSep vertical={selectionBarVertical} />
-      {(cellsSel.mode === 'color' || cellsSel.mode === 'similar') && (
-        <SelectionAction
-          icon={Wand2}
-          label={cellsSel.mode === 'similar' ? 'Exact only' : 'Add similar'}
-          hint="also select palette colors close to this one"
-          active={cellsSel.mode === 'similar'}
-          showLabel={selectionBarLabels}
-          onClick={toggleSimilarCells}
-        />
-      )}
-      {cellsSel.mode !== 'pattern' && (
-        <>
-          <SelectionAction icon={FlipHorizontal2} label="Mirror H" hint="H" showLabel={selectionBarLabels} onClick={() => mirrorSelection('horizontal')} />
-          <SelectionAction icon={FlipVertical2} label="Mirror V" hint="V" showLabel={selectionBarLabels} onClick={() => mirrorSelection('vertical')} />
-          <SelectionAction icon={RotateCcw} label="Rotate L" showLabel={selectionBarLabels} onClick={() => transformCellsSelection('rotate-ccw')} />
-          <SelectionAction icon={RotateCw} label="Rotate R" showLabel={selectionBarLabels} onClick={() => transformCellsSelection('rotate-cw')} />
-          <ToolbarSep vertical={selectionBarVertical} />
-        </>
-      )}
-      <SelectionAction icon={PaintBucket} label="Fill" hint={`with ${currentColor.name}`} showLabel={selectionBarLabels} onClick={fillCellsSelection} />
-      <SelectionAction icon={Layers} label="New layer" hint="move selected stitches to a new layer" showLabel={selectionBarLabels} onClick={moveSelectionToNewLayer} />
-      <SelectionAction icon={Crop} label="Crop" hint="crop the chart to these cells" showLabel={selectionBarLabels} onClick={cropCellsSelection} />
-      <SelectionAction icon={Trash2} label="Delete" hint="⌫" danger showLabel={selectionBarLabels} onClick={deleteCellsSelection} />
-      <ToolbarSep vertical={selectionBarVertical} />
-      <SelectionAction icon={X} label="Deselect" hint="Esc" showLabel={selectionBarLabels} onClick={clearSelection} />
-      <ToolbarSep vertical={selectionBarVertical} />
-      <SelectionAction
-        icon={selectionBarVertical ? Rows3 : Columns3}
-        label={selectionBarVertical ? 'Horizontal layout' : 'Vertical layout'}
-        hint="switch toolbar orientation"
-        showLabel={selectionBarLabels}
-        onClick={toggleSelectionBarLayout}
-      />
-    </div>
-  ) : null;
-
   return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-paper text-ink">
+    <div className="flex h-screen flex-col overflow-hidden bg-paper text-ink">
       {/* Header */}
-      <header className="flex shrink-0 flex-col border-b border-line bg-cream">
-        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1 sm:h-14 sm:flex-nowrap sm:gap-2 sm:px-3 sm:py-0">
+      <header className="flex h-14 shrink-0 items-center gap-1.5 border-b border-line bg-cream px-2.5 sm:gap-2 sm:px-3">
         <Link to="/" className="icon-btn qtip" aria-label="Back to all charts" data-tip="Back to all charts">
           <ArrowLeft className="h-4 w-4" />
         </Link>
@@ -2440,22 +1240,6 @@ function EditorPage() {
         <span className="hidden rounded-full bg-ink/6 px-2.5 py-1 text-[11px] font-semibold text-ink-soft lg:inline-flex">
           {doc.width}×{doc.height}
         </span>
-        <span
-          className="hidden max-w-[180px] truncate rounded-full bg-ink/6 px-2.5 py-1 text-[11px] font-semibold text-ink-soft md:inline-flex"
-          title={`Active layer: ${activeLayer.name}`}
-        >
-          Layer: {activeLayer.name}
-          {activeLayer.locked ? ' · locked' : ''}
-          {!activeLayer.visible ? ' · hidden' : ''}
-        </span>
-        {finishedSize && (
-          <span
-            className="hidden rounded-full bg-teal-soft px-2.5 py-1 text-[11px] font-semibold text-teal-dark xl:inline-flex"
-            title="Finished size calculated from your swatch gauge"
-          >
-            {formatFinishedSize(finishedSize)}
-          </span>
-        )}
         <span className="ml-0.5 hidden items-center gap-1 text-[11px] font-medium text-ink-soft sm:inline-flex">
           {saving ? (
             <>
@@ -2468,7 +1252,7 @@ function EditorPage() {
           )}
         </span>
 
-        <div className="ml-auto flex min-w-0 items-center gap-0.5 sm:gap-1">
+        <div className="ml-auto flex items-center gap-0.5 sm:gap-1">
           <button type="button" onClick={handleUndo} disabled={!canUndo} className="icon-btn qtip" data-tip="Undo · ⌘Z" aria-label="Undo">
             <Undo2 className="h-4 w-4" />
           </button>
@@ -2476,22 +1260,10 @@ function EditorPage() {
             <Redo2 className="h-4 w-4" />
           </button>
           <span className="mx-0.5 hidden h-5 w-px bg-line sm:block" />
-          <button type="button" onClick={() => setInstructionsOpen(true)} className="icon-btn qtip hidden sm:inline-flex" data-tip="Written instructions" aria-label="Written instructions">
+          <button type="button" onClick={() => setInstructionsOpen(true)} className="icon-btn qtip" data-tip="Written instructions" aria-label="Written instructions">
             <FileText className="h-4 w-4" />
           </button>
-          <button type="button" onClick={() => setCheckOpen(true)} className="icon-btn qtip hidden sm:inline-flex" data-tip="Pattern check" aria-label="Pattern check">
-            <ListChecks className="h-4 w-4" />
-          </button>
-          <Link
-            to="/make/$chartId"
-            params={{ chartId: doc.id }}
-            className="btn btn-outline hidden h-9 px-2.5 py-2 text-[12px] md:inline-flex"
-            title="Open make mode — follow the chart row by row"
-          >
-            <Hand className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Make</span>
-          </Link>
-          <button type="button" onClick={() => setHistoryOpen(true)} className="icon-btn qtip relative hidden sm:inline-flex" data-tip="Version history" aria-label="Version history">
+          <button type="button" onClick={() => setHistoryOpen(true)} className="icon-btn qtip relative" data-tip="Version history" aria-label="Version history">
             <History className="h-4 w-4" />
             <span className="absolute -top-0.5 -right-0.5 rounded-full bg-ink px-1 text-[9px] leading-4 font-bold text-cream">{doc.version}</span>
           </button>
@@ -2502,7 +1274,7 @@ function EditorPage() {
               setLivePreview(next);
               window.setTimeout(() => fitToScreen(), 90);
             }}
-            className={cn('icon-btn qtip hidden sm:inline-flex', livePreviewOpen && 'bg-ink/8 text-ink')}
+            className={cn('icon-btn qtip', livePreviewOpen && 'bg-ink/8 text-ink')}
             data-tip={livePreviewOpen ? 'Hide live preview' : 'Show live preview'}
             aria-label="Toggle live preview"
             aria-pressed={livePreviewOpen}
@@ -2516,7 +1288,7 @@ function EditorPage() {
               setExportOpen(false);
               setArrangeOpen(false);
             }}
-            className="icon-btn qtip hidden sm:inline-flex"
+            className="icon-btn qtip"
             data-tip="Knit preview"
             aria-label="Knit preview"
           >
@@ -2524,42 +1296,14 @@ function EditorPage() {
           </button>
           <button
             type="button"
-            onClick={() => setHelpOpen(true)}
-            className="icon-btn qtip"
-            data-tip="Keyboard shortcuts · ?"
-            aria-label="Keyboard shortcuts"
-          >
-            <Keyboard className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
             onClick={() => setShowPanel((v) => !v)}
             className={cn('icon-btn qtip', showPanel && 'bg-ink/8 text-ink')}
-            data-tip={showPanel ? 'Hide details panel' : 'Show details panel'}
-            aria-label="Toggle details panel"
+            data-tip={showPanel ? 'Hide palette panel' : 'Show palette panel'}
+            aria-label="Toggle palette panel"
             aria-pressed={showPanel}
           >
             <PanelRight className="h-4 w-4" />
           </button>
-
-          <EditorViewMenu
-            open={viewOpen}
-            onOpenChange={(next) => {
-              setViewOpen(next);
-              if (next) {
-                setArrangeOpen(false);
-                setExportOpen(false);
-              }
-            }}
-            options={viewOptions}
-            onChange={updateViewOptions}
-            showSymbols={showSymbols}
-            onShowSymbolsChange={setShowSymbols}
-            selectionBarPinned={selectionBarPinned}
-            onSelectionBarPinnedChange={setSelectionBarPinned}
-            selectionBarLabels={selectionBarLabels}
-            onSelectionBarLabelsChange={setSelectionBarLabels}
-          />
 
           {/* Arrange menu — whole-chart transforms */}
           <div className="relative ml-0.5">
@@ -2568,10 +1312,9 @@ function EditorPage() {
               onClick={() => {
                 setArrangeOpen((v) => !v);
                 setExportOpen(false);
-                setViewOpen(false);
               }}
               className={cn(
-                'inline-flex h-9 shrink-0 items-center gap-1 rounded-xl px-2.5 text-[12px] font-semibold transition cursor-pointer',
+                'inline-flex h-9 items-center gap-1 rounded-xl px-2.5 text-[12px] font-semibold transition cursor-pointer',
                 arrangeOpen ? 'bg-ink text-cream' : 'text-ink-soft hover:bg-ink/5 hover:text-ink',
               )}
               aria-haspopup="menu"
@@ -2586,7 +1329,7 @@ function EditorPage() {
             {arrangeOpen && (
               <>
                 <div className="fixed inset-0 z-30" onClick={() => setArrangeOpen(false)} />
-                <div className="animate-pop fixed inset-x-2 top-16 z-40 mt-0 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:max-h-none sm:w-64">
+                <div className="animate-pop absolute right-0 z-40 mt-2 w-64 rounded-2xl border border-line bg-cream p-1.5 shadow-pop">
                   <div className="px-2.5 pt-1.5 pb-1 text-[10px] font-semibold tracking-[0.1em] text-ink-soft uppercase">Whole chart</div>
                   <ArrangeItem
                     icon={FlipHorizontal2}
@@ -2610,7 +1353,7 @@ function EditorPage() {
                     onClick={() => {
                       setArrangeOpen(false);
                       setSelection(null);
-                      applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'ccw', allLayers: true }], 'Rotate left');
+                      applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'ccw' }], 'Rotate left');
                     }}
                   />
                   <ArrangeItem
@@ -2619,38 +1362,20 @@ function EditorPage() {
                     onClick={() => {
                       setArrangeOpen(false);
                       setSelection(null);
-                      applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'cw', allLayers: true }], 'Rotate right');
-                    }}
-                  />
-                  <ArrangeItem
-                    icon={Move}
-                    label="Move whole chart…"
-                    onClick={() => {
-                      setArrangeOpen(false);
-                      setShiftOpen(true);
+                      applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'cw' }], 'Rotate right');
                     }}
                   />
                   <div className="my-1 h-px bg-line" />
                   <ArrangeItem
                     icon={Scaling}
-                    label="Rows, columns & canvas size…"
+                    label="Canvas size & borders…"
                     onClick={() => {
                       setArrangeOpen(false);
                       setResizeOpen(true);
                     }}
                   />
-                  <ArrangeItem
-                    icon={ImageIcon}
-                    label="Import from image…"
-                    onClick={() => {
-                      setArrangeOpen(false);
-                      setImportError(null);
-                      setImportPending(false);
-                      setImportOpen(true);
-                    }}
-                  />
                   <div className="px-3 pt-1.5 pb-1 text-[10.5px] leading-relaxed text-ink-soft">
-                    Rotation is anchored top-left and cell moves clip at the canvas edge — use Rows, columns &amp; canvas size… to make room.
+                    Chart rotation is anchored top-left — on non-square grids the overflow is clipped.
                   </div>
                 </div>
               </>
@@ -2663,9 +1388,8 @@ function EditorPage() {
               onClick={() => {
                 setExportOpen((v) => !v);
                 setArrangeOpen(false);
-                setViewOpen(false);
               }}
-              className="btn btn-dark shrink-0 px-3 py-2 text-[12.5px]"
+              className="btn btn-dark px-3 py-2 text-[12.5px]"
               aria-haspopup="menu"
               aria-expanded={exportOpen}
             >
@@ -2676,22 +1400,7 @@ function EditorPage() {
             {exportOpen && (
               <>
                 <div className="fixed inset-0 z-30" onClick={() => setExportOpen(false)} />
-                <div className="animate-pop fixed inset-x-2 top-16 z-40 mt-0 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:max-h-none sm:w-72">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExportOpen(false);
-                      setExportDialogOpen(true);
-                    }}
-                    className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-paper cursor-pointer"
-                  >
-                    <SlidersHorizontal className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
-                    <span>
-                      <span className="block text-[13px] font-semibold">Customize &amp; split export…</span>
-                      <span className="block text-[11px] text-ink-soft">Border darkness, grid, options &amp; print pages</span>
-                    </span>
-                  </button>
-                  <div className="my-1 h-px bg-line" />
+                <div className="animate-pop absolute right-0 z-40 mt-2 w-72 rounded-2xl border border-line bg-cream p-1.5 shadow-pop">
                   <div className="px-2.5 pt-1.5 pb-1 text-[10px] font-semibold tracking-[0.1em] text-ink-soft uppercase">Chart files</div>
                   <a
                     href={renderUrl(doc.id, { download: true, cellSize: 32, title: true })}
@@ -2726,52 +1435,7 @@ function EditorPage() {
                       <span className="block text-[11px] text-ink-soft">Scales to any size</span>
                     </span>
                   </a>
-                  <a
-                    href={renderUrl(doc.id, { download: true, format: 'pdf', cellSize: 32, title: true })}
-                    onClick={() => setExportOpen(false)}
-                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
-                  >
-                    <FileText className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
-                    <span>
-                      <span className="block text-[13px] font-semibold">Printable pattern sheet · PDF</span>
-                      <span className="block text-[11px] text-ink-soft">Vector chart + legend, ready for A4 / Letter</span>
-                    </span>
-                  </a>
-                  <a
-                    href={renderUrl(doc.id, { download: true, format: 'xlsx', symbols: true })}
-                    onClick={() => setExportOpen(false)}
-                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
-                  >
-                    <FileText className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
-                    <span>
-                      <span className="block text-[13px] font-semibold">Colored spreadsheet · XLSX</span>
-                      <span className="block text-[11px] text-ink-soft">Chart + legend sheets for Excel / Numbers / Sheets</span>
-                    </span>
-                  </a>
-                  <a
-                    href={renderUrl(doc.id, { download: true, format: 'docx', title: true })}
-                    onClick={() => setExportOpen(false)}
-                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
-                  >
-                    <FileText className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
-                    <span>
-                      <span className="block text-[13px] font-semibold">Pattern document · DOCX</span>
-                      <span className="block text-[11px] text-ink-soft">Chart image, legend and written rows in Word</span>
-                    </span>
-                  </a>
                   <div className="my-1 h-px bg-line" />
-                  <a
-                    href={offlineChartUrl(doc.id)}
-                    download={`${slug}-offline.html`}
-                    onClick={() => setExportOpen(false)}
-                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
-                  >
-                    <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
-                    <span>
-                      <span className="block text-[13px] font-semibold">Offline chart · HTML</span>
-                      <span className="block text-[11px] text-ink-soft">Interactive Make mode + pattern sheet, no internet needed</span>
-                    </span>
-                  </a>
                   <a
                     href={instructionsUrl(doc.id, 'markdown')}
                     download={`${slug}-instructions.md`}
@@ -2813,18 +1477,12 @@ function EditorPage() {
             )}
           </div>
         </div>
-        </div>
-        {selectionToolbar && selectionBarPinned && (
-          <div className="flex max-w-full items-start justify-start overflow-hidden border-t border-line/70 bg-cream px-2 py-1.5 sm:justify-center sm:px-3">
-            {selectionToolbar}
-          </div>
-        )}
       </header>
 
       {/* Editor body */}
       <div className="relative flex min-h-0 flex-1">
-        {/* Left tools (tablet / desktop) */}
-        <div className="hidden w-[54px] shrink-0 flex-col items-center gap-1 border-r border-line bg-cream py-3 sm:flex">
+        {/* Left tools */}
+        <div className="flex w-[54px] shrink-0 flex-col items-center gap-1 border-r border-line bg-cream py-3">
           {TOOLS.map((t) => (
             <button
               key={t.id}
@@ -2839,10 +1497,10 @@ function EditorPage() {
             </button>
           ))}
           <span className="my-1.5 h-px w-7 bg-line" />
-          <button type="button" onClick={() => zoom(1)} className="tool-btn qtip qtip-right" data-tip="Zoom in · +" aria-label="Zoom in">
+          <button type="button" onClick={() => zoom(4)} className="tool-btn qtip qtip-right" data-tip="Zoom in · +" aria-label="Zoom in">
             <ZoomIn className="h-[18px] w-[18px]" strokeWidth={2.1} />
           </button>
-          <button type="button" onClick={() => zoom(-1)} className="tool-btn qtip qtip-right" data-tip="Zoom out · −" aria-label="Zoom out">
+          <button type="button" onClick={() => zoom(-4)} className="tool-btn qtip qtip-right" data-tip="Zoom out · −" aria-label="Zoom out">
             <ZoomOut className="h-[18px] w-[18px]" strokeWidth={2.1} />
           </button>
           <button type="button" onClick={fitToScreen} className="tool-btn qtip qtip-right" data-tip="Fit to screen · 0" aria-label="Fit to screen">
@@ -2861,44 +1519,111 @@ function EditorPage() {
           </button>
         </div>
 
-        {/* Palette rail — the single palette on every screen size */}
-        <PaletteRail
-          orientation="vertical"
-          doc={doc}
-          stats={stats}
-          selectedColorId={currentColor.id}
-          onSelectColor={setSelectedColorId}
-          onOps={applyOpsAndSave}
-          onSelectColorStitches={handlePaletteSelectColor}
-        />
+        {/* Quick palette strip */}
+        <div className="thin-scroll flex w-[52px] shrink-0 flex-col items-center gap-2 overflow-y-auto border-r border-line bg-cream/70 py-3">
+          {doc.palette.map((color) => {
+            const selected = color.id === currentColor.id;
+            return (
+              <button
+                key={color.id}
+                type="button"
+                onClick={() => setSelectedColorId(color.id)}
+                title={`${color.name} (${color.symbol})`}
+                aria-label={`Select ${color.name}`}
+                aria-pressed={selected}
+                className={cn(
+                  'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[11px] font-bold ring-1 ring-black/10 transition-all cursor-pointer hover:scale-105',
+                  selected && 'scale-105 shadow-soft ring-2 ring-ink ring-offset-2 ring-offset-cream',
+                )}
+                style={{ background: color.hex, color: contrastText(color.hex) }}
+              >
+                {color.symbol}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => {
+              setShowPanel(true);
+              setAddingColor(true);
+            }}
+            title="Add a color"
+            aria-label="Add a color"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-dashed border-line-strong text-ink-soft transition hover:border-ink/40 hover:bg-white hover:text-ink cursor-pointer"
+          >
+            <Plus className="h-4 w-4" />
+          </button>
+        </div>
 
         {/* Canvas viewport */}
-        <div className="relative flex min-w-0 flex-1 flex-col">
-          <div
-            ref={viewportRef}
-            className={cn(
-              'editor-bg overscroll-contain relative min-h-0 flex-1 touch-none overflow-auto',
-              spaceHeld && 'select-none',
-              spaceHeld && !panning && '[&_canvas]:!cursor-grab',
-              panning && '[&_canvas]:!cursor-grabbing',
-            )}
-            onPointerDownCapture={handleViewportPointerDownCapture}
-            onPointerMoveCapture={handleViewportPointerMoveCapture}
-            onPointerUpCapture={handleViewportPointerEndCapture}
-            onPointerCancelCapture={handleViewportPointerEndCapture}
-            onPointerMove={handleViewportPointerMove}
-            onPointerUp={finishViewportPan}
-            onPointerCancel={finishViewportPan}
-            onLostPointerCapture={() => {
-              if (panRef.current) {
-                panRef.current = null;
-                setPanning(false);
-              }
-            }}
-          >
-          {selectionToolbar && !selectionBarPinned && (
+        <div ref={viewportRef} className="editor-bg relative min-w-0 flex-1 overflow-auto">
+          {/* Contextual toolbar — rectangular selection (icon-only; horizontal or vertical) */}
+          {rectSel && (
             <div className={selectionBarWrapCls} style={{ height: 0 }}>
-              {selectionToolbar}
+              <div className={selectionBarCardCls} role="toolbar" aria-label="Selection actions" aria-orientation={selectionBarVertical ? 'vertical' : 'horizontal'}>
+                <SelectionAction icon={Copy} label="Copy" hint="⌘C" onClick={() => copySelection()} />
+                <SelectionAction icon={Scissors} label="Cut" hint="⌘X" onClick={cutSelection} />
+                <SelectionAction icon={ClipboardPaste} label="Paste" hint="⌘V" disabled={!clipboard} onClick={enterPasteMode} />
+                <SelectionAction icon={CopyPlus} label="Duplicate" hint="⌘D" onClick={duplicateSelection} />
+                <SelectionAction icon={Trash2} label="Delete" hint="⌫" danger onClick={deleteSelection} />
+                <ToolbarSep vertical={selectionBarVertical} />
+                <SelectionAction icon={FlipHorizontal2} label="Mirror H" hint="H" onClick={() => mirrorSelection('horizontal')} />
+                <SelectionAction icon={FlipVertical2} label="Mirror V" hint="V" onClick={() => mirrorSelection('vertical')} />
+                <SelectionAction icon={RotateCcw} label="Rotate L" onClick={() => rotateSelection('ccw')} />
+                <SelectionAction icon={RotateCw} label="Rotate R" onClick={() => rotateSelection('cw')} />
+                <ToolbarSep vertical={selectionBarVertical} />
+                <SelectionAction icon={PaintBucket} label="Fill" hint={`with ${currentColor.name}`} onClick={fillSelection} />
+                <SelectionAction icon={Frame} label="Border" hint={`1-cell outline in ${currentColor.name}`} onClick={addBorder} />
+                <SelectionAction icon={Crop} label="Crop" hint="crop the chart to this section" onClick={cropToSelection} />
+                <SelectionAction icon={ScanSearch} label="Matches" hint="select every copy of this pattern in the chart" onClick={patternSelectMatches} />
+                <ToolbarSep vertical={selectionBarVertical} />
+                <SelectionAction icon={X} label="Deselect" hint="Esc" onClick={clearSelection} />
+                <ToolbarSep vertical={selectionBarVertical} />
+                <SelectionAction
+                  icon={selectionBarVertical ? Rows3 : Columns3}
+                  label={selectionBarVertical ? 'Horizontal layout' : 'Vertical layout'}
+                  hint="switch toolbar orientation"
+                  onClick={toggleSelectionBarLayout}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Contextual toolbar — pixel-set selection (color / similar shades / connected shape / pattern matches) */}
+          {cellsSel && (
+            <div className={selectionBarWrapCls} style={{ height: 0 }}>
+              <div className={selectionBarCardCls} role="toolbar" aria-label="Selection actions" aria-orientation={selectionBarVertical ? 'vertical' : 'horizontal'}>
+                {(cellsSel.mode === 'color' || cellsSel.mode === 'similar') && (
+                  <SelectionAction
+                    icon={Wand2}
+                    label={cellsSel.mode === 'similar' ? 'Exact only' : 'Add similar'}
+                    hint="also select palette colors close to this one"
+                    active={cellsSel.mode === 'similar'}
+                    onClick={toggleSimilarCells}
+                  />
+                )}
+                {cellsSel.mode !== 'pattern' && (
+                  <>
+                    <SelectionAction icon={FlipHorizontal2} label="Mirror H" hint="H" onClick={() => mirrorSelection('horizontal')} />
+                    <SelectionAction icon={FlipVertical2} label="Mirror V" hint="V" onClick={() => mirrorSelection('vertical')} />
+                    <SelectionAction icon={RotateCcw} label="Rotate L" onClick={() => transformCellsSelection('rotate-ccw')} />
+                    <SelectionAction icon={RotateCw} label="Rotate R" onClick={() => transformCellsSelection('rotate-cw')} />
+                    <ToolbarSep vertical={selectionBarVertical} />
+                  </>
+                )}
+                <SelectionAction icon={PaintBucket} label="Fill" hint={`with ${currentColor.name}`} onClick={fillCellsSelection} />
+                <SelectionAction icon={Crop} label="Crop" hint="crop the chart to these cells" onClick={cropCellsSelection} />
+                <SelectionAction icon={Trash2} label="Delete" hint="⌫" danger onClick={deleteCellsSelection} />
+                <ToolbarSep vertical={selectionBarVertical} />
+                <SelectionAction icon={X} label="Deselect" hint="Esc" onClick={clearSelection} />
+                <ToolbarSep vertical={selectionBarVertical} />
+                <SelectionAction
+                  icon={selectionBarVertical ? Rows3 : Columns3}
+                  label={selectionBarVertical ? 'Horizontal layout' : 'Vertical layout'}
+                  hint="switch toolbar orientation"
+                  onClick={toggleSelectionBarLayout}
+                />
+              </div>
             </div>
           )}
 
@@ -2929,25 +1654,8 @@ function EditorPage() {
                     {label}
                   </button>
                 ))}
-                {wandMode === 'similar' && (
-                  <label className="flex shrink-0 items-center gap-1.5 rounded-lg bg-white/75 px-2 py-1 text-[11px] font-semibold text-ink-soft">
-                    Tolerance
-                    <input
-                      type="range"
-                      min={0}
-                      max={SIMILAR_COLOR_MAX}
-                      step={1}
-                      value={wandTolerance}
-                      onChange={(e) => setWandTolerance(Number(e.target.value))}
-                      aria-label="Color similarity tolerance"
-                      className="h-1 w-20 cursor-pointer accent-[#0f766e]"
-                    />
-                    <span className="w-5 text-right tabular-nums text-ink">{wandTolerance}</span>
-                  </label>
-                )}
-                {renderWandSwatches()}
-                <span className="mx-1.5 hidden shrink-0 text-[11px] whitespace-nowrap text-ink-soft lg:inline">
-                  Click a cell · Shift-click adds · Alt-click subtracts
+                <span className="mx-1.5 hidden shrink-0 text-[11px] whitespace-nowrap text-ink-soft md:inline">
+                  Click a cell to select matching stitches
                 </span>
               </div>
             </div>
@@ -2959,8 +1667,7 @@ function EditorPage() {
               <div className="card pointer-events-auto flex max-w-full items-center gap-3 overflow-x-auto rounded-2xl bg-ink px-4 py-2.5 text-cream shadow-pop">
                 <ClipboardPaste className="h-4 w-4 shrink-0 text-butter" />
                 <span className="text-[12.5px] font-semibold whitespace-nowrap">
-                  Click a cell to place the copied{' '}
-                  {clipboard.mask ? `${clipboard.mask.length} ${clipboard.mask.length === 1 ? 'cell' : 'cells'}` : `${clipboard.width}×${clipboard.height} section`}
+                  Click a cell to place the copied {clipboard.width}×{clipboard.height} section
                 </span>
                 <span className="hidden text-[11px] whitespace-nowrap text-cream/65 md:inline">anchored at its top-left corner</span>
                 <button
@@ -2974,18 +1681,16 @@ function EditorPage() {
             </div>
           )}
 
-          <div className="flex min-h-full w-max min-w-full items-center justify-center p-3 sm:p-6 lg:p-8">
+          <div className="flex min-h-full w-max min-w-full items-center justify-center p-6 sm:p-8">
             <EditorCanvas
               doc={doc}
               cellSize={cellSize}
               tool={tool}
               colorId={currentColor.id}
               showSymbols={showSymbols}
-              view={viewOptions}
               selection={selection}
               paste={pasteMode ? clipboard : null}
               wandMode={wandMode}
-              activeLayerId={visibleActiveLayerId}
               onOps={applyOpsAndSave}
               onPickColor={handlePickColor}
               onHover={setHoverCell}
@@ -2994,7 +1699,6 @@ function EditorPage() {
               onPasteAt={handlePasteAt}
               onColorWand={handleColorWand}
               onLiveStroke={setLiveStroke}
-              gestureActive={pinching}
             />
           </div>
 
@@ -3012,55 +1716,6 @@ function EditorPage() {
               </div>
             </div>
           )}
-          </div>
-
-          {/* Mobile bottom toolbox — fixed at the bottom, two non-scrolling rows */}
-          <div
-            className="flex shrink-0 flex-col gap-1 border-t border-line bg-cream px-2 py-1.5 sm:hidden"
-            style={{ paddingBottom: 'max(0.375rem, env(safe-area-inset-bottom))' }}
-          >
-            <div className="grid grid-cols-12 items-center gap-0.5">
-              {TOOLS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => selectTool(t.id)}
-                  aria-label={t.label}
-                  aria-pressed={tool === t.id}
-                  className={cn('tool-btn h-9 w-full min-w-0 rounded-lg px-0', tool === t.id && 'tool-btn-active')}
-                >
-                  <t.icon className="h-4 w-4" strokeWidth={2.1} />
-                </button>
-              ))}
-              <button type="button" onClick={() => zoom(1)} className="tool-btn h-9 w-full min-w-0 rounded-lg px-0" aria-label="Zoom in">
-                <ZoomIn className="h-4 w-4" strokeWidth={2.1} />
-              </button>
-              <button type="button" onClick={() => zoom(-1)} className="tool-btn h-9 w-full min-w-0 rounded-lg px-0" aria-label="Zoom out">
-                <ZoomOut className="h-4 w-4" strokeWidth={2.1} />
-              </button>
-              <button type="button" onClick={fitToScreen} className="tool-btn h-9 w-full min-w-0 rounded-lg px-0" aria-label="Fit to screen">
-                <Maximize2 className="h-4 w-4" strokeWidth={2.1} />
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSymbols((v) => !v)}
-                className={cn('tool-btn h-9 w-full min-w-0 rounded-lg px-0', showSymbols && 'tool-btn-active')}
-                aria-label="Toggle symbols"
-                aria-pressed={showSymbols}
-              >
-                <Type className="h-4 w-4" strokeWidth={2.2} />
-              </button>
-            </div>
-            <PaletteRail
-              orientation="horizontal"
-              doc={doc}
-              stats={stats}
-              selectedColorId={currentColor.id}
-              onSelectColor={setSelectedColorId}
-              onOps={applyOpsAndSave}
-              onSelectColorStitches={handlePaletteSelectColor}
-            />
-          </div>
         </div>
 
         {/* Docked live knit preview — updates as you draw */}
@@ -3082,36 +1737,18 @@ function EditorPage() {
 
         {/* Right panel */}
         {showPanel && (
-          <aside className="thin-scroll absolute top-0 right-0 bottom-0 z-20 w-[min(300px,88vw)] shrink-0 overflow-y-auto border-l border-line bg-cream shadow-pop lg:static lg:z-auto lg:w-[300px] lg:shadow-none">
-            <SidebarAccordion
-              storageKey="layers"
-              title="Layers"
-              icon={Layers}
-              badge={`${resolvedLayers.layers.length}`}
-              defaultOpen
-            >
-              <LayersPanel
-                doc={doc}
-                activeLayerId={visibleActiveLayerId}
-                onSelectLayer={selectLayer}
-                onOps={applyOpsAndSave}
-                embedded
-              />
-            </SidebarAccordion>
-            <SidebarAccordion storageKey="swatch" title="Swatch & finished size" icon={Ruler} badge={doc.gauge ? 'On' : 'Off'}>
-              <GaugeSettingCard
-                value={doc.gauge ?? null}
-                cols={doc.width}
-                rows={doc.height}
-                title=""
-                description=""
-                embedded
-                onSave={saveGauge}
-              />
-            </SidebarAccordion>
-            <SidebarAccordion storageKey="inspector" title="Stats & agent" icon={Sparkles} badge={`${stats.totalStitches} st`}>
-              <InspectorPanel doc={doc} stats={stats} onCopyAgentPrompt={() => void copyAgentPrompt()} embedded />
-            </SidebarAccordion>
+          <aside className="thin-scroll absolute top-0 right-0 bottom-0 z-20 w-[300px] shrink-0 overflow-y-auto border-l border-line bg-cream shadow-pop lg:static lg:z-auto lg:shadow-none">
+            <PalettePanel
+              doc={doc}
+              stats={stats}
+              selectedColorId={currentColor.id}
+              addingColor={addingColor}
+              onSelectColor={setSelectedColorId}
+              onOps={applyOpsAndSave}
+              onAddingColorChange={setAddingColor}
+              onCopyAgentPrompt={() => void copyAgentPrompt()}
+              onSelectColorStitches={handlePaletteSelectColor}
+            />
           </aside>
         )}
       </div>
@@ -3121,7 +1758,7 @@ function EditorPage() {
         <span className="truncate">
           {rectSel ? (
             <span>
-              <span className="font-semibold text-ink">Selection</span> · {selW} × {selH} · r{gridRowLabel(rectSel.row1, doc.height, viewOptions.startRow)} c{gridColLabel(rectSel.col1, doc.width, viewOptions.startCol)} → r{gridRowLabel(rectSel.row2, doc.height, viewOptions.startRow)} c{gridColLabel(rectSel.col2, doc.width, viewOptions.startCol)}
+              <span className="font-semibold text-ink">Selection</span> · {selW} × {selH} · r{rectSel.row1} c{rectSel.col1} → r{rectSel.row2} c{rectSel.col2}
             </span>
           ) : cellsSel ? (
             <span>
@@ -3133,17 +1770,9 @@ function EditorPage() {
           <span className="hidden text-ink-soft/60 md:inline"> · {toolHint[tool]}</span>
         </span>
         <span className="hidden shrink-0 items-center gap-2.5 sm:flex">
-          <span title="Active layer">layer {activeLayer.name}</span>
-          <span className="text-ink-soft/40">·</span>
           <span>
             {doc.width}×{doc.height}
           </span>
-          {finishedSize && (
-            <>
-              <span className="text-ink-soft/40">·</span>
-              <span className="font-semibold text-teal-dark">{formatFinishedSize(finishedSize)}</span>
-            </>
-          )}
           <span className="text-ink-soft/40">·</span>
           <span>{stats.totalStitches} stitches</span>
           <span className="text-ink-soft/40">·</span>
@@ -3158,12 +1787,6 @@ function EditorPage() {
       <InstructionsDrawer
         open={instructionsOpen}
         onClose={() => setInstructionsOpen(false)}
-        doc={doc}
-        onDocChange={applyDoc}
-      />
-      <PatternCheckDrawer
-        open={checkOpen}
-        onClose={() => setCheckOpen(false)}
         chartId={doc.id}
         title={doc.title}
         version={doc.version}
@@ -3177,52 +1800,12 @@ function EditorPage() {
         onError={(m) => notify(m, 'error')}
       />
       <ResizeDialog open={resizeOpen} onClose={() => setResizeOpen(false)} doc={doc} onApply={resizeAndSave} />
-      <ShiftChartDialog
-        open={shiftOpen}
-        onClose={() => setShiftOpen(false)}
-        width={doc.width}
-        height={doc.height}
-        onApply={(dRow, dCol, label) => {
-          setSelection(null);
-          setPasteMode(false);
-          applyOpsAndSave([{ type: 'shift', dRow, dCol }], label);
-        }}
-      />
-      <RepeatDialog
-        open={repeatOpen}
-        onClose={() => setRepeatOpen(false)}
-        selection={rectSel}
-        chartWidth={doc.width}
-        chartHeight={doc.height}
-        onApply={repeatSelection}
-      />
-      <ImportImageDialog
-        open={importOpen}
-        onClose={() => {
-          setImportOpen(false);
-          setImportPending(false);
-          setImportError(null);
-        }}
-        craft={doc.craft}
-        palette={doc.palette}
-        gauge={doc.gauge ?? null}
-        pending={importPending}
-        error={importError}
-        onApply={importImageIntoChart}
-      />
-      <ExportDialog open={exportDialogOpen} onClose={() => setExportDialogOpen(false)} doc={doc} selection={rectSel} />
       <KnitPreviewModal
         open={knitOpen}
         onClose={() => setKnitOpen(false)}
         doc={doc}
         garment={knitGarment}
         onGarmentChange={setKnitGarment}
-      />
-      <ShortcutsHelpDialog
-        open={helpOpen}
-        onClose={() => setHelpOpen(false)}
-        groups={editorShortcutGroups}
-        subtitle="Chart editor shortcuts, mouse actions and trackpad gestures."
       />
 
       {toast && (
@@ -3248,7 +1831,6 @@ function SelectionAction({
   disabled,
   danger,
   active,
-  showLabel,
 }: {
   icon: typeof Copy;
   label: string;
@@ -3257,21 +1839,17 @@ function SelectionAction({
   disabled?: boolean;
   danger?: boolean;
   active?: boolean;
-  showLabel?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled}
-      data-tip={showLabel ? undefined : hint ? `${label} · ${hint}` : label}
-      title={showLabel ? (hint ? `${label} · ${hint}` : label) : undefined}
+      data-tip={hint ? `${label} · ${hint}` : label}
       aria-label={label}
       aria-pressed={active}
       className={cn(
-        showLabel
-          ? 'inline-flex h-8 shrink-0 items-center justify-start gap-1.5 rounded-lg px-2 text-[11.5px] font-semibold whitespace-nowrap transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed'
-          : 'qtip qtip-immediate inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed',
+        'qtip inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed',
         danger
           ? 'text-coral-dark hover:bg-coral-soft'
           : active
@@ -3279,22 +1857,13 @@ function SelectionAction({
             : 'text-ink-soft hover:bg-white hover:text-ink',
       )}
     >
-      <Icon className="h-[17px] w-[17px] shrink-0" strokeWidth={2.1} />
-      {showLabel && <span>{label}</span>}
+      <Icon className="h-[17px] w-[17px]" strokeWidth={2.1} />
     </button>
   );
 }
 
 function ToolbarSep({ vertical }: { vertical: boolean }) {
-  return (
-    <span
-      aria-hidden="true"
-      className={cn(
-        'shrink-0 bg-line',
-        vertical ? 'my-0.5 h-px w-5 max-sm:mx-0.5 max-sm:my-0 max-sm:h-5 max-sm:w-px' : 'mx-0.5 h-5 w-px',
-      )}
-    />
-  );
+  return <span aria-hidden="true" className={cn('shrink-0 bg-line', vertical ? 'my-0.5 h-px w-5' : 'mx-0.5 h-5 w-px')} />;
 }
 
 function ArrangeItem({ icon: Icon, label, onClick }: { icon: typeof Copy; label: string; onClick: () => void }) {

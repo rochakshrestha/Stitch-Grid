@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { flattenLayers, gridColLabel, gridRowLabel, resolveChartLayers, type ChartOp, type ChartRecord } from '@stitchgrid/core';
+import type { ChartOp, ChartRecord } from '@stitchgrid/core';
 import { cn, contrastText, linePoints } from '@/lib/utils';
-import { GRID_CONTRAST_STYLES, numberIndexesForMode, type EditorViewOptions } from '@/lib/editor-view';
-import { clampMoveOffset, isCellsSelection, parseKey, selectionBounds, type CellsSelectionMode, type RectSelection, type Selection, type WandMode } from '@/lib/selection';
+import { isCellsSelection, parseKey, selectionBounds, type RectSelection, type Selection, type WandMode } from '@/lib/selection';
 
 export type { Selection } from '@/lib/selection';
 
@@ -13,15 +12,6 @@ export interface ClipboardData {
   height: number;
   /** rows x cols of palette color ids (null = empty cell) */
   cells: Array<Array<string | null>>;
-  /**
-   * Optional 0-based "row,col" offsets for an irregular pixel-set copy. When present only these
-   * cells are rendered and pasted, so holes in the shape never overwrite existing stitches.
-   */
-  mask?: string[];
-  mode?: CellsSelectionMode;
-  colorId?: string;
-  colorIds?: string[];
-  label?: string;
 }
 
 interface Cell {
@@ -47,22 +37,17 @@ interface EditorCanvasProps {
   tool: Tool;
   colorId: string;
   showSymbols: boolean;
-  view: EditorViewOptions;
   selection: Selection | null;
   /** Non-null while the editor is in “click to place” paste mode. */
   paste: ClipboardData | null;
   wandMode: WandMode;
-  /** Active editing layer (used for accurate move previews). */
-  activeLayerId?: string;
-  /** True during a two-finger pinch/pan gesture; cancels in-progress drawing. */
-  gestureActive?: boolean;
   onOps: (ops: ChartOp[], label: string) => void;
   onPickColor: (paletteIndex: number) => void;
   onHover: (cell: Cell | null) => void;
   onSelectionChange: (sel: Selection | null) => void;
-  onMoveSelection: (dRow: number, dCol: number, allowOutside?: boolean) => void;
+  onMoveSelection: (dRow: number, dCol: number) => void;
   onPasteAt: (row: number, col: number) => void;
-  onColorWand: (row: number, col: number, modifiers?: { add?: boolean; subtract?: boolean }) => void;
+  onColorWand: (row: number, col: number) => void;
   /** Live preview hook: reports un-committed stroke / shape cells while dragging (null when done). */
   onLiveStroke?: (cells: Array<{ row: number; col: number; colorId: string | null }> | null) => void;
 }
@@ -83,7 +68,7 @@ function insideSel(cell: Cell, sel: RectSelection): boolean {
 }
 
 export function EditorCanvas(props: EditorCanvasProps) {
-  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive = false, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke } = props;
+  const { doc, cellSize, tool, colorId, showSymbols, selection, paste, wandMode, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke } = props;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hover, setHover] = useState<Cell | null>(null);
   const [, bump] = useState(0);
@@ -98,8 +83,8 @@ export function EditorCanvas(props: EditorCanvasProps) {
   const colDragRef = useRef<{ anchor: number; last: number } | null>(null);
   const rowDragRef = useRef<{ anchor: number; last: number } | null>(null);
   const hoverRef = useRef<Cell | null>(null);
-  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke });
-  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke };
+  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, selection, paste, wandMode, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke });
+  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, selection, paste, wandMode, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke };
 
   useEffect(
     () => () => {
@@ -131,18 +116,6 @@ export function EditorCanvas(props: EditorCanvasProps) {
     } else if (x < 0 || y < 0 || x >= d.width || y >= d.height) {
       return null;
     }
-    return { row: Math.floor(y) + 1, col: Math.floor(x) + 1 };
-  }, []);
-
-  /** Like cellFromEvent, but keeps counting cells past the grid edges (negative / oversized indices). */
-  const cellFromEventUnbounded = useCallback((e: React.PointerEvent<HTMLCanvasElement>): Cell | null => {
-    const canvas = canvasRef.current;
-    if (!canvas) return null;
-    const { doc: d } = propsRef.current;
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return null;
-    const x = ((e.clientX - rect.left) / rect.width) * d.width;
-    const y = ((e.clientY - rect.top) / rect.height) * d.height;
     return { row: Math.floor(y) + 1, col: Math.floor(x) + 1 };
   }, []);
 
@@ -188,44 +161,39 @@ export function EditorCanvas(props: EditorCanvasProps) {
       }
     }
 
-    // Move preview: shift the active layer's cells and flatten all layers so lower layers show through.
+    // Move preview: blank the source rect, then paint the shifted block (two passes so overlap works).
     const moveOff = moveOffsetRef.current;
     const moveActive = Boolean(moveRef.current && moveOff && (moveOff.dRow !== 0 || moveOff.dCol !== 0));
-    let movePreviewCells: number[][] | null = null;
+    let overrideMap: Map<string, string | null> | null = null;
     if (moveActive && moveRef.current && moveOff) {
-      const resolved = resolveChartLayers(d);
-      const target =
-        resolved.layers.find((l) => l.id === (p.activeLayerId ?? resolved.activeLayerId)) ??
-        resolved.layers[resolved.layers.length - 1]!;
-      const source = target.cells.map((row) => row.slice());
-      const next = target.cells;
+      overrideMap = new Map();
       const s = moveRef.current.sel;
       if (isCellsSelection(s)) {
+        // Pixel-set selection: blank every selected cell first, then paint shifted copies.
         for (const k of s.cells) {
           const [r, c] = parseKey(k);
-          if (next[r - 1]) next[r - 1]![c - 1] = -1;
+          overrideMap.set(`${r - 1},${c - 1}`, null);
         }
         for (const k of s.cells) {
           const [r, c] = parseKey(k);
           const nr = r + moveOff.dRow;
           const nc = c + moveOff.dCol;
           if (nr < 1 || nr > d.height || nc < 1 || nc > d.width) continue;
-          if (!next[nr - 1]) continue;
-          next[nr - 1]![nc - 1] = source[r - 1]?.[c - 1] ?? -1;
+          const idx = d.cells[r - 1]?.[c - 1] ?? -1;
+          overrideMap.set(`${nr - 1},${nc - 1}`, idx >= 0 ? (d.palette[idx]?.id ?? null) : null);
         }
       } else {
-        const block: number[][] = [];
-        for (let r = s.row1; r <= s.row2; r++) block.push(source[r - 1]!.slice(s.col1 - 1, s.col2));
-        for (let r = s.row1; r <= s.row2; r++) for (let c = s.col1; c <= s.col2; c++) next[r - 1]![c - 1] = -1;
-        for (let i = 0; i < block.length; i++) {
-          for (let j = 0; j < block[i]!.length; j++) {
-            const nr = s.row1 + i + moveOff.dRow;
-            const nc = s.col1 + j + moveOff.dCol;
-            if (nr >= 1 && nr <= d.height && nc >= 1 && nc <= d.width) next[nr - 1]![nc - 1] = block[i]![j]!;
+        for (let r = s.row1; r <= s.row2; r++) for (let c = s.col1; c <= s.col2; c++) overrideMap.set(`${r - 1},${c - 1}`, null);
+        for (let r = s.row1; r <= s.row2; r++) {
+          for (let c = s.col1; c <= s.col2; c++) {
+            const nr = r + moveOff.dRow;
+            const nc = c + moveOff.dCol;
+            if (nr < 1 || nr > d.height || nc < 1 || nc > d.width) continue;
+            const idx = d.cells[r - 1]?.[c - 1] ?? -1;
+            overrideMap.set(`${nr - 1},${nc - 1}`, idx >= 0 ? (d.palette[idx]?.id ?? null) : null);
           }
         }
       }
-      movePreviewCells = flattenLayers(resolved.layers, d.width, d.height);
     }
 
     // Paste preview anchored at the hovered cell (top-left of the pasted block)
@@ -234,10 +202,8 @@ export function EditorCanvas(props: EditorCanvasProps) {
     let pasteMap: Map<string, string | null> | null = null;
     if (paste && hv) {
       pasteMap = new Map();
-      const pasteMask = paste.mask ? new Set(paste.mask) : null;
       for (let i = 0; i < paste.height; i++) {
         for (let j = 0; j < paste.width; j++) {
-          if (pasteMask && !pasteMask.has(`${i},${j}`)) continue;
           const nr = hv.row + i;
           const nc = hv.col + j;
           if (nr < 1 || nr > d.height || nc < 1 || nc > d.width) continue;
@@ -255,7 +221,9 @@ export function EditorCanvas(props: EditorCanvasProps) {
         const y = r * cs;
         let cid: string | null;
         let fromPaste = false;
-        if (strokeMap && strokeMap.has(key)) {
+        if (overrideMap && overrideMap.has(key)) {
+          cid = overrideMap.get(key) ?? null;
+        } else if (strokeMap && strokeMap.has(key)) {
           cid = strokeMap.get(key)!.colorId;
         } else if (shapeSet.has(key)) {
           cid = p.colorId;
@@ -263,7 +231,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
           cid = pasteMap.get(key) ?? null;
           fromPaste = true;
         } else {
-          const idx = (movePreviewCells ?? d.cells)[r]?.[c] ?? -1;
+          const idx = d.cells[r]?.[c] ?? -1;
           cid = idx >= 0 && idx < d.palette.length ? d.palette[idx]!.id : null;
         }
         if (!cid) continue;
@@ -276,42 +244,43 @@ export function EditorCanvas(props: EditorCanvasProps) {
       }
     }
 
-    // 2) Grid lines — single cells, every 5th, every 10th with increasing contrast
-    if (p.view.showGrid) {
-      const gridStyle = GRID_CONTRAST_STYLES[p.view.gridContrast] ?? GRID_CONTRAST_STYLES.standard;
-      const scale = Math.max(0.7, Math.min(1.5, cs / 24));
-      const minorWidth = Math.max(0.35, gridStyle.minorWidth * scale);
-      const midWidth = Math.max(0.45, gridStyle.midWidth * scale);
-      const majorWidth = Math.max(0.6, gridStyle.majorWidth * scale);
-      const drawVertical = (i: number, kind: 'minor' | 'mid' | 'major') => {
-        const opacity = kind === 'major' ? gridStyle.majorOpacity : kind === 'mid' ? gridStyle.midOpacity : gridStyle.minorOpacity;
-        ctx.strokeStyle = `rgba(29,43,47,${opacity.toFixed(3)})`;
-        ctx.lineWidth = kind === 'major' ? majorWidth : kind === 'mid' ? midWidth : minorWidth;
+    // 2) Grid lines
+    if (cs >= 12) {
+      ctx.lineWidth = 1;
+      for (let i = 1; i < d.width; i++) {
+        ctx.strokeStyle = `rgba(29,43,47,${i % 10 === 0 ? 0.34 : i % 5 === 0 ? 0.16 : 0.07})`;
         ctx.beginPath();
-        ctx.moveTo(i * cs, 0);
-        ctx.lineTo(i * cs, cssH);
+        ctx.moveTo(i * cs + 0.5, 0);
+        ctx.lineTo(i * cs + 0.5, cssH);
         ctx.stroke();
-      };
-      const drawHorizontal = (i: number, kind: 'minor' | 'mid' | 'major') => {
-        const opacity = kind === 'major' ? gridStyle.majorOpacity : kind === 'mid' ? gridStyle.midOpacity : gridStyle.minorOpacity;
-        ctx.strokeStyle = `rgba(29,43,47,${opacity.toFixed(3)})`;
-        ctx.lineWidth = kind === 'major' ? majorWidth : kind === 'mid' ? midWidth : minorWidth;
+      }
+      for (let i = 1; i < d.height; i++) {
+        ctx.strokeStyle = `rgba(29,43,47,${i % 10 === 0 ? 0.34 : i % 5 === 0 ? 0.16 : 0.07})`;
         ctx.beginPath();
-        ctx.moveTo(0, i * cs);
-        ctx.lineTo(cssW, i * cs);
+        ctx.moveTo(0, i * cs + 0.5);
+        ctx.lineTo(cssW, i * cs + 0.5);
         ctx.stroke();
-      };
-      if (cs >= 12) {
-        for (let i = 1; i < d.width; i++) drawVertical(i, i % 10 === 0 ? 'major' : i % 5 === 0 ? 'mid' : 'minor');
-        for (let i = 1; i < d.height; i++) drawHorizontal(i, i % 10 === 0 ? 'major' : i % 5 === 0 ? 'mid' : 'minor');
-      } else if (cs >= 2) {
-        for (let i = 5; i < d.width; i += 5) drawVertical(i, i % 10 === 0 ? 'major' : 'mid');
-        for (let i = 5; i < d.height; i += 5) drawHorizontal(i, i % 10 === 0 ? 'major' : 'mid');
+      }
+    } else {
+      ctx.lineWidth = cs >= 7 ? 1 : 0.5;
+      for (let i = 5; i < d.width; i += 5) {
+        ctx.strokeStyle = `rgba(29,43,47,${i % 10 === 0 ? 0.34 : 0.14})`;
+        ctx.beginPath();
+        ctx.moveTo(i * cs + 0.5, 0);
+        ctx.lineTo(i * cs + 0.5, cssH);
+        ctx.stroke();
+      }
+      for (let i = 5; i < d.height; i += 5) {
+        ctx.strokeStyle = `rgba(29,43,47,${i % 10 === 0 ? 0.34 : 0.14})`;
+        ctx.beginPath();
+        ctx.moveTo(0, i * cs + 0.5);
+        ctx.lineTo(cssW, i * cs + 0.5);
+        ctx.stroke();
       }
     }
     ctx.strokeStyle = 'rgba(29,43,47,0.6)';
-    ctx.lineWidth = cs < 2 ? 1 : 1.5;
-    ctx.strokeRect(0.5, 0.5, Math.max(0, cssW - 1), Math.max(0, cssH - 1));
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(0.75, 0.75, cssW - 1.5, cssH - 1.5);
 
     // 3) Symbols
     if (p.showSymbols && cs >= 12) {
@@ -322,11 +291,12 @@ export function EditorCanvas(props: EditorCanvasProps) {
         for (let c = 0; c < d.width; c++) {
           const key = `${r},${c}`;
           let cid: string | null;
-          if (strokeMap && strokeMap.has(key)) cid = strokeMap.get(key)!.colorId;
+          if (overrideMap && overrideMap.has(key)) cid = overrideMap.get(key) ?? null;
+          else if (strokeMap && strokeMap.has(key)) cid = strokeMap.get(key)!.colorId;
           else if (shapeSet.has(key)) cid = p.colorId;
           else if (pasteMap && pasteMap.has(key)) cid = pasteMap.get(key) ?? null;
           else {
-            const idx = (movePreviewCells ?? d.cells)[r]?.[c] ?? -1;
+            const idx = d.cells[r]?.[c] ?? -1;
             cid = idx >= 0 && idx < d.palette.length ? d.palette[idx]!.id : null;
           }
           if (!cid) continue;
@@ -409,7 +379,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
         } else {
           drawSelBox({ row1: s.row1 + moveOff.dRow, col1: s.col1 + moveOff.dCol, row2: s.row2 + moveOff.dRow, col2: s.col2 + moveOff.dCol }, true);
         }
-      } else if (p.selection && (p.tool === 'select' || p.tool === 'wand')) {
+      } else if (p.selection && p.tool === 'select') {
         if (isCellsSelection(p.selection)) drawCellsSel(p.selection.cells, true);
         else drawSelBox(p.selection, true);
       }
@@ -491,17 +461,8 @@ export function EditorCanvas(props: EditorCanvasProps) {
     setMoveOffset(null);
   };
 
-  // Drop any partially drawn stroke / draft / selection drag when a two-finger gesture begins.
-  useEffect(() => {
-    if (!gestureActive) return;
-    clearTransient();
-    bump((v) => v + 1);
-    redraw();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gestureActive, redraw]);
-
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.button !== 0 || propsRef.current.gestureActive) return;
+    if (e.button !== 0) return;
     const cell = cellFromEvent(e, false);
     if (!cell) return;
     const p = propsRef.current;
@@ -511,15 +472,9 @@ export function EditorCanvas(props: EditorCanvasProps) {
       p.onPasteAt(cell.row, cell.col);
       return;
     }
-    // Magic wand: select all stitches of the clicked color / similar shades / connected shape.
-    // Shift adds to the current pixel-set selection; Alt subtracts from it.
+    // Magic wand: select all stitches of the clicked color / similar shades / connected shape
     if (p.tool === 'wand') {
-      p.onColorWand(cell.row, cell.col, { add: e.shiftKey, subtract: e.altKey });
-      return;
-    }
-    // With a pixel-set selected, Shift/Alt clicks keep acting like the wand (add / subtract).
-    if ((e.shiftKey || e.altKey) && p.tool === 'select' && p.selection && isCellsSelection(p.selection)) {
-      p.onColorWand(cell.row, cell.col, { add: e.shiftKey, subtract: e.altKey });
+      p.onColorWand(cell.row, cell.col);
       return;
     }
     // Alt-click picks a color from any tool
@@ -609,14 +564,10 @@ export function EditorCanvas(props: EditorCanvasProps) {
       }
       return;
     }
-    if (moveRef.current) {
-      // Let the dragged selection travel past the grid edges; cells outside stay alive in the
-      // preview and reappear if the pointer comes back inside.
+    if (moveRef.current && clamped) {
       const m = moveRef.current;
-      const ext = cellFromEventUnbounded(e);
-      if (!ext) return;
-      const dRow = ext.row - m.start.row;
-      const dCol = ext.col - m.start.col;
+      const dRow = clamped.row - m.start.row;
+      const dCol = clamped.col - m.start.col;
       const prev = moveOffsetRef.current;
       if (!prev || prev.dRow !== dRow || prev.dCol !== dCol) {
         moveOffsetRef.current = { dRow, dCol };
@@ -671,7 +622,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
       moveOffsetRef.current = null;
       setMoveOffset(null);
       redraw();
-      if (off.dRow !== 0 || off.dCol !== 0) propsRef.current.onMoveSelection(off.dRow, off.dCol, true);
+      if (off.dRow !== 0 || off.dCol !== 0) propsRef.current.onMoveSelection(off.dRow, off.dCol);
       return;
     }
     const sd = selDraftRef.current;
@@ -707,16 +658,17 @@ export function EditorCanvas(props: EditorCanvasProps) {
     }
   }
 
-  // Row / column number gutters around the canvas. Numbering mode and start values are user-configurable.
+  // Row / column number gutters around the canvas (always visible; sparse every 5th when zoomed far out).
   // Clicking or dragging the numbers selects whole columns / rows (or several at once).
   const cssW = doc.width * cellSize;
   const cssH = doc.height * cellSize;
+  const numberStep = cellSize >= 14 ? 1 : 5;
   const gutter = cellSize >= 14 ? Math.max(20, Math.min(28, Math.round(cellSize * 0.6))) : 16;
   const numberFont = cellSize >= 14 ? 10.5 : 9;
   const numberClass = (n: number) =>
     n % 10 === 0 ? 'font-bold text-ink' : n % 5 === 0 ? 'font-semibold text-ink-soft' : 'font-medium text-ink-soft/70';
-  const cols = view.showColumnNumbers ? numberIndexesForMode(doc.width, view.numberMode, cellSize, view.startCol) : [];
-  const rows = view.showRowNumbers ? numberIndexesForMode(doc.height, view.numberMode, cellSize, view.startRow) : [];
+  const cols = Array.from({ length: doc.width }, (_, i) => i + 1).filter((n) => numberStep === 1 || n % 5 === 0);
+  const rows = Array.from({ length: doc.height }, (_, i) => i + 1).filter((n) => numberStep === 1 || n % 5 === 0);
 
   /** Map a pointer position on a number gutter to a 1-based column or row index. */
   const axisIndexFromEvent = (e: React.PointerEvent<HTMLDivElement>, count: number, horizontal: boolean): number => {
@@ -800,17 +752,14 @@ export function EditorCanvas(props: EditorCanvasProps) {
         onPointerCancel={(e) => endAxisDrag(kind, e)}
       >
         {numbers.map((n) => {
-          const label = isCol
-            ? gridColLabel(n, doc.width, view.startCol)
-            : gridRowLabel(n, doc.height, view.startRow);
           const active = axisHighlight && n >= selLo && n <= selHi;
           return (
             <button
               key={n}
               type="button"
               tabIndex={side === 'start' ? 0 : -1}
-              title={isCol ? `Select column ${label}` : `Select row ${label}`}
-              aria-label={isCol ? `Select column ${label}` : `Select row ${label}`}
+              title={isCol ? `Select column ${n}` : `Select row ${n}`}
+              aria-label={isCol ? `Select column ${n}` : `Select row ${n}`}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
@@ -819,11 +768,11 @@ export function EditorCanvas(props: EditorCanvasProps) {
               }}
               className={cn(
                 'absolute flex h-5 min-w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md px-1 font-mono tabular-nums transition-colors cursor-pointer',
-                active ? 'bg-coral font-bold text-white shadow-soft' : cn(numberClass(label), 'hover:bg-ink/10 hover:text-ink'),
+                active ? 'bg-coral font-bold text-white shadow-soft' : cn(numberClass(n), 'hover:bg-ink/10 hover:text-ink'),
               )}
               style={isCol ? { left: (n - 0.5) * cellSize, top: '50%', fontSize: numberFont } : { top: (n - 0.5) * cellSize, left: '50%', fontSize: numberFont }}
             >
-              {label}
+              {n}
             </button>
           );
         })}
@@ -860,7 +809,6 @@ export function EditorCanvas(props: EditorCanvasProps) {
       <div className="relative overflow-hidden rounded-xl shadow-[0_14px_40px_-14px_rgba(29,43,47,0.45)] ring-1 ring-ink/10">
         <canvas
           ref={canvasRef}
-          data-editor-canvas
           className="block touch-none rounded-xl select-none"
           style={{ cursor }}
           onPointerDown={handlePointerDown}

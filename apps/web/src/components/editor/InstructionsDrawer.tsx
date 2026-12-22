@@ -1,29 +1,21 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useHotkey } from '@tanstack/react-hotkeys';
-import { Check, Copy, Download, FileText, Loader2, Save, X } from 'lucide-react';
-import { usesStitchSemantics, type ChartRecord, type PatternMode } from '@stitchgrid/core';
+import { Check, Copy, Download, FileText, Loader2, X } from 'lucide-react';
 import { api, instructionsUrl, type Instructions } from '@/lib/api';
-import { cn, contrastText, copyText } from '@/lib/utils';
+import { contrastText, copyText } from '@/lib/utils';
 
 interface InstructionsDrawerProps {
   open: boolean;
   onClose: () => void;
-  doc: ChartRecord;
-  onDocChange: (doc: ChartRecord) => void;
+  chartId: string;
+  title: string;
+  version: number;
 }
 
-export function InstructionsDrawer({ open, onClose, doc, onDocChange }: InstructionsDrawerProps) {
-  const { id: chartId, title, version } = doc;
+export function InstructionsDrawer({ open, onClose, chartId, title, version }: InstructionsDrawerProps) {
   const [copied, setCopied] = useState(false);
-  const stitchAware = usesStitchSemantics(doc.craft) || doc.palette.some((c) => c.stitch !== undefined);
-  const [mode, setMode] = useState<PatternMode>(doc.pattern?.mode ?? 'flat');
-  const [start, setStart] = useState<'left' | 'right'>(doc.pattern?.start ?? 'left');
-  const [rowWord, setRowWord] = useState(doc.pattern?.rowWord ?? '');
-  const [notes, setNotes] = useState(doc.pattern?.notes ?? '');
-  const [savingPattern, setSavingPattern] = useState(false);
   const query = useQuery({
-    queryKey: ['instructions', chartId, version, JSON.stringify(doc.pattern ?? null)],
+    queryKey: ['instructions', chartId, version],
     queryFn: () => api.instructions(chartId),
     enabled: open,
     staleTime: 0,
@@ -32,32 +24,12 @@ export function InstructionsDrawer({ open, onClose, doc, onDocChange }: Instruct
 
   useEffect(() => {
     if (!open) return;
-    setMode(doc.pattern?.mode ?? 'flat');
-    setStart(doc.pattern?.start ?? 'left');
-    setRowWord(doc.pattern?.rowWord ?? '');
-    setNotes(doc.pattern?.notes ?? '');
-  }, [open, doc.id, doc.pattern]);
-
-  async function savePattern() {
-    setSavingPattern(true);
-    try {
-      const res = await api.patchChart(chartId, {
-        pattern: {
-          mode,
-          start,
-          rowWord: rowWord.trim() || undefined,
-          notes: notes.trim() || undefined,
-        },
-      });
-      onDocChange(res);
-    } catch {
-      /* surfaced by editor toast only on ops; keep local state */
-    } finally {
-      setSavingPattern(false);
-    }
-  }
-
-  useHotkey('Escape', onClose, { enabled: open });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
   const ins = query.data as Instructions | undefined;
@@ -109,60 +81,6 @@ export function InstructionsDrawer({ open, onClose, doc, onDocChange }: Instruct
             </div>
           ) : ins ? (
             <div className="space-y-5">
-              {stitchAware && (
-                <div className="rounded-2xl border border-teal/20 bg-teal-soft/45 p-3.5">
-                  <div className="mb-2 flex items-center justify-between gap-2">
-                    <h3 className="text-[11px] font-semibold tracking-[0.1em] text-teal-dark uppercase">Pattern setup</h3>
-                    <button
-                      type="button"
-                      onClick={() => void savePattern()}
-                      disabled={savingPattern}
-                      className="inline-flex items-center gap-1 rounded-lg bg-ink px-2.5 py-1.5 text-[11px] font-semibold text-cream transition hover:bg-forest disabled:opacity-50 cursor-pointer"
-                    >
-                      {savingPattern ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
-                      Save settings
-                    </button>
-                  </div>
-                  <div className="grid gap-2 sm:grid-cols-2">
-                    <label className="block">
-                      <span className="mb-1 block text-[10px] font-semibold tracking-wide text-ink-soft uppercase">Work style</span>
-                      <select className="input px-2 py-1.5 text-xs" value={mode} onChange={(e) => setMode(e.target.value as PatternMode)}>
-                        <option value="flat">Flat rows (RS / WS)</option>
-                        <option value="round">In the round</option>
-                        <option value="c2c">Corner to corner (C2C)</option>
-                      </select>
-                    </label>
-                    <label className="block">
-                      <span className="mb-1 block text-[10px] font-semibold tracking-wide text-ink-soft uppercase">First row starts</span>
-                      <select className="input px-2 py-1.5 text-xs" value={start} onChange={(e) => setStart(e.target.value as 'left' | 'right')}>
-                        <option value="left">Left</option>
-                        <option value="right">Right</option>
-                      </select>
-                    </label>
-                    <label className="block">
-                      <span className="mb-1 block text-[10px] font-semibold tracking-wide text-ink-soft uppercase">Row word</span>
-                      <input
-                        className="input px-2 py-1.5 text-xs"
-                        value={rowWord}
-                        onChange={(e) => setRowWord(e.target.value)}
-                        placeholder={mode === 'round' ? 'Rnd' : 'Row'}
-                        maxLength={12}
-                      />
-                    </label>
-                    <label className="block sm:col-span-2">
-                      <span className="mb-1 block text-[10px] font-semibold tracking-wide text-ink-soft uppercase">Extra notes for the pattern sheet</span>
-                      <textarea
-                        className="input min-h-[58px] resize-y px-2 py-1.5 text-xs"
-                        value={notes}
-                        onChange={(e) => setNotes(e.target.value)}
-                        placeholder="Needle size, yarn, cast-on or construction notes…"
-                        maxLength={2000}
-                      />
-                    </label>
-                  </div>
-                </div>
-              )}
-
               {ins.notes.length > 0 && (
                 <ul className="space-y-1.5 rounded-2xl bg-paper/70 p-3.5 text-[12.5px] leading-relaxed text-ink-soft">
                   {ins.notes.map((n) => (
@@ -175,15 +93,12 @@ export function InstructionsDrawer({ open, onClose, doc, onDocChange }: Instruct
               )}
 
               <div>
-                <h3 className="mb-2 text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">
-                  {ins.stitchAware ? 'Stitch key' : 'Color legend'}
-                </h3>
+                <h3 className="mb-2 text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">Color legend</h3>
                 <div className="overflow-hidden rounded-xl border border-line">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-paper/80 text-[10px] font-semibold tracking-wide text-ink-soft uppercase">
                       <tr>
                         <th className="px-3 py-2">Symbol</th>
-                        {ins.stitchAware && <th className="px-3 py-2">Stitch</th>}
                         <th className="px-3 py-2">Color</th>
                         <th className="px-3 py-2">Hex</th>
                         <th className="px-3 py-2 text-right">Count</th>
@@ -200,16 +115,6 @@ export function InstructionsDrawer({ open, onClose, doc, onDocChange }: Instruct
                               {c.symbol}
                             </span>
                           </td>
-                          {ins.stitchAware && (
-                            <td className="px-3 py-1.5">
-                              <span className="rounded-md bg-ink/6 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-ink">
-                                {c.stitch?.code ?? c.symbol}
-                              </span>
-                              <span className="ml-1 text-[10.5px] text-ink-soft">
-                                {c.stitch?.noStitch ? 'no stitch' : `${c.stitch?.consumes ?? 1}→${c.stitch?.produces ?? 1}`}
-                              </span>
-                            </td>
-                          )}
                           <td className="px-3 py-1.5 font-medium text-ink">{c.name}</td>
                           <td className="px-3 py-1.5 font-mono text-[11px] text-ink-soft">{c.hex}</td>
                           <td className="px-3 py-1.5 text-right font-semibold tabular-nums text-ink">{c.count}</td>
@@ -221,64 +126,36 @@ export function InstructionsDrawer({ open, onClose, doc, onDocChange }: Instruct
               </div>
 
               <div>
-                <h3 className="mb-1 text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">
-                  {ins.stitchAware ? 'Written rows' : 'Row by row'}
-                </h3>
-                <p className="mb-2 text-[11px] text-ink-soft">
-                  {ins.stitchAware
-                    ? ins.pattern.mode === 'c2c'
-                      ? 'Diagonal blocks in working order. Empty / no-stitch squares are skipped.'
-                      : 'Rows in working order · → left to right · ← right to left.'
-                    : 'Left → right. “empty” means leave the square unworked.'}
-                </p>
+                <h3 className="mb-1 text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">Row by row</h3>
+                <p className="mb-2 text-[11px] text-ink-soft">Left → right. “empty” means leave the square unworked.</p>
                 <div className="thin-scroll max-h-[46vh] space-y-0.5 overflow-y-auto rounded-xl border border-line bg-white/50 p-1.5">
                   {ins.rows.map((row) => (
                     <div key={row.row} className="flex items-start gap-2 rounded-lg px-1.5 py-1 odd:bg-paper/60">
-                      <span className="w-9 shrink-0 pt-0.5 text-right font-mono text-[11px] leading-5 text-ink-soft">{row.row}</span>
-                      {ins.stitchAware ? (
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-[11.5px] font-semibold text-ink">{row.label ?? `Row ${row.row}`}</span>
-                            {row.side && (
-                              <span className="rounded bg-ink/6 px-1 py-0.5 text-[9.5px] font-bold tracking-wide text-ink-soft">{row.side}</span>
-                            )}
-                            {row.direction && (
-                              <span className="text-[10px] text-ink-soft">{row.direction === 'rtl' ? '←' : '→'}</span>
-                            )}
-                            {row.produced !== undefined && (
-                              <span className={cn('rounded px-1.5 py-0.5 text-[10px] font-semibold tabular-nums', row.diff && row.diff !== 0 ? 'bg-coral-soft text-coral-dark' : 'bg-teal-soft text-teal-dark')}>
-                                {row.used} → {row.produced} sts
-                              </span>
-                            )}
-                          </div>
-                          <div className="mt-1 text-[12px] leading-relaxed font-medium text-ink">{row.text}</div>
-                        </div>
-                      ) : (
-                        <div className="flex flex-wrap gap-1">
-                          {row.runs.map((run, i) =>
-                            run.color ? (
+                      <span className="w-7 shrink-0 pt-0.5 text-right font-mono text-[11px] leading-5 text-ink-soft">{row.row}</span>
+                      <div className="flex flex-wrap gap-1">
+                        {row.runs.map((run, i) =>
+                          run.color ? (
+                            <span
+                              key={i}
+                              className="inline-flex items-center gap-1 rounded-md border border-line bg-white py-0.5 pr-1.5 pl-0.5 text-[11px] font-medium text-ink"
+                              title={`${run.count} × ${run.color.name}`}
+                            >
                               <span
-                                key={i}
-                                className="inline-flex items-center gap-1 rounded-md border border-line bg-white py-0.5 pr-1.5 pl-0.5 text-[11px] font-medium text-ink"
-                                title={`${run.count} × ${run.color.name}`}
+                                className="inline-flex h-5 min-w-5 items-center justify-center rounded px-1 text-[10px] font-bold"
+                                style={{ background: run.color.hex, color: contrastText(run.color.hex) }}
                               >
-                                <span
-                                  className="inline-flex h-5 min-w-5 items-center justify-center rounded px-1 text-[10px] font-bold"
-                                  style={{ background: run.color.hex, color: contrastText(run.color.hex) }}
-                                >
-                                  {run.color.symbol}
-                                </span>
-                                <span className="tabular-nums">×{run.count}</span>
-                                <span className="text-ink-soft">{run.color.name}</span>
+                                {run.color.symbol}
                               </span>
-                            ) : (
-                              <span key={i} className="inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] text-ink-soft/70">
-                                {run.count} empty
-                              </span>
-                            ),
-                          )}
-                        </div>
-                      )}
+                              <span className="tabular-nums">×{run.count}</span>
+                              <span className="text-ink-soft">{run.color.name}</span>
+                            </span>
+                          ) : (
+                            <span key={i} className="inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] text-ink-soft/70">
+                              {run.count} empty
+                            </span>
+                          ),
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>

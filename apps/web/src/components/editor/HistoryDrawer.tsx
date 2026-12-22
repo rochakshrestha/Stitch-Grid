@@ -1,5 +1,5 @@
+import { useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useHotkey } from '@tanstack/react-hotkeys';
 import { Clock, History, Loader2, RotateCcw, X } from 'lucide-react';
 import { api, type ChartRecord } from '@/lib/api';
 import { cn, formatDateTime, relativeTime } from '@/lib/utils';
@@ -32,7 +32,14 @@ export function HistoryDrawer({ open, onClose, chartId, currentVersion, onRestor
     onError: (err) => onError(err instanceof Error ? err.message : 'Could not restore that version.'),
   });
 
-  useHotkey('Escape', onClose, { enabled: open });
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
   const versions = query.data?.versions ?? [];
