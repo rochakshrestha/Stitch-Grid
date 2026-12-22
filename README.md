@@ -79,6 +79,28 @@ StitchGrid is a cozy, local-first **pattern studio for pixel art, cross-stitch, 
 
 ---
 
+## 🆕 Features & how to use them
+
+Everything below works in the browser editor with full undo/redo (`⌘Z` / `Ctrl+Z`) and automatic versioning. For deeper details, see **[docs/FEATURES.md](docs/FEATURES.md)**.
+
+| Feature | What it does | How to use it |
+| --- | --- | --- |
+| **No-login local studio** | Opens straight into your workspace with no sign-up or login screen. | Launch the app and start creating or editing charts right away (`usr_local`). |
+| **Redesigned toolbar & View menu** | Decluttered header clusters, quiet metadata, toggle switches for grid/guide/symbols/numbers/selection bar, and a mobile `More` menu. | Click the **sliders icon** in the header for View options; on phones (`< 640px`), tap **⋯** (`More`) for extra tools and zoom controls. |
+| **Compact left tool rail** | Active color chip, grouped painting vs. selection vs. mirror tools, Grid & Symbols toggles, and a live zoom `%` readout. | Click the **color chip** to jump back to Draw (`B`), or click the **zoom `%`** readout to Fit to screen (`0`). |
+| **Right-click context menu** | Viewport-clamped menu with shortcut hints tailored to your selection or clicked cell. | **Right-click** any cell or selection to copy, cut, flip, rotate, fill, border, repeat, insert a row/col, pick/select color, or send to a new layer. |
+| **Move / Copy selection to layer** | Lifts or duplicates selected stitches onto a brand-new `Layer N` (falls back to the flattened visible chart when copying from a blank active layer). | Select squares, then choose **Move to layer** or **Copy to layer** from the selection bar, right-click menu, or Layers panel. |
+| **Inline color edit, replace & swap** | Edit a color's name, hex, and 1-char symbol; recolor or **Merge & drop** into another color; or **Swap** two colors across all layers. | Click the **active swatch** again (or the hover **pencil icon**) on the palette rail to open its popover. |
+| **Merge near-duplicate shades** | Groups close colors around the most-used shade with a live preview slider (`5–60`). | Click the **Merge** button at the bottom of the palette rail, adjust the threshold slider, and confirm. |
+| **Remove unused colors** | Deletes unused colors in one click while checking **all layers** (including hidden/covered) so nothing on hidden layers is lost. | Click the badged **trash icon** at the bottom of the palette rail (or on mobile's palette bar). |
+| **Inline layer rename & reorder** | Rename layers in place, reorder them front/back, and see live per-layer stitch counts (`empty` when 0). | **Double-click** a layer name (or click its pencil) and press `Enter` to save; use **▲ / ▼** to reorder. |
+| **Merge down & Flatten** | Combine a layer into the one directly below, or flatten all/visible layers into a fresh `Base` layer safely. | Click **Merge down** on any layer above the bottom, or **Flatten all layers** / **Flatten visible (N hidden)** at the bottom of the Layers panel. |
+| **Mirror symmetry drawing** | Live **L↔R**, **T↕B**, or **4-way** symmetry with dashed center axes and ghost hover outlines across Draw, Erase, Fill, Line, and Rect. | Toggle the **L↔R** and/or **T↕B** mirror buttons on the left tool rail (or in the mobile `More` menu). |
+| **Row & column crosshair guide** | Soft teal hover band and highlighted ruler numbers make tracking rows and columns effortless. | On by default; toggle in **View options → Row & column guide**. |
+| **Mobile & tablet layout polish** | Palette rail always visible on tablets (`640px+`), roomier 10-column mobile tool bar, and backdrop + close button on the details drawer. | Resize or open on a tablet/phone — controls adapt automatically. |
+
+---
+
 ## 🚀 Quick start
 
 You’ll need [Bun](https://bun.sh).
