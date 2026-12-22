@@ -9,7 +9,6 @@ import {
   Eye,
   Grid3x3,
   Layers,
-  LogOut,
   Menu,
   Sparkles,
   Wand2,
@@ -22,7 +21,6 @@ import { McpSetup, ToolChips } from '@/components/McpSetup';
 import { ChartCard } from '@/components/ChartCard';
 import { ProjectCard } from '@/components/ProjectCard';
 import { api } from '@/lib/api';
-import { useAuth } from '@/lib/auth';
 import { cn } from '@/lib/utils';
 
 export const Route = createFileRoute('/')({
@@ -30,7 +28,6 @@ export const Route = createFileRoute('/')({
 });
 
 function HomePage() {
-  const { user, logout } = useAuth();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const closeMobileNav = () => setMobileNavOpen(false);
   const craftsQuery = useQuery({ queryKey: ['crafts'], queryFn: api.listCrafts, staleTime: Infinity });
@@ -71,18 +68,6 @@ function HomePage() {
             </a>
           </nav>
           <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-            <span className="hidden max-w-[180px] truncate text-xs font-medium text-ink-soft lg:inline" title={user.email}>
-              {user.email}
-            </span>
-            <button
-              type="button"
-              onClick={() => void logout()}
-              className="icon-btn qtip"
-              data-tip={`Sign out · ${user.email}`}
-              aria-label="Sign out"
-            >
-              <LogOut className="h-4 w-4" />
-            </button>
             <a href="#new" onClick={closeMobileNav} className="btn btn-dark px-3 py-2 text-[12.5px] sm:px-4 sm:text-[13px]">
               <span className="sm:hidden">New</span>
               <span className="hidden sm:inline">New chart</span>

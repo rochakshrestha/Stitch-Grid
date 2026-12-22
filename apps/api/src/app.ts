@@ -224,15 +224,14 @@ export function createApi(opts: ApiOptions = {}) {
         },
       }),
     )
-    .derive(({ request }) => ({ authCtx: auth.resolveRequestAuth(db, request) }))
-    .onBeforeHandle(({ request, authCtx, set }) => {
-      const pathname = new URL(request.url).pathname;
-      if (!pathname.startsWith('/api/')) return;
-      if (pathname === '/api/health' || pathname === '/api/crafts' || pathname.startsWith('/api/auth/')) return;
-      if (!authCtx) {
-        set.status = 401;
-        return { error: 'Authentication required. Log in or send an API key via Authorization: Bearer <key>.' };
-      }
+    .derive(({ request }) => {
+      const resolved = auth.resolveRequestAuth(db, request);
+      if (resolved) return { authCtx: resolved };
+      const localUser = auth.getOrCreateLocalUser(db);
+      return { authCtx: { user: localUser, via: 'session' as const } };
+    })
+    .onBeforeHandle(() => {
+      // Login removed: local single-user studio mode is always active.
     })
     .onError(({ code, error, set }) => {
       if (code === 'NOT_FOUND') {
@@ -356,8 +355,8 @@ export function createApi(opts: ApiOptions = {}) {
     )
     .get(
       '/api/auth/me',
-      ({ authCtx }) => ({ authEnabled: true, user: authCtx?.user ?? null }),
-      { detail: { tags: ['Auth'], summary: 'Current session user (or null); auth is always required' } },
+      ({ authCtx }) => ({ authEnabled: false, user: authCtx?.user ?? auth.getOrCreateLocalUser(db) }),
+      { detail: { tags: ['Auth'], summary: 'Current studio user (login disabled)' } },
     )
     .get(
       '/api/auth/api-keys',

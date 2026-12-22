@@ -1,11 +1,9 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect } from 'react';
 import { Outlet, createRootRoute } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Loader2, LockKeyhole } from 'lucide-react';
-import { Brand } from '@/components/Brand';
+import { Loader2 } from 'lucide-react';
 import { AuthContext } from '@/lib/auth';
 import { api, type AuthUser } from '@/lib/api';
-import { cn } from '@/lib/utils';
 
 export const Route = createRootRoute({
   component: RootLayout,
@@ -73,144 +71,17 @@ function RootLayout() {
     );
   }
 
-  const user = meQuery.data?.user ?? null;
-  if (!user) {
-    return (
-      <AuthPage
-        onAuthed={(nextUser) => {
-          queryClient.setQueryData(['auth', 'me'], { authEnabled: true, user: nextUser });
-        }}
-      />
-    );
-  }
+  const user: AuthUser = meQuery.data?.user ?? {
+    id: 'usr_local',
+    email: 'local@stitchgrid.local',
+    name: 'Local Studio',
+    createdAt: '',
+  };
 
   return (
     <AuthContext.Provider value={{ user, logout }}>
       <Outlet />
     </AuthContext.Provider>
-  );
-}
-
-function AuthPage({ onAuthed }: { onAuthed: (user: AuthUser) => void }) {
-  const [mode, setMode] = useState<'login' | 'register'>('login');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [name, setName] = useState('');
-  const [pending, setPending] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const submit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    setPending(true);
-    setError(null);
-    try {
-      const result =
-        mode === 'login'
-          ? await api.login({ email: email.trim(), password })
-          : await api.register({ email: email.trim(), password, name: name.trim() || undefined });
-      onAuthed(result.user);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not sign in.');
-      setPending(false);
-    }
-  };
-
-  return (
-    <div className="paper-dots flex min-h-screen items-center justify-center px-5 py-10">
-      <div className="w-full max-w-md">
-        <div className="mb-6 flex justify-center">
-          <Brand />
-        </div>
-        <div className="card p-6 shadow-pop sm:p-7">
-          <span className="pill bg-teal-soft text-teal-dark">
-            <LockKeyhole className="h-3.5 w-3.5" />
-            Private stitch studio
-          </span>
-          <h1 className="mt-4 font-display text-3xl font-semibold tracking-tight">
-            {mode === 'login' ? 'Welcome back' : 'Create your studio'}
-          </h1>
-          <p className="mt-2 text-sm leading-relaxed text-ink-soft">
-            {mode === 'login'
-              ? 'Sign in to open your charts, projects and agent connections.'
-              : 'Your account keeps charts and projects private. Accounts are local to this StitchGrid database.'}
-          </p>
-
-          <form onSubmit={(event) => void submit(event)} className="mt-6 space-y-4">
-            {mode === 'register' && (
-              <div>
-                <label htmlFor="auth-name" className="label">
-                  Name <span className="font-normal normal-case opacity-70">(optional)</span>
-                </label>
-                <input
-                  id="auth-name"
-                  className="input"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  autoComplete="name"
-                  maxLength={80}
-                  placeholder="Your name"
-                />
-              </div>
-            )}
-            <div>
-              <label htmlFor="auth-email" className="label">
-                Email
-              </label>
-              <input
-                id="auth-email"
-                type="email"
-                required
-                className="input"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                autoComplete="email"
-                placeholder="you@example.com"
-              />
-            </div>
-            <div>
-              <label htmlFor="auth-password" className="label">
-                Password
-              </label>
-              <input
-                id="auth-password"
-                type="password"
-                required
-                minLength={8}
-                className="input"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                placeholder={mode === 'login' ? 'Your password' : 'At least 8 characters'}
-              />
-            </div>
-            {error && (
-              <p role="alert" className="rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
-                {error}
-              </p>
-            )}
-            <button type="submit" disabled={pending} className="btn btn-primary w-full">
-              {pending && <Loader2 className="h-4 w-4 animate-spin" />}
-              {mode === 'login' ? 'Sign in' : 'Create account'}
-            </button>
-          </form>
-
-          <div className="mt-5 border-t border-line pt-4 text-center text-xs text-ink-soft">
-            {mode === 'login' ? 'New to this studio?' : 'Already have an account?'}{' '}
-            <button
-              type="button"
-              onClick={() => {
-                setMode(mode === 'login' ? 'register' : 'login');
-                setError(null);
-              }}
-              className={cn('font-semibold text-coral underline-offset-2 hover:underline')}
-            >
-              {mode === 'login' ? 'Create an account' : 'Sign in instead'}
-            </button>
-          </div>
-        </div>
-        <p className="mt-4 text-center text-xs text-ink-soft">Your charts stay in this StitchGrid instance’s SQLite database.</p>
-      </div>
-    </div>
   );
 }
 
