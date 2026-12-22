@@ -1,19 +1,25 @@
 import { and, desc, eq } from 'drizzle-orm';
 import {
+  BASE_LAYER_ID,
   ChartError,
   applyOps,
+  baseLayer,
   computeStats,
   createChartDoc,
   defaultProgress,
   finalizePalette,
   finishedSizeForGrid,
+  flattenLayers,
   maxCursorForGrid,
   normalizeGauge,
   normalizePattern,
   normalizeProgress,
   parseSymbolRows,
+  resolveChartLayers,
   validateCells,
+  validateChartLayers,
   type ChartDoc,
+  type ChartLayer,
   type ChartOp,
   type ChartProgress,
   type ChartRecord,
@@ -58,7 +64,16 @@ export interface VersionSummary {
   colorsUsed: number;
 }
 
+function rowLayers(row: ChartRow): { layers: ChartLayer[]; activeLayerId: string } {
+  return resolveChartLayers({
+    cells: row.cells,
+    layers: row.layers ?? undefined,
+    activeLayerId: row.activeLayerId ?? undefined,
+  });
+}
+
 function toRecord(row: ChartRow): ChartRecord {
+  const { layers, activeLayerId } = rowLayers(row);
   return {
     id: row.id,
     title: row.title,
@@ -67,6 +82,8 @@ function toRecord(row: ChartRow): ChartRecord {
     height: row.height,
     palette: row.palette,
     cells: row.cells,
+    layers,
+    activeLayerId,
     version: row.version,
     gauge: row.gauge ?? null,
     pattern: row.pattern ?? null,
@@ -76,6 +93,7 @@ function toRecord(row: ChartRow): ChartRecord {
 }
 
 function toDoc(row: ChartRow): ChartDoc {
+  const { layers, activeLayerId } = rowLayers(row);
   return {
     id: row.id,
     title: row.title,
@@ -84,6 +102,8 @@ function toDoc(row: ChartRow): ChartDoc {
     height: row.height,
     palette: row.palette,
     cells: row.cells,
+    layers,
+    activeLayerId,
     version: row.version,
     gauge: row.gauge ?? null,
     pattern: row.pattern ?? null,
@@ -130,6 +150,8 @@ export function createChart(db: AppDb, input: CreateChartRequest, ownerId?: stri
     height: doc.height,
     palette: doc.palette,
     cells: doc.cells,
+    layers: doc.layers ?? null,
+    activeLayerId: doc.activeLayerId ?? null,
     gauge,
     pattern,
     version: 1,
@@ -178,7 +200,7 @@ export function listCharts(db: AppDb, ownerId?: string): ChartSummary[] {
 export function patchChart(
   db: AppDb,
   id: string,
-  patch: { title?: string; gauge?: unknown; pattern?: unknown },
+  patch: { title?: string; gauge?: unknown; pattern?: unknown; activeLayerId?: string },
   ownerId?: string,
 ): ChartRecord {
   const row = requireRow(db, id, ownerId);
@@ -186,9 +208,21 @@ export function patchChart(
   if (!nextTitle) throw new ChartError('Title cannot be empty.');
   const nextGauge = 'gauge' in patch ? normalizeGauge(patch.gauge) : (row.gauge ?? null);
   const nextPattern = 'pattern' in patch ? normalizePattern(patch.pattern) : (row.pattern ?? null);
+  const resolved = rowLayers(row);
+  let nextActiveLayerId = resolved.activeLayerId;
+  if (patch.activeLayerId !== undefined) {
+    const idValue = String(patch.activeLayerId);
+    if (!resolved.layers.some((l) => l.id === idValue)) {
+      throw new ChartError(`Unknown layer "${idValue}". Available layers: ${resolved.layers.map((l) => l.id).join(', ')}.`);
+    }
+    nextActiveLayerId = idValue;
+  }
   const now = new Date().toISOString();
-  db.update(charts).set({ title: nextTitle, gauge: nextGauge, pattern: nextPattern, updatedAt: now }).where(eq(charts.id, id)).run();
-  return toRecord({ ...row, title: nextTitle, gauge: nextGauge, pattern: nextPattern, updatedAt: now });
+  db.update(charts)
+    .set({ title: nextTitle, gauge: nextGauge, pattern: nextPattern, activeLayerId: nextActiveLayerId, updatedAt: now })
+    .where(eq(charts.id, id))
+    .run();
+  return toRecord({ ...row, title: nextTitle, gauge: nextGauge, pattern: nextPattern, activeLayerId: nextActiveLayerId, updatedAt: now });
 }
 
 export function deleteChart(db: AppDb, id: string, ownerId?: string): { ok: true; id: string } {
@@ -216,6 +250,8 @@ export function applyChartOps(
         height: next.height,
         palette: next.palette,
         cells: next.cells,
+        layers: next.layers ?? null,
+        activeLayerId: next.activeLayerId ?? null,
         version,
         updatedAt: now,
       })
@@ -226,7 +262,17 @@ export function applyChartOps(
       .run();
   });
   return {
-    chart: toRecord({ ...row, width: next.width, height: next.height, palette: next.palette, cells: next.cells, version, updatedAt: now }),
+    chart: toRecord({
+      ...row,
+      width: next.width,
+      height: next.height,
+      palette: next.palette,
+      cells: next.cells,
+      layers: next.layers ?? null,
+      activeLayerId: next.activeLayerId ?? null,
+      version,
+      updatedAt: now,
+    }),
     applied: ops.length,
   };
 }
@@ -239,6 +285,8 @@ export interface ReplaceStateRequest {
   symbolRows?: string[];
   mapping?: Record<string, string | null>;
   palette?: PaletteInputColor[];
+  layers?: unknown;
+  activeLayerId?: string;
   note?: string;
   gauge?: unknown;
   pattern?: unknown;
@@ -267,6 +315,10 @@ export function replaceChartState(db: AppDb, id: string, input: ReplaceStateRequ
       );
     }
     cells = parsed.cells;
+  } else if (input.layers !== undefined) {
+    width = input.width ?? row.width;
+    height = input.height ?? row.height;
+    cells = [];
   } else {
     width = input.width ?? row.width;
     height = input.height ?? row.height;
@@ -283,6 +335,21 @@ export function replaceChartState(db: AppDb, id: string, input: ReplaceStateRequ
       throw new ChartError(`${label} must be a whole number from 1 to 200.`);
     }
   }
+
+  let layers: ChartLayer[];
+  let activeLayerId: string;
+  if (input.layers !== undefined) {
+    layers = validateChartLayers(input.layers, width, height, palette.length);
+    activeLayerId =
+      typeof input.activeLayerId === 'string' && layers.some((l) => l.id === input.activeLayerId)
+        ? input.activeLayerId
+        : layers[layers.length - 1]!.id;
+    cells = flattenLayers(layers, width, height);
+  } else {
+    layers = [baseLayer(cells)];
+    activeLayerId = BASE_LAYER_ID;
+  }
+
   const version = row.version + 1;
   const now = new Date().toISOString();
   const snapshot: ChartDoc = {
@@ -293,20 +360,45 @@ export function replaceChartState(db: AppDb, id: string, input: ReplaceStateRequ
     height,
     palette,
     cells,
+    layers,
+    activeLayerId,
     version,
     gauge: nextGauge,
     pattern: nextPattern,
   };
   db.transaction((tx) => {
     tx.update(charts)
-      .set({ width, height, palette, cells, gauge: nextGauge, pattern: nextPattern, version, updatedAt: now })
+      .set({
+        width,
+        height,
+        palette,
+        cells,
+        layers,
+        activeLayerId,
+        gauge: nextGauge,
+        pattern: nextPattern,
+        version,
+        updatedAt: now,
+      })
       .where(eq(charts.id, id))
       .run();
     tx.insert(chartVersions)
       .values({ chartId: id, version, note: input.note?.slice(0, 200) || 'State replaced', snapshot, createdAt: now })
       .run();
   });
-  return toRecord({ ...row, width, height, palette, cells, gauge: nextGauge, pattern: nextPattern, version, updatedAt: now });
+  return toRecord({
+    ...row,
+    width,
+    height,
+    palette,
+    cells,
+    layers,
+    activeLayerId,
+    gauge: nextGauge,
+    pattern: nextPattern,
+    version,
+    updatedAt: now,
+  });
 }
 
 export function listVersions(db: AppDb, id: string, ownerId?: string): VersionSummary[] {
@@ -343,14 +435,30 @@ export function restoreVersion(db: AppDb, id: string, version: number, ownerId?:
   const now = new Date().toISOString();
   const restoredGauge = snap.gauge === undefined ? (row.gauge ?? null) : normalizeGauge(snap.gauge);
   const restoredPattern = snap.pattern === undefined ? (row.pattern ?? null) : normalizePattern(snap.pattern);
-  const snapshot: ChartDoc = { ...snap, id: row.id, title: row.title, version: newVersion, gauge: restoredGauge, pattern: restoredPattern };
+  const resolved = resolveChartLayers({ cells: snap.cells, layers: snap.layers, activeLayerId: snap.activeLayerId });
+  const layers = resolved.layers;
+  const activeLayerId = resolved.activeLayerId;
+  const cells = flattenLayers(layers, snap.width, snap.height);
+  const snapshot: ChartDoc = {
+    ...snap,
+    id: row.id,
+    title: row.title,
+    version: newVersion,
+    cells,
+    layers,
+    activeLayerId,
+    gauge: restoredGauge,
+    pattern: restoredPattern,
+  };
   db.transaction((tx) => {
     tx.update(charts)
       .set({
         width: snap.width,
         height: snap.height,
         palette: snap.palette,
-        cells: snap.cells,
+        cells,
+        layers,
+        activeLayerId,
         gauge: restoredGauge,
         pattern: restoredPattern,
         version: newVersion,
@@ -367,7 +475,9 @@ export function restoreVersion(db: AppDb, id: string, version: number, ownerId?:
     width: snap.width,
     height: snap.height,
     palette: snap.palette,
-    cells: snap.cells,
+    cells,
+    layers,
+    activeLayerId,
     gauge: restoredGauge,
     pattern: restoredPattern,
     version: newVersion,

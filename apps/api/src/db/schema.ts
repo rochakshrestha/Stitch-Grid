@@ -1,5 +1,5 @@
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import type { ChartDoc, ChartProgress, GaugeSpec, PaletteColor, PatternSettings } from '@stitchgrid/core';
+import type { ChartDoc, ChartLayer, ChartProgress, GaugeSpec, PaletteColor, PatternSettings } from '@stitchgrid/core';
 
 export const users = sqliteTable('users', {
   id: text('id').primaryKey(),
@@ -46,6 +46,8 @@ export const charts = sqliteTable('charts', {
   height: integer('height').notNull(),
   palette: text('palette', { mode: 'json' }).$type<PaletteColor[]>().notNull(),
   cells: text('cells', { mode: 'json' }).$type<number[][]>().notNull(),
+  layers: text('layers', { mode: 'json' }).$type<ChartLayer[] | null>(),
+  activeLayerId: text('active_layer_id'),
   gauge: text('gauge', { mode: 'json' }).$type<GaugeSpec | null>(),
   pattern: text('pattern', { mode: 'json' }).$type<PatternSettings | null>(),
   version: integer('version').notNull().default(1),

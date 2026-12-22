@@ -542,3 +542,129 @@ describe('image & grid import', () => {
     expect(both.status).toBe(400);
   });
 });
+
+describe('chart layers API', () => {
+  test('layer lifecycle ops, visibility, lock, reorder and active-layer targeting', async () => {
+    const created = await call('POST', '/api/charts', { title: 'Layers test', craft: 'pixel', width: 4, height: 4 });
+    expect(created.status).toBe(201);
+    expect(created.json.layers).toHaveLength(1);
+    expect(created.json.layers[0]).toMatchObject({ id: 'base', name: 'Base', visible: true, locked: false });
+    expect(created.json.activeLayerId).toBe('base');
+    const id = created.json.id;
+
+    const res = await call('POST', `/api/charts/${id}/ops`, {
+      ops: [
+        { type: 'set', cells: [[1, 1, 'red']] },
+        { type: 'layerAdd', id: 'detail', name: 'Detail' },
+        { type: 'set', cells: [[1, 1, 'blue'], [1, 2, 'blue']] },
+      ],
+    });
+    expect(res.status).toBe(200);
+    let chart = res.json.chart;
+    expect(chart.layers.map((l: any) => l.id)).toEqual(['base', 'detail']);
+    expect(chart.activeLayerId).toBe('detail');
+    expect(chart.layers[0].cells[0][0]).toBe(0); // Base still red under Detail
+    expect(chart.layers[1].cells[0][0]).toBe(4); // blue on Detail
+    expect(chart.cells[0][0]).toBe(4); // top non-empty cell wins
+    expect(chart.cells[0][1]).toBe(4);
+
+    const hidden = await call('POST', `/api/charts/${id}/ops`, { ops: [{ type: 'layerUpdate', id: 'detail', visible: false }] });
+    expect(hidden.status).toBe(200);
+    chart = hidden.json.chart;
+    expect(chart.layers[1].visible).toBe(false);
+    expect(chart.cells[0][0]).toBe(0); // falls through to Base
+    expect(chart.cells[0][1]).toBe(-1);
+
+    const shown = await call('POST', `/api/charts/${id}/ops`, {
+      ops: [
+        { type: 'layerUpdate', id: 'detail', visible: true, locked: true },
+        { type: 'layerRename', id: 'detail', name: 'Accent' },
+      ],
+    });
+    expect(shown.status).toBe(200);
+    expect(shown.json.chart.layers[1].name).toBe('Accent');
+
+    const lockedEdit = await call('POST', `/api/charts/${id}/ops`, { ops: [{ type: 'set', cells: [[2, 2, 'green']] }] });
+    expect(lockedEdit.status).toBe(400);
+    expect(lockedEdit.json.error).toContain('locked');
+    const otherLayer = await call('POST', `/api/charts/${id}/ops`, { ops: [{ type: 'set', layerId: 'base', cells: [[2, 2, 'green']] }] });
+    expect(otherLayer.status).toBe(200);
+
+    const reordered = await call('POST', `/api/charts/${id}/ops`, {
+      ops: [
+        { type: 'layerUpdate', id: 'detail', locked: false },
+        { type: 'layerReorder', id: 'detail', toIndex: 0 },
+      ],
+    });
+    expect(reordered.status).toBe(200);
+    chart = reordered.json.chart;
+    expect(chart.layers.map((l: any) => l.id)).toEqual(['detail', 'base']);
+    expect(chart.cells[0][0]).toBe(0); // Base now on top
+    expect(chart.cells[0][1]).toBe(4); // Detail shows through where Base is empty
+
+    // PATCH activeLayerId persists without creating a version, and ops default to it.
+    const patched = await call('PATCH', `/api/charts/${id}`, { activeLayerId: 'base' });
+    expect(patched.status).toBe(200);
+    expect(patched.json.activeLayerId).toBe('base');
+    expect((await call('PATCH', `/api/charts/${id}`, { activeLayerId: 'nope' })).status).toBe(400);
+    const onBase = await call('POST', `/api/charts/${id}/ops`, { ops: [{ type: 'set', cells: [[3, 3, 'yellow']] }] });
+    expect(onBase.status).toBe(200);
+    expect(onBase.json.chart.layers.find((l: any) => l.id === 'base').cells[2][2]).toBe(2);
+
+    const fetched = await call('GET', `/api/charts/${id}`);
+    expect(fetched.json.layers).toHaveLength(2);
+    expect(fetched.json.activeLayerId).toBe('base');
+
+    const duplicated = await call('POST', `/api/charts/${id}/ops`, { ops: [{ type: 'layerDuplicate', id: 'base', name: 'Base copy' }] });
+    expect(duplicated.status).toBe(200);
+    expect(duplicated.json.chart.layers).toHaveLength(3);
+    expect(duplicated.json.chart.layers[2].name).toBe('Base copy');
+    expect(duplicated.json.chart.activeLayerId).toBe(duplicated.json.chart.layers[2].id);
+
+    const removed = await call('POST', `/api/charts/${id}/ops`, { ops: [{ type: 'layerRemove', id: duplicated.json.chart.activeLayerId }] });
+    expect(removed.status).toBe(200);
+    expect(removed.json.chart.layers).toHaveLength(2);
+  });
+
+  test('state replace and version restore preserve layers and active selection', async () => {
+    const created = await call('POST', '/api/charts', { title: 'Layer restore', craft: 'pixel', width: 3, height: 3 });
+    const id = created.json.id;
+    const v2 = await call('POST', `/api/charts/${id}/ops`, {
+      ops: [
+        { type: 'set', cells: [[1, 1, 'red']] },
+        { type: 'layerAdd', id: 'top', name: 'Top' },
+        { type: 'set', cells: [[1, 1, 'blue']] },
+      ],
+    });
+    expect(v2.status).toBe(200);
+    expect(v2.json.chart.version).toBe(2);
+    expect(v2.json.chart.layers).toHaveLength(2);
+
+    // Replace whole state with a custom layer stack (undo/redo snapshot path).
+    const layers = [
+      { id: 'under', name: 'Under', visible: true, locked: false, cells: [[0, -1], [-1, -1]] as number[][] },
+      { id: 'over', name: 'Over', visible: true, locked: false, cells: [[-1, 4], [-1, -1]] as number[][] },
+    ];
+    const replaced = await call('PUT', `/api/charts/${id}/state`, { width: 2, height: 2, layers, activeLayerId: 'over', palette: created.json.palette, note: 'Layer undo' });
+    expect(replaced.status).toBe(200);
+    expect(replaced.json.width).toBe(2);
+    expect(replaced.json.layers.map((l: any) => l.id)).toEqual(['under', 'over']);
+    expect(replaced.json.activeLayerId).toBe('over');
+    expect(replaced.json.cells).toEqual([[0, 4], [-1, -1]]);
+    expect(replaced.json.version).toBe(3);
+
+    // Version 2 still had the original 3x3 two-layer stack.
+    const restored = await call('POST', `/api/charts/${id}/restore/2`);
+    expect(restored.status).toBe(200);
+    expect(restored.json.width).toBe(3);
+    expect(restored.json.layers.map((l: any) => l.id)).toEqual(['base', 'top']);
+    expect(restored.json.cells[0][0]).toBe(4);
+
+    // Version 1 predates layers: it restores as a single Base layer with the old cells.
+    const restoredLegacy = await call('POST', `/api/charts/${id}/restore/1`);
+    expect(restoredLegacy.status).toBe(200);
+    expect(restoredLegacy.json.layers).toHaveLength(1);
+    expect(restoredLegacy.json.layers[0].id).toBe('base');
+    expect(restoredLegacy.json.cells[0][0]).toBe(-1);
+  });
+});
