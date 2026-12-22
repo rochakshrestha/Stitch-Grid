@@ -86,6 +86,21 @@ CREATE TABLE IF NOT EXISTS project_parts (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_project_parts_project ON project_parts(project_id, sort_order);
+CREATE TABLE IF NOT EXISTS plugins (
+  id TEXT PRIMARY KEY,
+  owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  description TEXT,
+  endpoint_url TEXT NOT NULL,
+  method TEXT NOT NULL DEFAULT 'POST',
+  headers TEXT,
+  input_schema TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  timeout_ms INTEGER NOT NULL DEFAULT 10000,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_plugins_owner_name ON plugins(owner_id, name);
 `;
 
 function ensureColumn(sqlite: Database, table: string, column: string, definition: string) {

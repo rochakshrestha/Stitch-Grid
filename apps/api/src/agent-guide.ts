@@ -97,6 +97,22 @@ Mockups sometimes stack bands with **different stitch gauges** (e.g. a 50-column
    - \`GET ${base}/api/projects/{id}/instructions\` — written instructions for every part plus totals and finished sizes (\`format=markdown|text|json\`)
    - Project gauge: pass \`gauge: { swatchWidthCm, swatchHeightCm, stitches, rows, yarn? }\` on \`POST /api/projects\` / \`PATCH /api/projects/{id}\` (or per-part \`gauge\` on inline charts). Parts inherit the project gauge unless they set their own; each part reports \`gauge\` and \`finishedSize\`.
 
+## Plugins (bring your own tools)
+
+Any agent can register an HTTP tool plugin with StitchGrid. A plugin is an external HTTP service that receives \`{ tool, input, context }\` and returns \`{ content?, data? }\`. Plugins are stored per authenticated user (the API key / session owner) in SQLite.
+
+- Register: \`POST /api/plugins\` with \`{ name, endpointUrl, inputSchema, description?, method?, headers?, enabled?, timeoutMs? }\`. \`name\` is a lowercase slug (unique per user), \`endpointUrl\` must use http or https, \`inputSchema\` is a required JSON Schema (used to validate \`input\` at call time), \`method\` defaults to POST, \`timeoutMs\` defaults to 10000 (max 30000). \`headers\` is optional (static headers for the plugin, e.g. auth).
+- List / get / update / delete: \`GET /api/plugins\`, \`GET /api/plugins/{id}\`, \`PATCH /api/plugins/{id}\`, \`DELETE /api/plugins/{id}\`.
+- Call: \`POST /api/plugins/{id}/call\` with \`{ input?, chartId?, selection? }\`. The plugin receives \`{ tool, input, context }\` where \`context\` may carry a read-only chart (by \`chartId\`: id, title, craft, width, height, palette, cells) and an optional \`selection\`. Input is validated against the plugin's inputSchema. The plugin's response must be JSON \`{ content?, data? }\` (text also works: \`{ content: "..." }\`); any \`ops\` field in the response is ignored (plugins cannot mutate charts). Response size is capped at 1 MB; requests time out after \`timeoutMs\`.
+- MCP tools: \`list_plugins\` and \`call_plugin\` (args: \`id\`, optional \`input\`, \`chartId\`, \`selection\`).
+
+Example:
+
+\`\`\`bash
+curl -s -X POST \${base}/api/plugins -H 'content-type: application/json' -d '{"name":"weather","endpointUrl":"https://example.com/hook","inputSchema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}'
+curl -s -X POST \${base}/api/plugins/<id>/call -H 'content-type: application/json' -d '{"input":{"city":"Paris"},"chartId":"<chart-id>"}'
+\`\`\`
+
 ## Conventions
 
 - API/op coordinates are **1-based**: row 1, col 1 is the top-left cell. Rows go down, columns go right.
@@ -196,7 +212,7 @@ Claude Code one-liner:
 claude mcp add stitchgrid -e STITCHGRID_API_URL=${base} -- bun run /absolute/path/to/stitch-grid/apps/mcp/src/index.ts
 \`\`\`
 
-The server ships 24 tools: \`list_crafts\`, \`create_chart\`, \`list_charts\`, \`get_chart\`, \`draw_cells\`, \`fill_region\`, \`draw_rect\`, \`draw_line\`, \`stamp_pattern\`, \`edit_chart\`, \`transform_region\`, \`import_grid\`, \`import_image\`, \`import_project\`, \`list_projects\`, \`get_project\`, \`edit_project\`, \`render_chart\`, \`get_instructions\`, \`check_chart\`, \`create_qr_chart\`, \`list_versions\`, \`restore_version\`, \`delete_chart\`, plus a \`design-chart\` prompt.
+The server ships 26 tools: \`list_crafts\`, \`create_chart\`, \`list_charts\`, \`get_chart\`, \`draw_cells\`, \`fill_region\`, \`draw_rect\`, \`draw_line\`, \`stamp_pattern\`, \`edit_chart\`, \`transform_region\`, \`import_grid\`, \`import_image\`, \`import_project\`, \`list_projects\`, \`get_project\`, \`edit_project\`, \`render_chart\`, \`get_instructions\`, \`check_chart\`, \`create_qr_chart\`, \`list_versions\`, \`restore_version\`, \`delete_chart\`, \`list_plugins\`, \`call_plugin\`, plus a \`design-chart\` prompt.
 
 Recommended agent loop: create chart (or \`import_grid\` / \`import_image\` from existing artwork) → stamp/draw → \`render_chart\` (returns the PNG so the agent can see it) → inspect and fix → \`check_chart\` (knitting/crochet) → \`get_instructions\` → export.
 `;

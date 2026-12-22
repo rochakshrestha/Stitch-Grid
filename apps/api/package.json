@@ -11,6 +11,7 @@
     "@elysiajs/cors": "^1.4.3",
     "@elysiajs/swagger": "^1.3.1",
     "@stitchgrid/core": "workspace:*",
+    "ajv": "^8.20.0",
     "drizzle-orm": "^0.45.4",
     "elysia": "^1.4.34",
     "sharp": "^0.35.6"

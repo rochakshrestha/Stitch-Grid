@@ -154,7 +154,7 @@ Driving a canvas-only chart editor through a browser means hundreds of blind cli
 There is also a ready-made MCP **prompt**, `design-chart`, that walks an agent through the full workflow. Colors can be referenced by palette id (`"blue"`), symbol (`"B"`) or hex (`"#1e88e5"`).
 
 <details>
-<summary><strong>All 24 MCP tools</strong></summary>
+<summary><strong>All 26 MCP tools</strong></summary>
 
 | Tool | Purpose |
 | --- | --- |
@@ -175,6 +175,8 @@ There is also a ready-made MCP **prompt**, `design-chart`, that walks an agent t
 | `check_chart` | Stitch-count / pattern check with per-row balances |
 | `list_versions` / `restore_version` | Version timeline and restore |
 | `delete_chart` | Remove a chart (destructive) |
+| `list_plugins` | List the HTTP tool plugins registered by the authenticated user |
+| `call_plugin` | Call a registered plugin with `input` (validated against the plugin input schema) and optional `chartId` / `selection` context |
 
 </details>
 

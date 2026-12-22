@@ -1236,6 +1236,47 @@ export function createMcpServer(): McpServer {
       }),
   );
 
+  server.registerTool(
+    'list_plugins',
+    {
+      title: 'List your registered plugins',
+      description:
+        'List the HTTP tool plugins registered by the authenticated user (bring-your-own-tools federation).',
+      annotations: { readOnlyHint: true },
+    },
+    () =>
+      run(async () => {
+        const data = await apiJson<{ plugins: Array<Record<string, unknown>> }>('GET', '/api/plugins');
+        if (!data.plugins || data.plugins.length === 0) return text('No plugins registered.');
+        return text(
+          data.plugins
+            .map((p) => `- ${p.name} — ${p.description ?? '(no description)'} endpoint: ${p.endpointUrl}`)
+            .join('\n'),
+        );
+      }),
+  );
+
+  server.registerTool(
+    'call_plugin',
+    {
+      title: 'Call a registered plugin',
+      description:
+        'Call a registered plugin\'s HTTP endpoint with input (validated against the plugin input schema) and optional read-only chart/selection context. ' +
+        'Returns { content?, data? }; any "ops" in the plugin response is ignored.',
+      inputSchema: {
+        id: z.string().describe('Plugin id'),
+        input: z.record(z.string(), z.unknown()).optional().describe('Plugin input (must match the plugin input schema)'),
+        chartId: z.string().optional().describe('Chart id to include as read-only context'),
+        selection: z.record(z.string(), z.unknown()).optional().describe('Optional selection for the context'),
+      },
+    },
+    ({ id, input, chartId, selection }) =>
+      run(async () => {
+        const data = await apiJson('POST', `/api/plugins/${id}/call`, { input, chartId, selection });
+        return text(JSON.stringify(data, null, 2));
+      }),
+  );
+
   server.registerPrompt(
     'design-chart',
     {

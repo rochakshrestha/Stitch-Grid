@@ -1,4 +1,4 @@
-import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
+import { integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
 import type { ChartDoc, ChartLayer, ChartProgress, GaugeSpec, PaletteColor, PatternSettings } from '@stitchgrid/core';
 
 export const users = sqliteTable('users', {
@@ -110,3 +110,31 @@ export const projectParts = sqliteTable('project_parts', {
 
 export type ProjectRow = typeof projects.$inferSelect;
 export type ProjectPartRow = typeof projectParts.$inferSelect;
+
+export const plugins = sqliteTable('plugins', {
+  id: text('id').primaryKey(),
+  ownerId: text('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  description: text('description'),
+  endpointUrl: text('endpoint_url').notNull(),
+  method: text('method').notNull().default('POST'),
+  headers: text('headers', { mode: 'json' }).$type<PluginHeader[] | null>(),
+  inputSchema: text('input_schema', { mode: 'json' }).$type<JsonSchema | null>(),
+  enabled: integer('enabled').notNull().default(1),
+  timeoutMs: integer('timeout_ms').notNull().default(10000),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export type PluginRow = typeof plugins.$inferSelect;
+
+/** A registered plugin's static headers, e.g. auth for the plugin owner's service. */
+export interface PluginHeader {
+  name: string;
+  value: string;
+}
+
+/** The plugin's input schema (a JSON Schema object). */
+export type JsonSchema = Record<string, unknown>;
+
+export const plugins_owner_name = uniqueIndex('idx_plugins_owner_name').on(plugins.ownerId, plugins.name);

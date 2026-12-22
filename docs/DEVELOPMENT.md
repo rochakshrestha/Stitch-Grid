@@ -169,7 +169,7 @@ stitchgrid/
 │   ├── src/auth.ts        #   users/sessions/API keys, password hashing, request auth, rate limiting
 │   └── src/db/            #   Drizzle schema + bun:sqlite client (+ bootstrap migrations)
 ├── apps/mcp               # MCP server (stdio) — thin client over the REST API
-│   ├── src/server.ts      #   24 tools (incl. import_grid, import_image, check_chart, create_qr_chart) + design-chart prompt
+│   ├── src/server.ts      #   26 tools (incl. import_grid, import_image, check_chart, create_qr_chart, list_plugins, call_plugin) + design-chart prompt
 │   ├── src/api.ts         #   API client
 │   └── scripts/demo-agent.ts
 ├── apps/web               # TanStack Router + Query + Form, Vite, Tailwind v4

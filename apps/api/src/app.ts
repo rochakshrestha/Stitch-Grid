@@ -37,6 +37,7 @@ import { createDb } from './db/client.ts';
 import * as auth from './auth.ts';
 import * as charts from './charts.ts';
 import * as projects from './projects.ts';
+import * as plugins from './plugins.ts';
 import { agentGuide } from './agent-guide.ts';
 import { analyzeImportRequest, IMPORT_FIELDS_DOC } from './image-import.ts';
 import { createZip } from './zip.ts';
@@ -158,6 +159,10 @@ function handleError(set: { status?: number | string }, err: unknown) {
     set.status = 400;
     return { error: err.message };
   }
+  if (err instanceof plugins.PluginError) {
+    set.status = err.status;
+    return { error: err.message };
+  }
   throw err;
 }
 
@@ -220,6 +225,7 @@ export function createApi(opts: ApiOptions = {}) {
             { name: 'Import', description: 'Image → pattern import and one-shot grid import' },
             { name: 'Projects', description: 'Multi-part projects: separate charts with independent grids edited separately or together' },
             { name: 'History', description: 'Version snapshots and restore' },
+            { name: 'Plugins', description: 'Register HTTP tool plugins and call them with chart context' },
           ],
         },
       }),
@@ -1433,6 +1439,107 @@ export function createApi(opts: ApiOptions = {}) {
         detail: { tags: ['Projects'], summary: 'Written instructions for every part with project totals' },
       },
     )
+
+    /* ---------------------------- Plugins --------------------------- */
+    .get('/api/plugins', ({ authCtx }) => ({ plugins: plugins.listPlugins(db, ownerOf(authCtx)) }), {
+      detail: { tags: ['Plugins'], summary: 'List your registered plugins' },
+    })
+    .post('/api/plugins', ({ body, set, authCtx }) => {
+      try {
+        const record = plugins.createPlugin(db, body, ownerOf(authCtx));
+        set.status = 201;
+        return record;
+      } catch (err) {
+        return handleError(set, err);
+      }
+    }, {
+      body: t.Object({
+        name: t.String(),
+        description: t.Optional(t.String()),
+        endpointUrl: t.String(),
+        method: t.Optional(t.String()),
+        headers: t.Optional(t.Any()),
+        inputSchema: t.Optional(t.Any()),
+        enabled: t.Optional(t.Any()),
+        timeoutMs: t.Optional(t.Integer()),
+      }),
+      detail: {
+        tags: ['Plugins'],
+        summary: 'Register an HTTP tool plugin',
+        description:
+          'Registers a plugin: an external HTTP service that receives { tool, input, context } (context may carry a read-only chart and an optional selection) and returns { content?, data? }. ' +
+          'inputSchema (JSON Schema) is required; method defaults to POST; enabled defaults to 1; timeoutMs defaults to 10000 (max 30000).',
+      },
+    })
+    .get('/api/plugins/:id', ({ params, set, authCtx }) => {
+      try {
+        return plugins.getPlugin(db, params.id, ownerOf(authCtx));
+      } catch (err) {
+        return handleError(set, err);
+      }
+    }, { params: t.Object({ id: t.String() }), detail: { tags: ['Plugins'], summary: 'Get a plugin by id' } })
+    .patch('/api/plugins/:id', ({ params, body, set, authCtx }) => {
+      try {
+        const patch: plugins.PatchPluginInput = {};
+        if (body.name !== undefined) patch.name = body.name;
+        if (Object.prototype.hasOwnProperty.call(body, 'description')) patch.description = body.description;
+        if (body.endpointUrl !== undefined) patch.endpointUrl = body.endpointUrl;
+        if (body.method !== undefined) patch.method = body.method;
+        if (Object.prototype.hasOwnProperty.call(body, 'headers')) patch.headers = body.headers;
+        if (Object.prototype.hasOwnProperty.call(body, 'inputSchema')) patch.inputSchema = body.inputSchema;
+        if (Object.prototype.hasOwnProperty.call(body, 'enabled')) patch.enabled = body.enabled;
+        if (body.timeoutMs !== undefined) patch.timeoutMs = body.timeoutMs;
+        return plugins.patchPlugin(db, params.id, ownerOf(authCtx), patch);
+      } catch (err) {
+        return handleError(set, err);
+      }
+    }, {
+      params: t.Object({ id: t.String() }),
+      body: t.Object({
+        name: t.Optional(t.String()),
+        description: t.Optional(t.Any()),
+        endpointUrl: t.Optional(t.String()),
+        method: t.Optional(t.String()),
+        headers: t.Optional(t.Any()),
+        inputSchema: t.Optional(t.Any()),
+        enabled: t.Optional(t.Any()),
+        timeoutMs: t.Optional(t.Integer()),
+      }),
+      detail: { tags: ['Plugins'], summary: 'Update a plugin (partial)' },
+    })
+    .delete('/api/plugins/:id', ({ params, set, authCtx }) => {
+      try {
+        return plugins.deletePlugin(db, params.id, ownerOf(authCtx));
+      } catch (err) {
+        return handleError(set, err);
+      }
+    }, { params: t.Object({ id: t.String() }), detail: { tags: ['Plugins'], summary: 'Delete a plugin' } })
+    .post('/api/plugins/:id/call', async ({ params, body, set, authCtx }) => {
+      try {
+        const result = await plugins.callPlugin(db, params.id, ownerOf(authCtx), {
+          input: body.input,
+          chartId: body.chartId,
+          selection: body.selection,
+        });
+        return result;
+      } catch (err) {
+        return handleError(set, err);
+      }
+    }, {
+      params: t.Object({ id: t.String() }),
+      body: t.Object({
+        input: t.Optional(t.Any()),
+        chartId: t.Optional(t.String()),
+        selection: t.Optional(t.Any()),
+      }),
+      detail: {
+        tags: ['Plugins'],
+        summary: 'Call a plugin',
+        description:
+          'Calls the plugin HTTP endpoint with { tool, input, context } where context may carry a read-only chart (by chartId) and an optional selection. ' +
+          'The plugin response { content?, data? } is returned (any "ops" field in the response is ignored).',
+      },
+    })
 
     /* ---------------------------- History --------------------------- */
     .get(

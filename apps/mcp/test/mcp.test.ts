@@ -135,6 +135,8 @@ describe('mcp server', () => {
       'list_projects',
       'get_project',
       'edit_project',
+      'list_plugins',
+      'call_plugin',
     ]) {
       expect(names).toContain(expected);
     }
