@@ -1,15 +1,15 @@
 import { createContext, useContext } from 'react';
-import type { AuthUser } from './api';
+import type { AuthUser } from '@/lib/api';
 
-export interface AuthState {
+export interface AuthContextValue {
   user: AuthUser;
   logout: () => Promise<void>;
 }
 
-export const AuthContext = createContext<AuthState | null>(null);
+export const AuthContext = createContext<AuthContextValue | null>(null);
 
-export function useAuth(): AuthState {
+export function useAuth(): AuthContextValue {
   const ctx = useContext(AuthContext);
-  if (!ctx) throw new Error('useAuth must be used inside the authenticated root layout.');
+  if (!ctx) throw new Error('useAuth must be used inside AuthContext.Provider');
   return ctx;
 }

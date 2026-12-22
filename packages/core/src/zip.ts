@@ -3,115 +3,96 @@ export interface ZipEntry {
   data: Uint8Array;
 }
 
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let c = n;
-    for (let k = 0; k < 8; k++) {
-      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[n] = c >>> 0;
-  }
-  return table;
-})();
+const CRC_TABLE = new Uint32Array(256);
+for (let i = 0; i < 256; i++) {
+  let c = i;
+  for (let j = 0; j < 8; j++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  CRC_TABLE[i] = c >>> 0;
+}
 
 function crc32(data: Uint8Array): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < data.length; i++) {
-    c = CRC_TABLE[(c ^ data[i]!) & 0xff]! ^ (c >>> 8);
-  }
-  return (c ^ 0xffffffff) >>> 0;
+  let crc = 0xffffffff;
+  for (let i = 0; i < data.length; i++) crc = CRC_TABLE[(crc ^ data[i]!) & 0xff]! ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
 }
 
-function dosDateTime(date: Date): { time: number; date: number } {
-  const time = ((date.getHours() & 0x1f) << 11) | ((date.getMinutes() & 0x3f) << 5) | ((date.getSeconds() >> 1) & 0x1f);
-  const day = (((Math.max(1980, date.getFullYear()) - 1980) & 0x7f) << 9) | (((date.getMonth() + 1) & 0x0f) << 5) | (date.getDate() & 0x1f);
-  return { time, date: day };
-}
-
-/** Build a standard ZIP archive (STORE method, no compression) from in-memory files. */
+/** Minimal STORE (no compression) ZIP builder for multi-page exports and office bundles. */
 export function createZip(entries: ZipEntry[]): Uint8Array {
-  const encoder = new TextEncoder();
-  const now = new Date();
-  const { time, date } = dosDateTime(now);
+  const enc = new TextEncoder();
+  const locals: Uint8Array[] = [];
+  const centrals: Uint8Array[] = [];
+  let offset = 0;
 
-  interface Prepared {
-    name: Uint8Array;
-    data: Uint8Array;
-    crc: number;
-    offset: number;
-  }
-
-  const prepared: Prepared[] = [];
-  let localSize = 0;
   for (const entry of entries) {
-    const name = encoder.encode(entry.name);
-    const crc = crc32(entry.data);
-    prepared.push({ name, data: entry.data, crc, offset: localSize });
-    localSize += 30 + name.length + entry.data.length;
+    const name = enc.encode(entry.name);
+    const data = entry.data;
+    const crc = crc32(data);
+
+    const local = new Uint8Array(30 + name.length + data.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, 0, true);
+    lv.setUint16(10, 0, true);
+    lv.setUint16(12, 0, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, data.length, true);
+    lv.setUint16(26, name.length, true);
+    lv.setUint16(28, 0, true);
+    local.set(name, 30);
+    local.set(data, 30 + name.length);
+    locals.push(local);
+
+    const central = new Uint8Array(46 + name.length);
+    const cv = new DataView(central.buffer);
+    cv.setUint32(0, 0x02014b50, true);
+    cv.setUint16(4, 20, true);
+    cv.setUint16(6, 20, true);
+    cv.setUint16(8, 0x0800, true);
+    cv.setUint16(10, 0, true);
+    cv.setUint16(12, 0, true);
+    cv.setUint16(14, 0, true);
+    cv.setUint32(16, crc, true);
+    cv.setUint32(20, data.length, true);
+    cv.setUint32(24, data.length, true);
+    cv.setUint16(28, name.length, true);
+    cv.setUint16(30, 0, true);
+    cv.setUint16(32, 0, true);
+    cv.setUint16(34, 0, true);
+    cv.setUint16(36, 0, true);
+    cv.setUint32(38, 0, true);
+    cv.setUint32(42, offset, true);
+    central.set(name, 46);
+    centrals.push(central);
+
+    offset += local.length;
   }
 
-  let centralSize = 0;
-  for (const p of prepared) {
-    centralSize += 46 + p.name.length;
-  }
+  const centralSize = centrals.reduce((sum, b) => sum + b.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, entries.length, true);
+  ev.setUint16(10, entries.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
 
-  const out = new Uint8Array(localSize + centralSize + 22);
-  const view = new DataView(out.buffer);
+  const total = offset + centralSize + eocd.length;
+  const out = new Uint8Array(total);
   let pos = 0;
-
-  for (const p of prepared) {
-    // Local file header
-    view.setUint32(pos, 0x04034b50, true);
-    view.setUint16(pos + 4, 20, true); // version needed
-    view.setUint16(pos + 6, 0x0800, true); // UTF-8 names
-    view.setUint16(pos + 8, 0, true); // store
-    view.setUint16(pos + 10, time, true);
-    view.setUint16(pos + 12, date, true);
-    view.setUint32(pos + 14, p.crc, true);
-    view.setUint32(pos + 18, p.data.length, true);
-    view.setUint32(pos + 22, p.data.length, true);
-    view.setUint16(pos + 26, p.name.length, true);
-    view.setUint16(pos + 28, 0, true);
-    pos += 30;
-    out.set(p.name, pos);
-    pos += p.name.length;
-    out.set(p.data, pos);
-    pos += p.data.length;
+  for (const b of locals) {
+    out.set(b, pos);
+    pos += b.length;
   }
-
-  const centralOffset = pos;
-  for (const p of prepared) {
-    view.setUint32(pos, 0x02014b50, true);
-    view.setUint16(pos + 4, 20, true); // version made by
-    view.setUint16(pos + 6, 20, true); // version needed
-    view.setUint16(pos + 8, 0x0800, true);
-    view.setUint16(pos + 10, 0, true);
-    view.setUint16(pos + 12, time, true);
-    view.setUint16(pos + 14, date, true);
-    view.setUint32(pos + 16, p.crc, true);
-    view.setUint32(pos + 20, p.data.length, true);
-    view.setUint32(pos + 24, p.data.length, true);
-    view.setUint16(pos + 28, p.name.length, true);
-    view.setUint16(pos + 30, 0, true);
-    view.setUint16(pos + 32, 0, true);
-    view.setUint16(pos + 34, 0, true);
-    view.setUint16(pos + 36, 0, true);
-    view.setUint32(pos + 38, 0, true);
-    view.setUint32(pos + 42, p.offset, true);
-    pos += 46;
-    out.set(p.name, pos);
-    pos += p.name.length;
+  for (const b of centrals) {
+    out.set(b, pos);
+    pos += b.length;
   }
-
-  // End of central directory
-  view.setUint32(pos, 0x06054b50, true);
-  view.setUint16(pos + 4, 0, true);
-  view.setUint16(pos + 6, 0, true);
-  view.setUint16(pos + 8, prepared.length, true);
-  view.setUint16(pos + 10, prepared.length, true);
-  view.setUint32(pos + 12, centralSize, true);
-  view.setUint32(pos + 16, centralOffset, true);
-  view.setUint16(pos + 20, 0, true);
+  out.set(eocd, pos);
   return out;
 }

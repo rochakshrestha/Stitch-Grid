@@ -1,167 +1,96 @@
-export type GridContrast = 'subtle' | 'standard' | 'dark' | 'darker' | 'darkest';
-export type NumberMode = 'auto' | 'all' | 'alternate' | 'every5' | 'every10' | 'hidden';
+export type GridContrast = 'subtle' | 'standard' | 'strong';
+export type NumberMode = 'auto' | 'all' | 'fives' | 'tens';
 
 export interface EditorViewOptions {
   showGrid: boolean;
   gridContrast: GridContrast;
-  showColumnNumbers: boolean;
   showRowNumbers: boolean;
+  showColumnNumbers: boolean;
   numberMode: NumberMode;
-  /** Number shown above the first chart column / beside the first chart row. */
-  startCol: number;
   startRow: number;
+  startCol: number;
 }
 
 export const DEFAULT_EDITOR_VIEW_OPTIONS: EditorViewOptions = {
   showGrid: true,
   gridContrast: 'standard',
-  showColumnNumbers: true,
   showRowNumbers: true,
+  showColumnNumbers: true,
   numberMode: 'auto',
-  startCol: 1,
   startRow: 1,
+  startCol: 1,
 };
 
 export interface GridContrastStyle {
-  label: string;
-  hint: string;
-  minorOpacity: number;
-  midOpacity: number;
-  majorOpacity: number;
   minorWidth: number;
   midWidth: number;
   majorWidth: number;
+  minorOpacity: number;
+  midOpacity: number;
+  majorOpacity: number;
 }
 
 export const GRID_CONTRAST_STYLES: Record<GridContrast, GridContrastStyle> = {
   subtle: {
-    label: 'Subtle',
-    hint: 'Very light single-stitch lines',
-    minorOpacity: 0.035,
-    midOpacity: 0.1,
-    majorOpacity: 0.24,
-    minorWidth: 0.4,
-    midWidth: 0.65,
-    majorWidth: 1.1,
+    minorWidth: 0.5,
+    midWidth: 0.85,
+    majorWidth: 1.2,
+    minorOpacity: 0.08,
+    midOpacity: 0.18,
+    majorOpacity: 0.32,
   },
   standard: {
-    label: 'Standard',
-    hint: 'Light single-stitch lines with 5×5 and 10×10 guides',
-    minorOpacity: 0.08,
-    midOpacity: 0.2,
-    majorOpacity: 0.42,
-    minorWidth: 0.5,
-    midWidth: 0.8,
-    majorWidth: 1.35,
-  },
-  dark: {
-    label: 'Dark',
-    hint: 'Dark single-stitch lines, darker 5×5, darkest 10×10',
-    minorOpacity: 0.24,
-    midOpacity: 0.46,
-    majorOpacity: 0.68,
     minorWidth: 0.65,
-    midWidth: 1,
-    majorWidth: 1.65,
+    midWidth: 1.0,
+    majorWidth: 1.45,
+    minorOpacity: 0.14,
+    midOpacity: 0.3,
+    majorOpacity: 0.5,
   },
-  darker: {
-    label: 'Darker',
-    hint: 'Strong single-stitch lines, stronger 5×5 and 10×10 guides',
-    minorOpacity: 0.38,
-    midOpacity: 0.64,
-    majorOpacity: 0.86,
-    minorWidth: 0.8,
+  strong: {
+    minorWidth: 0.85,
     midWidth: 1.25,
-    majorWidth: 2,
-  },
-  darkest: {
-    label: 'Darkest',
-    hint: 'Maximum contrast with bold 5×5 and 10×10 guides',
-    minorOpacity: 0.56,
-    midOpacity: 0.8,
-    majorOpacity: 1,
-    minorWidth: 1,
-    midWidth: 1.5,
-    majorWidth: 2.35,
+    majorWidth: 1.8,
+    minorOpacity: 0.25,
+    midOpacity: 0.45,
+    majorOpacity: 0.72,
   },
 };
 
-export const GRID_CONTRAST_ORDER: GridContrast[] = ['subtle', 'standard', 'dark', 'darker', 'darkest'];
-
-export const NUMBER_MODE_LABELS: Record<NumberMode, string> = {
-  auto: 'Auto (zoom based)',
-  all: 'Every stitch / row',
-  alternate: 'Alternate (every 2nd)',
-  every5: 'Every 5th',
-  every10: 'Every 10th',
-  hidden: 'Hidden',
-};
-
-export const NUMBER_MODE_ORDER: NumberMode[] = ['auto', 'all', 'alternate', 'every5', 'every10', 'hidden'];
-
-const STORAGE_KEY = 'stitchgrid:editor-view';
-
-function clampStart(value: unknown, fallback: number): number {
-  const n = typeof value === 'number' ? value : Number(value);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(-999, Math.min(9999, Math.trunc(n)));
-}
-
-function sanitizeViewOptions(value: unknown): EditorViewOptions {
-  const raw = value && typeof value === 'object' ? (value as Partial<EditorViewOptions>) : {};
-  const gridContrast =
-    typeof raw.gridContrast === 'string' && raw.gridContrast in GRID_CONTRAST_STYLES
-      ? (raw.gridContrast as GridContrast)
-      : DEFAULT_EDITOR_VIEW_OPTIONS.gridContrast;
-  const numberMode =
-    typeof raw.numberMode === 'string' && raw.numberMode in NUMBER_MODE_LABELS
-      ? (raw.numberMode as NumberMode)
-      : DEFAULT_EDITOR_VIEW_OPTIONS.numberMode;
-  return {
-    showGrid: raw.showGrid !== false,
-    gridContrast,
-    showColumnNumbers: raw.showColumnNumbers !== false,
-    showRowNumbers: raw.showRowNumbers !== false,
-    numberMode,
-    startCol: clampStart(raw.startCol, DEFAULT_EDITOR_VIEW_OPTIONS.startCol),
-    startRow: clampStart(raw.startRow, DEFAULT_EDITOR_VIEW_OPTIONS.startRow),
-  };
-}
+const STORAGE_KEY = 'stitchgrid.editor.view';
 
 export function loadEditorViewOptions(): EditorViewOptions {
+  if (typeof window === 'undefined') return DEFAULT_EDITOR_VIEW_OPTIONS;
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_EDITOR_VIEW_OPTIONS };
-    return sanitizeViewOptions(JSON.parse(raw));
+    if (!raw) return DEFAULT_EDITOR_VIEW_OPTIONS;
+    const parsed = JSON.parse(raw) as Partial<EditorViewOptions>;
+    return {
+      ...DEFAULT_EDITOR_VIEW_OPTIONS,
+      ...parsed,
+      startRow: Number.isFinite(Number(parsed.startRow)) ? Math.round(Number(parsed.startRow)) : 1,
+      startCol: Number.isFinite(Number(parsed.startCol)) ? Math.round(Number(parsed.startCol)) : 1,
+    };
   } catch {
-    return { ...DEFAULT_EDITOR_VIEW_OPTIONS };
+    return DEFAULT_EDITOR_VIEW_OPTIONS;
   }
 }
 
-export function saveEditorViewOptions(options: EditorViewOptions): void {
+export function saveEditorViewOptions(opts: EditorViewOptions): void {
+  if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(options));
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(opts));
   } catch {
-    /* local preferences are best-effort */
+    /* ignore storage errors */
   }
 }
 
-/** Resolve which internal grid indices should show labels for the chosen numbering mode. */
 export function numberIndexesForMode(count: number, mode: NumberMode, cellSize: number, start = 1): number[] {
-  const resolved = mode === 'auto' ? (cellSize >= 14 ? 'all' : 'every5') : mode;
-  if (resolved === 'hidden') return [];
+  const step = mode === 'all' ? 1 : mode === 'fives' ? 5 : mode === 'tens' ? 10 : cellSize >= 16 ? 1 : cellSize >= 9 ? 5 : 10;
   const out: number[] = [];
-  for (let n = 1; n <= count; n++) {
-    // Printed labels run from `start` at the working edge (right/bottom) toward the far edge.
-    const label = start + count - n;
-    if (resolved === 'all') out.push(n);
-    else if (resolved === 'alternate') {
-      if (label % 2 === 1) out.push(n);
-    } else if (resolved === 'every5') {
-      if (label % 5 === 0) out.push(n);
-    } else if (resolved === 'every10') {
-      if (label % 10 === 0) out.push(n);
-    }
+  for (let i = 1; i <= count; i++) {
+    const labelNum = start + (count - i);
+    if (step === 1 || i === 1 || i === count || labelNum % step === 0) out.push(i);
   }
   return out;
 }
