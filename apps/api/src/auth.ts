@@ -22,6 +22,25 @@ export interface AuthUser {
   createdAt: string;
 }
 
+export const LOCAL_USER_ID = 'usr_local';
+
+export function getOrCreateLocalUser(db: AppDb): AuthUser {
+  const existing = db.select().from(users).where(eq(users.id, LOCAL_USER_ID)).get();
+  if (existing) return publicUser(existing);
+  const now = new Date().toISOString();
+  const row = {
+    id: LOCAL_USER_ID,
+    email: 'local@stitchgrid.local',
+    name: 'Local Studio',
+    passwordHash: '!disabled!',
+    createdAt: now,
+    updatedAt: now,
+  };
+  db.insert(users).values(row).onConflictDoNothing().run();
+  const reloaded = db.select().from(users).where(eq(users.id, LOCAL_USER_ID)).get();
+  return publicUser(reloaded ?? row);
+}
+
 export interface AuthContext {
   user: AuthUser;
   via: 'session' | 'api-key';
