@@ -65,6 +65,8 @@ interface EditorCanvasProps {
   onColorWand: (row: number, col: number, modifiers?: { add?: boolean; subtract?: boolean }) => void;
   /** Live preview hook: reports un-committed stroke / shape cells while dragging (null when done). */
   onLiveStroke?: (cells: Array<{ row: number; col: number; colorId: string | null }> | null) => void;
+  /** Optional right-click context menu handler with pointer position and 1-based cell (if inside grid). */
+  onContextMenu?: (info: { clientX: number; clientY: number; cell: Cell | null }) => void;
 }
 
 const BG = '#fbfaf7';
@@ -83,7 +85,7 @@ function insideSel(cell: Cell, sel: RectSelection): boolean {
 }
 
 export function EditorCanvas(props: EditorCanvasProps) {
-  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive = false, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke } = props;
+  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive = false, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, onContextMenu } = props;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hover, setHover] = useState<Cell | null>(null);
   const [, bump] = useState(0);
@@ -98,8 +100,8 @@ export function EditorCanvas(props: EditorCanvasProps) {
   const colDragRef = useRef<{ anchor: number; last: number } | null>(null);
   const rowDragRef = useRef<{ anchor: number; last: number } | null>(null);
   const hoverRef = useRef<Cell | null>(null);
-  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke });
-  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke };
+  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, onContextMenu });
+  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, onContextMenu };
 
   useEffect(
     () => () => {
@@ -116,15 +118,15 @@ export function EditorCanvas(props: EditorCanvasProps) {
     propsRef.current.onHover(cell);
   }, []);
 
-  /** Convert a pointer event to a 1-based cell. Outside the grid → null (or clamped when requested). */
-  const cellFromEvent = useCallback((e: React.PointerEvent<HTMLCanvasElement>, clamp = false): Cell | null => {
+  /** Convert viewport client coordinates to a 1-based cell. Outside the grid → null (or clamped when requested). */
+  const cellFromClientPoint = useCallback((clientX: number, clientY: number, clamp = false): Cell | null => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
     const { doc: d } = propsRef.current;
     const rect = canvas.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return null;
-    let x = ((e.clientX - rect.left) / rect.width) * d.width;
-    let y = ((e.clientY - rect.top) / rect.height) * d.height;
+    let x = ((clientX - rect.left) / rect.width) * d.width;
+    let y = ((clientY - rect.top) / rect.height) * d.height;
     if (clamp) {
       x = Math.min(Math.max(x, 0), d.width - 0.0001);
       y = Math.min(Math.max(y, 0), d.height - 0.0001);
@@ -133,6 +135,12 @@ export function EditorCanvas(props: EditorCanvasProps) {
     }
     return { row: Math.floor(y) + 1, col: Math.floor(x) + 1 };
   }, []);
+
+  /** Convert a pointer event to a 1-based cell. Outside the grid → null (or clamped when requested). */
+  const cellFromEvent = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>, clamp = false): Cell | null => cellFromClientPoint(e.clientX, e.clientY, clamp),
+    [cellFromClientPoint],
+  );
 
   /** Like cellFromEvent, but keeps counting cells past the grid edges (negative / oversized indices). */
   const cellFromEventUnbounded = useCallback((e: React.PointerEvent<HTMLCanvasElement>): Cell | null => {
@@ -870,7 +878,11 @@ export function EditorCanvas(props: EditorCanvasProps) {
           onPointerLeave={() => {
             if (!strokeRef.current && !draftRef.current && !moveRef.current && !selDraftRef.current) setHoverCell(null);
           }}
-          onContextMenu={(e) => e.preventDefault()}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            const cell = cellFromClientPoint(e.clientX, e.clientY, false);
+            propsRef.current.onContextMenu?.({ clientX: e.clientX, clientY: e.clientY, cell });
+          }}
           aria-label={`Chart grid ${doc.width} by ${doc.height}`}
         />
       </div>

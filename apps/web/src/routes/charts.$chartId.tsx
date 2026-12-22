@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ClipboardPaste,
+  ClipboardPlus,
   Columns3,
   Copy,
   CopyPlus,
@@ -22,6 +23,7 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   Frame,
+  Grid3x3,
   Hand,
   History,
   Image as ImageIcon,
@@ -33,12 +35,14 @@ import {
   Loader2,
   Maximize2,
   Minus,
+  MoreHorizontal,
   MousePointer2,
   Move,
   PaintBucket,
   PanelRight,
   Pencil,
   Pipette,
+  Plus,
   Redo2,
   RotateCcw,
   RotateCw,
@@ -51,6 +55,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  SquareStack,
   Trash2,
   Type,
   Undo2,
@@ -82,6 +87,7 @@ import { api, instructionsUrl, offlineChartUrl, renderUrl } from '@/lib/api';
 import { EditorCanvas, type ClipboardData, type Tool } from '@/components/editor/EditorCanvas';
 import { PaletteRail } from '@/components/editor/PaletteRail';
 import { LayersPanel } from '@/components/editor/LayersPanel';
+import { CanvasContextMenu, type ContextMenuEntry } from '@/components/editor/CanvasContextMenu';
 import { SidebarAccordion } from '@/components/editor/SidebarAccordion';
 import { InspectorPanel } from '@/components/editor/InspectorPanel';
 import { InstructionsDrawer } from '@/components/editor/InstructionsDrawer';
@@ -277,6 +283,8 @@ function EditorPage() {
   const [exportOpen, setExportOpen] = useState(false);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [arrangeOpen, setArrangeOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; cell: { row: number; col: number } | null } | null>(null);
   const [resizeOpen, setResizeOpen] = useState(false);
   const [shiftOpen, setShiftOpen] = useState(false);
   const [repeatOpen, setRepeatOpen] = useState(false);
@@ -1667,19 +1675,75 @@ function EditorPage() {
       }
     }
     if (moved.length === 0) {
-      notify('No stitches from the active layer in this selection.', 'info');
+      notify('No stitches on the active layer here — try Copy to new layer for visible stitches underneath.', 'info');
       return;
     }
+    const layerName = `Layer ${resolved.layers.length + 1}`;
     const newId = generateLayerId(resolved.layers.map((l) => l.id));
     applyOpsAndSave(
       [
-        { type: 'layerAdd', id: newId, name: 'Moved' },
+        { type: 'layerAdd', id: newId, name: layerName },
         { type: 'set', layerId: newId, cells: moved },
         { type: 'set', layerId: sourceId, cells: cleared },
       ],
       'Move to new layer',
     );
-    notify(`Moved ${moved.length} ${moved.length === 1 ? 'stitch' : 'stitches'} to a new layer.`, 'success');
+    notify(`Moved ${moved.length} ${moved.length === 1 ? 'stitch' : 'stitches'} to ${layerName}.`, 'success');
+  }, [applyOpsAndSave, notify]);
+
+  /** Copy the selected stitches onto a brand-new layer above (falls back to visible flattened stitches if active layer is empty there). */
+  const copySelectionToNewLayer = useCallback(() => {
+    const cur = docRef.current;
+    const sel = selectionRef.current;
+    if (!cur || !sel) return;
+    const resolved = resolveChartLayers(cur);
+    const sourceId = activeLayerIdRef.current || resolved.activeLayerId;
+    const sourceCells = activeCellsOf(cur, sourceId);
+    const gather = (grid: number[][]) => {
+      const out: Array<[number, number, string]> = [];
+      const push = (r: number, c: number) => {
+        const idx = grid[r - 1]?.[c - 1] ?? -1;
+        if (idx < 0) return;
+        const colorId = cur.palette[idx]?.id;
+        if (colorId) out.push([r, c, colorId]);
+      };
+      if (isCellsSelection(sel)) {
+        for (const k of sel.cells) {
+          const [r, c] = parseKey(k);
+          push(r, c);
+        }
+      } else {
+        const bounds = selectionBounds(sel);
+        if (!bounds) return out;
+        for (let r = bounds.row1; r <= bounds.row2; r++) {
+          for (let c = bounds.col1; c <= bounds.col2; c++) push(r, c);
+        }
+      }
+      return out;
+    };
+    let copied = gather(sourceCells);
+    let fromVisible = false;
+    if (copied.length === 0) {
+      copied = gather(cur.cells);
+      fromVisible = true;
+    }
+    if (copied.length === 0) {
+      notify('No stitches in this selection to copy — use Add blank layer instead.', 'info');
+      return;
+    }
+    const layerName = `Layer ${resolved.layers.length + 1}`;
+    const newId = generateLayerId(resolved.layers.map((l) => l.id));
+    applyOpsAndSave(
+      [
+        { type: 'layerAdd', id: newId, name: layerName },
+        { type: 'set', layerId: newId, cells: copied },
+      ],
+      'Copy to new layer',
+    );
+    notify(
+      `Copied ${copied.length} ${fromVisible ? 'visible ' : ''}${copied.length === 1 ? 'stitch' : 'stitches'} to ${layerName}.`,
+      'success',
+    );
   }, [applyOpsAndSave, notify]);
 
   /** Show / hide the docked live knit preview and remember the choice. */
@@ -1900,6 +1964,9 @@ function EditorPage() {
           } else if (selectionRef.current) setSelection(null);
           setExportOpen(false);
           setArrangeOpen(false);
+          setViewOpen(false);
+          setMoreOpen(false);
+          setContextMenu(null);
         },
       },
       {
@@ -2107,6 +2174,7 @@ function EditorPage() {
       setExportOpen(false);
       setArrangeOpen(false);
       setViewOpen(false);
+      setMoreOpen(false);
       setHelpOpen(true);
     },
     {
@@ -2294,13 +2362,25 @@ function EditorPage() {
   const showAddColumn = !isRowSelection;
   const showRotate = !isRowSelection && !isColumnSelection;
 
+  const selectionSummary = rectSel
+    ? `${rectSel.col2 - rectSel.col1 + 1}×${rectSel.row2 - rectSel.row1 + 1}`
+    : cellsSel
+      ? `${cellsSel.cells.length} ${cellsSel.cells.length === 1 ? 'cell' : 'cells'}`
+      : undefined;
+
   const selectionToolbar = rectSel ? (
     <div className={selectionBarCardCls} role="toolbar" aria-label="Selection actions" aria-orientation={selectionBarVertical ? 'vertical' : 'horizontal'}>
+      {selectionSummary && !selectionBarVertical && (
+        <span className="shrink-0 px-1.5 text-[11px] font-semibold text-ink-soft whitespace-nowrap tabular-nums">{selectionSummary}</span>
+      )}
       <SelectionAction icon={Copy} label="Copy" hint="⌘C" showLabel={selectionBarLabels} onClick={() => copySelection()} />
       <SelectionAction icon={Scissors} label="Cut" hint="⌘X" showLabel={selectionBarLabels} onClick={cutSelection} />
       <SelectionAction icon={ClipboardPaste} label="Paste" hint="⌘V · paste onto the active layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode()} />
-      <SelectionAction icon={Layers} label="Paste new" hint="paste onto a new layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode(true)} />
-      <SelectionAction icon={Layers} label="New layer" hint="move selected stitches to a new layer" showLabel={selectionBarLabels} onClick={moveSelectionToNewLayer} />
+      <SelectionAction icon={ClipboardPlus} label="Paste new" hint="paste onto a new layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode(true)} />
+      <ToolbarSep vertical={selectionBarVertical} />
+      <SelectionAction icon={Layers} label="Move to layer" hint="move selected stitches to a new layer" showLabel={selectionBarLabels} onClick={moveSelectionToNewLayer} />
+      <SelectionAction icon={SquareStack} label="Copy to layer" hint="copy selected stitches to a new layer" showLabel={selectionBarLabels} onClick={copySelectionToNewLayer} />
+      <ToolbarSep vertical={selectionBarVertical} />
       <SelectionAction icon={CopyPlus} label="Duplicate" hint="⌘D" showLabel={selectionBarLabels} onClick={() => duplicateSelection()} />
       <SelectionAction icon={LayoutGrid} label="Repeat" hint="tile this section across & down" showLabel={selectionBarLabels} onClick={() => setRepeatOpen(true)} />
       <SelectionAction
@@ -2370,10 +2450,13 @@ function EditorPage() {
     </div>
   ) : cellsSel ? (
     <div className={selectionBarCardCls} role="toolbar" aria-label="Selection actions" aria-orientation={selectionBarVertical ? 'vertical' : 'horizontal'}>
+      {selectionSummary && !selectionBarVertical && (
+        <span className="shrink-0 px-1.5 text-[11px] font-semibold text-ink-soft whitespace-nowrap tabular-nums">{selectionSummary}</span>
+      )}
       <SelectionAction icon={Copy} label="Copy" hint="⌘C" showLabel={selectionBarLabels} onClick={() => copySelection()} />
       <SelectionAction icon={Scissors} label="Cut" hint="⌘X" showLabel={selectionBarLabels} onClick={cutSelection} />
       <SelectionAction icon={ClipboardPaste} label="Paste" hint="⌘V · paste onto the active layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode()} />
-      <SelectionAction icon={Layers} label="Paste new" hint="paste onto a new layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode(true)} />
+      <SelectionAction icon={ClipboardPlus} label="Paste new" hint="paste onto a new layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode(true)} />
       <SelectionAction icon={CopyPlus} label="Duplicate" hint="⌘D" showLabel={selectionBarLabels} onClick={() => duplicateSelection()} />
       <ToolbarSep vertical={selectionBarVertical} />
       {(cellsSel.mode === 'color' || cellsSel.mode === 'similar') && (
@@ -2396,7 +2479,8 @@ function EditorPage() {
         </>
       )}
       <SelectionAction icon={PaintBucket} label="Fill" hint={`with ${currentColor.name}`} showLabel={selectionBarLabels} onClick={fillCellsSelection} />
-      <SelectionAction icon={Layers} label="New layer" hint="move selected stitches to a new layer" showLabel={selectionBarLabels} onClick={moveSelectionToNewLayer} />
+      <SelectionAction icon={Layers} label="Move to layer" hint="move selected stitches to a new layer" showLabel={selectionBarLabels} onClick={moveSelectionToNewLayer} />
+      <SelectionAction icon={SquareStack} label="Copy to layer" hint="copy selected stitches to a new layer" showLabel={selectionBarLabels} onClick={copySelectionToNewLayer} />
       <SelectionAction icon={Crop} label="Crop" hint="crop the chart to these cells" showLabel={selectionBarLabels} onClick={cropCellsSelection} />
       <SelectionAction icon={Trash2} label="Delete" hint="⌫" danger showLabel={selectionBarLabels} onClick={deleteCellsSelection} />
       <ToolbarSep vertical={selectionBarVertical} />
@@ -2412,410 +2496,745 @@ function EditorPage() {
     </div>
   ) : null;
 
+  const contextMenuTitle = contextMenu
+    ? rectSel || cellsSel
+      ? 'Selection'
+      : contextMenu.cell
+        ? `Row ${gridRowLabel(contextMenu.cell.row, doc.height)} · Col ${gridColLabel(contextMenu.cell.col, doc.width)}`
+        : 'Canvas'
+    : undefined;
+  const contextMenuSubtitle = contextMenu && (rectSel || cellsSel) ? selectionSummary : undefined;
+
+  const contextMenuEntries: ContextMenuEntry[] = (() => {
+    if (!contextMenu) return [];
+    const cell = contextMenu.cell;
+    if (rectSel) {
+      const items: ContextMenuEntry[] = [
+        { kind: 'label', id: 'lbl-layer', text: 'Layers' },
+        { kind: 'item', id: 'move-layer', label: 'Move to new layer', icon: Layers, accent: 'teal', onSelect: moveSelectionToNewLayer },
+        { kind: 'item', id: 'copy-layer', label: 'Copy to new layer', icon: SquareStack, accent: 'teal', onSelect: copySelectionToNewLayer },
+        { kind: 'separator', id: 'sep-edit' },
+        { kind: 'item', id: 'copy', label: 'Copy', icon: Copy, shortcut: '⌘C', onSelect: () => copySelection() },
+        { kind: 'item', id: 'cut', label: 'Cut', icon: Scissors, shortcut: '⌘X', onSelect: cutSelection },
+        { kind: 'item', id: 'dup', label: 'Duplicate', icon: CopyPlus, shortcut: '⌘D', onSelect: () => duplicateSelection() },
+        { kind: 'item', id: 'paste', label: 'Paste', icon: ClipboardPaste, shortcut: '⌘V', disabled: !clipboard, onSelect: () => enterPasteMode() },
+        { kind: 'item', id: 'paste-new', label: 'Paste to new layer', icon: ClipboardPlus, disabled: !clipboard, onSelect: () => enterPasteMode(true) },
+        { kind: 'separator', id: 'sep-transform' },
+        { kind: 'item', id: 'flip-h', label: 'Mirror horizontally', icon: FlipHorizontal2, shortcut: 'H', onSelect: () => mirrorSelection('horizontal') },
+        { kind: 'item', id: 'flip-v', label: 'Mirror vertically', icon: FlipVertical2, shortcut: 'V', onSelect: () => mirrorSelection('vertical') },
+      ];
+      if (showRotate) {
+        items.push(
+          { kind: 'item', id: 'rot-l', label: 'Rotate left', icon: RotateCcw, onSelect: () => rotateSelection('ccw') },
+          { kind: 'item', id: 'rot-r', label: 'Rotate right', icon: RotateCw, onSelect: () => rotateSelection('cw') },
+        );
+      }
+      items.push(
+        { kind: 'separator', id: 'sep-region' },
+        { kind: 'item', id: 'fill', label: `Fill with ${currentColor.name}`, icon: PaintBucket, onSelect: fillSelection },
+        { kind: 'item', id: 'border', label: `Outline border (${currentColor.name})`, icon: Frame, onSelect: addBorder },
+        { kind: 'item', id: 'repeat', label: 'Repeat & tile…', icon: LayoutGrid, onSelect: () => setRepeatOpen(true) },
+        { kind: 'item', id: 'matches', label: 'Select matching patterns', icon: ScanSearch, onSelect: patternSelectMatches },
+        { kind: 'item', id: 'crop', label: 'Crop chart to selection', icon: Crop, onSelect: cropToSelection },
+        { kind: 'separator', id: 'sep-end' },
+        { kind: 'item', id: 'delete', label: isRowSelection ? 'Delete row(s)' : isColumnSelection ? 'Delete column(s)' : 'Delete selection', icon: Trash2, shortcut: '⌫', danger: true, onSelect: deleteSelection },
+        { kind: 'item', id: 'deselect', label: 'Deselect', icon: X, shortcut: 'Esc', onSelect: clearSelection },
+      );
+      return items;
+    }
+    if (cellsSel) {
+      const items: ContextMenuEntry[] = [
+        { kind: 'label', id: 'lbl-layer', text: 'Layers' },
+        { kind: 'item', id: 'move-layer', label: 'Move to new layer', icon: Layers, accent: 'teal', onSelect: moveSelectionToNewLayer },
+        { kind: 'item', id: 'copy-layer', label: 'Copy to new layer', icon: SquareStack, accent: 'teal', onSelect: copySelectionToNewLayer },
+        { kind: 'separator', id: 'sep-edit' },
+        { kind: 'item', id: 'copy', label: 'Copy', icon: Copy, shortcut: '⌘C', onSelect: () => copySelection() },
+        { kind: 'item', id: 'cut', label: 'Cut', icon: Scissors, shortcut: '⌘X', onSelect: cutSelection },
+        { kind: 'item', id: 'dup', label: 'Duplicate', icon: CopyPlus, shortcut: '⌘D', onSelect: () => duplicateSelection() },
+        { kind: 'item', id: 'paste', label: 'Paste', icon: ClipboardPaste, shortcut: '⌘V', disabled: !clipboard, onSelect: () => enterPasteMode() },
+        { kind: 'item', id: 'paste-new', label: 'Paste to new layer', icon: ClipboardPlus, disabled: !clipboard, onSelect: () => enterPasteMode(true) },
+      ];
+      if (cellsSel.mode === 'color' || cellsSel.mode === 'similar') {
+        items.push({
+          kind: 'item',
+          id: 'similar',
+          label: cellsSel.mode === 'similar' ? 'Exact color only' : 'Add similar colors',
+          icon: Wand2,
+          onSelect: toggleSimilarCells,
+        });
+      }
+      if (cellsSel.mode !== 'pattern') {
+        items.push(
+          { kind: 'separator', id: 'sep-transform' },
+          { kind: 'item', id: 'flip-h', label: 'Mirror horizontally', icon: FlipHorizontal2, shortcut: 'H', onSelect: () => mirrorSelection('horizontal') },
+          { kind: 'item', id: 'flip-v', label: 'Mirror vertically', icon: FlipVertical2, shortcut: 'V', onSelect: () => mirrorSelection('vertical') },
+          { kind: 'item', id: 'rot-l', label: 'Rotate left', icon: RotateCcw, onSelect: () => transformCellsSelection('rotate-ccw') },
+          { kind: 'item', id: 'rot-r', label: 'Rotate right', icon: RotateCw, onSelect: () => transformCellsSelection('rotate-cw') },
+        );
+      }
+      items.push(
+        { kind: 'separator', id: 'sep-region' },
+        { kind: 'item', id: 'fill', label: `Fill with ${currentColor.name}`, icon: PaintBucket, onSelect: fillCellsSelection },
+        { kind: 'item', id: 'crop', label: 'Crop chart to cells', icon: Crop, onSelect: cropCellsSelection },
+        { kind: 'separator', id: 'sep-end' },
+        { kind: 'item', id: 'delete', label: 'Delete selected cells', icon: Trash2, shortcut: '⌫', danger: true, onSelect: deleteCellsSelection },
+        { kind: 'item', id: 'deselect', label: 'Deselect', icon: X, shortcut: 'Esc', onSelect: clearSelection },
+      );
+      return items;
+    }
+
+    const clickedIdx = cell ? (doc.cells[cell.row - 1]?.[cell.col - 1] ?? -1) : -1;
+    const clickedColor = clickedIdx >= 0 ? doc.palette[clickedIdx] : undefined;
+    const items: ContextMenuEntry[] = [];
+    if (cell) {
+      if (clickedColor) {
+        items.push(
+          { kind: 'item', id: 'pick', label: `Pick ${clickedColor.name}`, icon: Pipette, onSelect: () => handlePickColor(clickedIdx) },
+          { kind: 'item', id: 'select-color', label: `Select all ${clickedColor.name}`, icon: Wand2, onSelect: () => handleColorWand(cell.row, cell.col) },
+        );
+      }
+      items.push({
+        kind: 'item',
+        id: 'fill-area',
+        label: `Fill area with ${currentColor.name}`,
+        icon: PaintBucket,
+        disabled: clickedColor?.id === currentColor.id,
+        onSelect: () => applyOpsAndSave([{ type: 'fill', row: cell.row, col: cell.col, color: currentColor.id }], 'Fill'),
+      });
+      items.push({ kind: 'separator', id: 'sep-clip' });
+    }
+    items.push(
+      { kind: 'item', id: 'paste', label: 'Paste', icon: ClipboardPaste, shortcut: '⌘V', disabled: !clipboard, onSelect: () => enterPasteMode() },
+      { kind: 'item', id: 'paste-new', label: 'Paste to new layer', icon: ClipboardPlus, disabled: !clipboard, onSelect: () => enterPasteMode(true) },
+    );
+    if (cell) {
+      items.push(
+        { kind: 'separator', id: 'sep-grid' },
+        {
+          kind: 'item',
+          id: 'ins-row',
+          label: 'Insert blank row above',
+          icon: BetweenHorizontalStart,
+          disabled: doc.height >= 200,
+          onSelect: () => applyOpsAndSave(insertLineOps('row', doc.width, doc.height, cell.row, 1), 'Add row'),
+        },
+        {
+          kind: 'item',
+          id: 'ins-col',
+          label: 'Insert blank column left',
+          icon: BetweenVerticalStart,
+          disabled: doc.width >= 200,
+          onSelect: () => applyOpsAndSave(insertLineOps('col', doc.width, doc.height, cell.col, 1), 'Add column'),
+        },
+      );
+    }
+    items.push(
+      { kind: 'separator', id: 'sep-layer' },
+      {
+        kind: 'item',
+        id: 'add-layer',
+        label: 'Add blank layer',
+        icon: Plus,
+        accent: 'teal',
+        onSelect: () => applyOpsAndSave([{ type: 'layerAdd', name: `Layer ${resolvedLayers.layers.length + 1}` }], 'Add layer'),
+      },
+      { kind: 'item', id: 'fit', label: 'Fit chart to screen', icon: Maximize2, shortcut: '0', onSelect: fitToScreen },
+    );
+    return items;
+  })();
+
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-paper text-ink">
       {/* Header */}
       <header className="flex shrink-0 flex-col border-b border-line bg-cream">
-        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1 sm:h-14 sm:flex-nowrap sm:gap-2 sm:px-3 sm:py-0">
-        <Link to="/" className="icon-btn qtip" aria-label="Back to all charts" data-tip="Back to all charts">
-          <ArrowLeft className="h-4 w-4" />
-        </Link>
-        <BrandMark className="hidden h-8 w-8 sm:block" />
-        <input
-          value={titleInput}
-          onChange={(e) => setTitleInput(e.target.value)}
-          onBlur={() => void saveTitle()}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') e.currentTarget.blur();
-            if (e.key === 'Escape') {
-              setTitleInput(doc.title);
-              e.currentTarget.blur();
-            }
-          }}
-          className="min-w-0 max-w-[150px] flex-1 rounded-lg bg-transparent px-2 py-1 font-display text-[17px] font-semibold outline-none transition hover:bg-ink/5 focus:bg-white focus:ring-2 focus:ring-teal/25 sm:max-w-[260px]"
-          aria-label="Chart title"
-          maxLength={90}
-        />
-        <span className={cn('pill hidden md:inline-flex', meta.chipClass)}>{meta.short}</span>
-        <span className="hidden rounded-full bg-ink/6 px-2.5 py-1 text-[11px] font-semibold text-ink-soft lg:inline-flex">
-          {doc.width}×{doc.height}
-        </span>
-        <span
-          className="hidden max-w-[180px] truncate rounded-full bg-ink/6 px-2.5 py-1 text-[11px] font-semibold text-ink-soft md:inline-flex"
-          title={`Active layer: ${activeLayer.name}`}
-        >
-          Layer: {activeLayer.name}
-          {activeLayer.locked ? ' · locked' : ''}
-          {!activeLayer.visible ? ' · hidden' : ''}
-        </span>
-        {finishedSize && (
-          <span
-            className="hidden rounded-full bg-teal-soft px-2.5 py-1 text-[11px] font-semibold text-teal-dark xl:inline-flex"
-            title="Finished size calculated from your swatch gauge"
-          >
-            {formatFinishedSize(finishedSize)}
-          </span>
-        )}
-        <span className="ml-0.5 hidden items-center gap-1 text-[11px] font-medium text-ink-soft sm:inline-flex">
-          {saving ? (
-            <>
-              <Loader2 className="h-3.5 w-3.5 animate-spin" /> Saving…
-            </>
-          ) : (
-            <>
-              <CheckCircle2 className="h-3.5 w-3.5 text-teal" /> Saved
-            </>
-          )}
-        </span>
+        <div className="flex h-14 items-center gap-2 px-2.5 sm:gap-2.5 sm:px-3">
+          {/* Left: Back, brand mark, title & quiet inline metadata */}
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2.5">
+            <Link to="/" className="icon-btn qtip" aria-label="Back to all charts" data-tip="Back to all charts">
+              <ArrowLeft className="h-4 w-4" />
+            </Link>
+            <BrandMark className="hidden h-7 w-7 shrink-0 sm:block" />
+            <div className="flex min-w-0 flex-1 flex-col justify-center">
+              <input
+                value={titleInput}
+                onChange={(e) => setTitleInput(e.target.value)}
+                onBlur={() => void saveTitle()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur();
+                  if (e.key === 'Escape') {
+                    setTitleInput(doc.title);
+                    e.currentTarget.blur();
+                  }
+                }}
+                className="w-full max-w-[200px] truncate rounded-md bg-transparent px-1.5 py-0 font-display text-[15px] leading-tight font-semibold outline-none transition hover:bg-ink/5 focus:bg-white focus:ring-2 focus:ring-teal/25 sm:max-w-[280px] sm:text-[16.5px]"
+                aria-label="Chart title"
+                maxLength={90}
+              />
+              <div className="flex min-w-0 items-center gap-1.5 px-1.5 text-[11px] leading-tight font-medium text-ink-soft">
+                <span className="shrink-0 whitespace-nowrap">{meta.short}</span>
+                <span aria-hidden="true" className="opacity-45">·</span>
+                <span className="shrink-0 whitespace-nowrap tabular-nums">
+                  {doc.width}×{doc.height}
+                </span>
+                <span aria-hidden="true" className="hidden opacity-45 md:inline">·</span>
+                <span
+                  className="hidden max-w-[140px] truncate md:inline"
+                  title={`Active layer: ${activeLayer.name}`}
+                >
+                  {activeLayer.name}
+                  {activeLayer.locked ? ' (locked)' : ''}
+                  {!activeLayer.visible ? ' (hidden)' : ''}
+                </span>
+                {finishedSize && (
+                  <>
+                    <span aria-hidden="true" className="hidden opacity-45 xl:inline">·</span>
+                    <span
+                      className="hidden shrink-0 whitespace-nowrap tabular-nums text-teal-dark xl:inline"
+                      title="Finished size calculated from your swatch gauge"
+                    >
+                      {formatFinishedSize(finishedSize)}
+                    </span>
+                  </>
+                )}
+                <span aria-hidden="true" className="hidden opacity-45 sm:inline">·</span>
+                <span className="hidden shrink-0 items-center gap-1 whitespace-nowrap sm:inline-flex">
+                  {saving ? (
+                    <>
+                      <Loader2 className="h-3 w-3 animate-spin" /> Saving…
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle2 className="h-3 w-3 text-teal" /> Saved
+                    </>
+                  )}
+                </span>
+              </div>
+            </div>
+          </div>
 
-        <div className="ml-auto flex min-w-0 items-center gap-0.5 sm:gap-1">
-          <button type="button" onClick={handleUndo} disabled={!canUndo} className="icon-btn qtip" data-tip="Undo · ⌘Z" aria-label="Undo">
-            <Undo2 className="h-4 w-4" />
-          </button>
-          <button type="button" onClick={handleRedo} disabled={!canRedo} className="icon-btn qtip" data-tip="Redo · ⇧⌘Z" aria-label="Redo">
-            <Redo2 className="h-4 w-4" />
-          </button>
-          <span className="mx-0.5 hidden h-5 w-px bg-line sm:block" />
-          <button type="button" onClick={() => setInstructionsOpen(true)} className="icon-btn qtip hidden sm:inline-flex" data-tip="Written instructions" aria-label="Written instructions">
-            <FileText className="h-4 w-4" />
-          </button>
-          <button type="button" onClick={() => setCheckOpen(true)} className="icon-btn qtip hidden sm:inline-flex" data-tip="Pattern check" aria-label="Pattern check">
-            <ListChecks className="h-4 w-4" />
-          </button>
-          <Link
-            to="/make/$chartId"
-            params={{ chartId: doc.id }}
-            className="btn btn-outline hidden h-9 px-2.5 py-2 text-[12px] md:inline-flex"
-            title="Open make mode — follow the chart row by row"
-          >
-            <Hand className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">Make</span>
-          </Link>
-          <button type="button" onClick={() => setHistoryOpen(true)} className="icon-btn qtip relative hidden sm:inline-flex" data-tip="Version history" aria-label="Version history">
-            <History className="h-4 w-4" />
-            <span className="absolute -top-0.5 -right-0.5 rounded-full bg-ink px-1 text-[9px] leading-4 font-bold text-cream">{doc.version}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              const next = !livePreviewOpen;
-              setLivePreview(next);
-              window.setTimeout(() => fitToScreen(), 90);
-            }}
-            className={cn('icon-btn qtip hidden sm:inline-flex', livePreviewOpen && 'bg-ink/8 text-ink')}
-            data-tip={livePreviewOpen ? 'Hide live preview' : 'Show live preview'}
-            aria-label="Toggle live preview"
-            aria-pressed={livePreviewOpen}
-          >
-            <Eye className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setKnitOpen(true);
-              setExportOpen(false);
-              setArrangeOpen(false);
-            }}
-            className="icon-btn qtip hidden sm:inline-flex"
-            data-tip="Knit preview"
-            aria-label="Knit preview"
-          >
-            <Shirt className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setHelpOpen(true)}
-            className="icon-btn qtip"
-            data-tip="Keyboard shortcuts · ?"
-            aria-label="Keyboard shortcuts"
-          >
-            <Keyboard className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowPanel((v) => !v)}
-            className={cn('icon-btn qtip', showPanel && 'bg-ink/8 text-ink')}
-            data-tip={showPanel ? 'Hide details panel' : 'Show details panel'}
-            aria-label="Toggle details panel"
-            aria-pressed={showPanel}
-          >
-            <PanelRight className="h-4 w-4" />
-          </button>
+          {/* Right: Grouped controls & primary actions */}
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {/* History cluster */}
+            <div className="toolbar-group" role="group" aria-label="History">
+              <button type="button" onClick={handleUndo} disabled={!canUndo} className="icon-btn qtip" data-tip="Undo · ⌘Z" aria-label="Undo">
+                <Undo2 className="h-4 w-4" />
+              </button>
+              <button type="button" onClick={handleRedo} disabled={!canRedo} className="icon-btn qtip" data-tip="Redo · ⇧⌘Z" aria-label="Redo">
+                <Redo2 className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(true)}
+                className="icon-btn qtip relative hidden sm:inline-flex"
+                data-tip={`Version history · v${doc.version}`}
+                aria-label={`Version history (version ${doc.version})`}
+              >
+                <History className="h-4 w-4" />
+                <span className="absolute top-0.5 right-0.5 rounded-full bg-ink px-1 text-[9px] leading-[14px] font-bold text-cream tabular-nums">
+                  {doc.version}
+                </span>
+              </button>
+            </div>
 
-          <EditorViewMenu
-            open={viewOpen}
-            onOpenChange={(next) => {
-              setViewOpen(next);
-              if (next) {
-                setArrangeOpen(false);
-                setExportOpen(false);
-              }
-            }}
-            options={viewOptions}
-            onChange={updateViewOptions}
-            showSymbols={showSymbols}
-            onShowSymbolsChange={setShowSymbols}
-            selectionBarPinned={selectionBarPinned}
-            onSelectionBarPinnedChange={setSelectionBarPinned}
-            selectionBarLabels={selectionBarLabels}
-            onSelectionBarLabelsChange={setSelectionBarLabels}
-          />
+            {/* Studio / preview cluster */}
+            <div className="toolbar-group hidden sm:inline-flex" role="group" aria-label="Inspect and previews">
+              <button type="button" onClick={() => setInstructionsOpen(true)} className="icon-btn qtip" data-tip="Written instructions" aria-label="Written instructions">
+                <FileText className="h-4 w-4" />
+              </button>
+              <button type="button" onClick={() => setCheckOpen(true)} className="icon-btn qtip" data-tip="Pattern check" aria-label="Pattern check">
+                <ListChecks className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !livePreviewOpen;
+                  setLivePreview(next);
+                  window.setTimeout(() => fitToScreen(), 90);
+                }}
+                className={cn(
+                  'icon-btn qtip hidden xl:inline-flex',
+                  livePreviewOpen && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark',
+                )}
+                data-tip={livePreviewOpen ? 'Hide live preview' : 'Show live preview'}
+                aria-label="Toggle live preview"
+                aria-pressed={livePreviewOpen}
+              >
+                <Eye className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setKnitOpen(true);
+                  setExportOpen(false);
+                  setArrangeOpen(false);
+                  setViewOpen(false);
+                  setMoreOpen(false);
+                }}
+                className="icon-btn qtip"
+                data-tip="Knit preview"
+                aria-label="Knit preview"
+              >
+                <Shirt className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setHelpOpen(true)}
+                className="icon-btn qtip hidden lg:inline-flex"
+                data-tip="Keyboard shortcuts · ?"
+                aria-label="Keyboard shortcuts"
+              >
+                <Keyboard className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPanel((v) => !v)}
+                className={cn('icon-btn qtip', showPanel && 'bg-cream text-ink shadow-xs hover:bg-white')}
+                data-tip={showPanel ? 'Hide details panel' : 'Show details panel'}
+                aria-label="Toggle details panel"
+                aria-pressed={showPanel}
+              >
+                <PanelRight className="h-4 w-4" />
+              </button>
+            </div>
 
-          {/* Arrange menu — whole-chart transforms */}
-          <div className="relative ml-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                setArrangeOpen((v) => !v);
-                setExportOpen(false);
-                setViewOpen(false);
+            {/* View options menu (distinct SlidersHorizontal icon) */}
+            <EditorViewMenu
+              open={viewOpen}
+              onOpenChange={(next) => {
+                setViewOpen(next);
+                if (next) {
+                  setArrangeOpen(false);
+                  setExportOpen(false);
+                  setMoreOpen(false);
+                }
               }}
-              className={cn(
-                'inline-flex h-9 shrink-0 items-center gap-1 rounded-xl px-2.5 text-[12px] font-semibold transition cursor-pointer',
-                arrangeOpen ? 'bg-ink text-cream' : 'text-ink-soft hover:bg-ink/5 hover:text-ink',
-              )}
-              aria-haspopup="menu"
-              aria-expanded={arrangeOpen}
-              aria-label="Arrange whole chart"
-              title="Arrange — mirror or rotate the whole chart"
-            >
-              <Layers className="h-4 w-4" />
-              <span className="hidden md:inline">Arrange</span>
-              <ChevronDown className="hidden h-3.5 w-3.5 opacity-70 md:inline" />
-            </button>
-            {arrangeOpen && (
-              <>
-                <div className="fixed inset-0 z-30" onClick={() => setArrangeOpen(false)} />
-                <div className="animate-pop fixed inset-x-2 top-16 z-40 mt-0 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:max-h-none sm:w-64">
-                  <div className="px-2.5 pt-1.5 pb-1 text-[10px] font-semibold tracking-[0.1em] text-ink-soft uppercase">Whole chart</div>
-                  <ArrangeItem
-                    icon={FlipHorizontal2}
-                    label="Mirror horizontally"
-                    onClick={() => {
-                      setArrangeOpen(false);
-                      applyOpsAndSave([{ type: 'flip', axis: 'horizontal' }], 'Mirror horizontal');
-                    }}
-                  />
-                  <ArrangeItem
-                    icon={FlipVertical2}
-                    label="Mirror vertically"
-                    onClick={() => {
-                      setArrangeOpen(false);
-                      applyOpsAndSave([{ type: 'flip', axis: 'vertical' }], 'Mirror vertical');
-                    }}
-                  />
-                  <ArrangeItem
-                    icon={RotateCcw}
-                    label="Rotate left"
-                    onClick={() => {
-                      setArrangeOpen(false);
-                      setSelection(null);
-                      applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'ccw', allLayers: true }], 'Rotate left');
-                    }}
-                  />
-                  <ArrangeItem
-                    icon={RotateCw}
-                    label="Rotate right"
-                    onClick={() => {
-                      setArrangeOpen(false);
-                      setSelection(null);
-                      applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'cw', allLayers: true }], 'Rotate right');
-                    }}
-                  />
-                  <ArrangeItem
-                    icon={Move}
-                    label="Move whole chart…"
-                    onClick={() => {
-                      setArrangeOpen(false);
-                      setShiftOpen(true);
-                    }}
-                  />
-                  <div className="my-1 h-px bg-line" />
-                  <ArrangeItem
-                    icon={Scaling}
-                    label="Rows, columns & canvas size…"
-                    onClick={() => {
-                      setArrangeOpen(false);
-                      setResizeOpen(true);
-                    }}
-                  />
-                  <ArrangeItem
-                    icon={ImageIcon}
-                    label="Import from image…"
-                    onClick={() => {
-                      setArrangeOpen(false);
-                      setImportError(null);
-                      setImportPending(false);
-                      setImportOpen(true);
-                    }}
-                  />
-                  <div className="px-3 pt-1.5 pb-1 text-[10.5px] leading-relaxed text-ink-soft">
-                    Rotation is anchored top-left and cell moves clip at the canvas edge — use Rows, columns &amp; canvas size… to make room.
+              options={viewOptions}
+              onChange={updateViewOptions}
+              showSymbols={showSymbols}
+              onShowSymbolsChange={setShowSymbols}
+              selectionBarPinned={selectionBarPinned}
+              onSelectionBarPinnedChange={setSelectionBarPinned}
+              selectionBarLabels={selectionBarLabels}
+              onSelectionBarLabelsChange={setSelectionBarLabels}
+            />
+
+            {/* Arrange menu — whole-chart transforms */}
+            <div className="relative hidden sm:block">
+              <button
+                type="button"
+                onClick={() => {
+                  setArrangeOpen((v) => !v);
+                  setExportOpen(false);
+                  setViewOpen(false);
+                  setMoreOpen(false);
+                }}
+                className={cn(
+                  'inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border border-line-strong bg-cream px-2.5 text-[12px] font-semibold whitespace-nowrap transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40',
+                  arrangeOpen ? 'border-ink bg-ink text-cream' : 'text-ink hover:border-ink/35 hover:bg-white',
+                )}
+                aria-haspopup="menu"
+                aria-expanded={arrangeOpen}
+                aria-label="Arrange whole chart"
+                title="Arrange — mirror, rotate, resize, or import"
+              >
+                <FlipHorizontal2 className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">Arrange</span>
+                <ChevronDown className="hidden h-3.5 w-3.5 opacity-70 md:inline" />
+              </button>
+              {arrangeOpen && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setArrangeOpen(false)} />
+                  <div className="animate-pop fixed inset-x-2 top-16 z-40 mt-0 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:max-h-none sm:w-64">
+                    <div className="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Whole chart</div>
+                    <ArrangeItem
+                      icon={FlipHorizontal2}
+                      label="Mirror horizontally"
+                      onClick={() => {
+                        setArrangeOpen(false);
+                        applyOpsAndSave([{ type: 'flip', axis: 'horizontal' }], 'Mirror horizontal');
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={FlipVertical2}
+                      label="Mirror vertically"
+                      onClick={() => {
+                        setArrangeOpen(false);
+                        applyOpsAndSave([{ type: 'flip', axis: 'vertical' }], 'Mirror vertical');
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={RotateCcw}
+                      label="Rotate left"
+                      onClick={() => {
+                        setArrangeOpen(false);
+                        setSelection(null);
+                        applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'ccw', allLayers: true }], 'Rotate left');
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={RotateCw}
+                      label="Rotate right"
+                      onClick={() => {
+                        setArrangeOpen(false);
+                        setSelection(null);
+                        applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'cw', allLayers: true }], 'Rotate right');
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={Move}
+                      label="Move whole chart…"
+                      onClick={() => {
+                        setArrangeOpen(false);
+                        setShiftOpen(true);
+                      }}
+                    />
+                    <div className="my-1 h-px bg-line" />
+                    <ArrangeItem
+                      icon={Scaling}
+                      label="Rows, columns & canvas size…"
+                      onClick={() => {
+                        setArrangeOpen(false);
+                        setResizeOpen(true);
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={ImageIcon}
+                      label="Import from image…"
+                      onClick={() => {
+                        setArrangeOpen(false);
+                        setImportError(null);
+                        setImportPending(false);
+                        setImportOpen(true);
+                      }}
+                    />
+                    <div className="px-3 pt-1.5 pb-1 text-[10.5px] leading-relaxed text-ink-soft">
+                      Rotation is anchored top-left and cell moves clip at the canvas edge — use Rows, columns &amp; canvas size… to make room.
+                    </div>
                   </div>
-                </div>
-              </>
-            )}
-          </div>
+                </>
+              )}
+            </div>
 
-          <div className="relative ml-0.5">
-            <button
-              type="button"
-              onClick={() => {
-                setExportOpen((v) => !v);
-                setArrangeOpen(false);
-                setViewOpen(false);
-              }}
-              className="btn btn-dark shrink-0 px-3 py-2 text-[12.5px]"
-              aria-haspopup="menu"
-              aria-expanded={exportOpen}
+            {/* Mobile overflow menu exposing hidden studio actions */}
+            <div className="relative sm:hidden">
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen((v) => !v);
+                  setViewOpen(false);
+                  setArrangeOpen(false);
+                  setExportOpen(false);
+                }}
+                className={cn('icon-btn', moreOpen && 'bg-ink text-cream hover:bg-ink hover:text-cream')}
+                aria-haspopup="menu"
+                aria-expanded={moreOpen}
+                aria-label="More actions"
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </button>
+              {moreOpen && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setMoreOpen(false)} />
+                  <div
+                    role="menu"
+                    className="animate-pop fixed inset-x-2 top-16 z-40 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop"
+                  >
+                    <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Studio</div>
+                    <Link
+                      to="/make/$chartId"
+                      params={{ chartId: doc.id }}
+                      onClick={() => setMoreOpen(false)}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-semibold text-ink transition hover:bg-paper"
+                    >
+                      <Hand className="h-4 w-4 shrink-0 text-teal" strokeWidth={2.1} />
+                      Make mode (row by row)
+                    </Link>
+                    <ArrangeItem
+                      icon={FileText}
+                      label="Written instructions"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        setInstructionsOpen(true);
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={ListChecks}
+                      label="Pattern check"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        setCheckOpen(true);
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={Shirt}
+                      label="Knit preview"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        setKnitOpen(true);
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={History}
+                      label={`Version history (v${doc.version})`}
+                      onClick={() => {
+                        setMoreOpen(false);
+                        setHistoryOpen(true);
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={PanelRight}
+                      label={showPanel ? 'Hide details panel' : 'Show details panel'}
+                      onClick={() => {
+                        setMoreOpen(false);
+                        setShowPanel((v) => !v);
+                      }}
+                    />
+                    <div className="my-1 h-px bg-line" />
+                    <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Whole chart</div>
+                    <ArrangeItem
+                      icon={FlipHorizontal2}
+                      label="Mirror horizontally"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        applyOpsAndSave([{ type: 'flip', axis: 'horizontal' }], 'Mirror horizontal');
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={FlipVertical2}
+                      label="Mirror vertically"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        applyOpsAndSave([{ type: 'flip', axis: 'vertical' }], 'Mirror vertical');
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={RotateCcw}
+                      label="Rotate left"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        setSelection(null);
+                        applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'ccw', allLayers: true }], 'Rotate left');
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={RotateCw}
+                      label="Rotate right"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        setSelection(null);
+                        applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'cw', allLayers: true }], 'Rotate right');
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={Move}
+                      label="Move whole chart…"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        setShiftOpen(true);
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={Scaling}
+                      label="Rows, columns & canvas size…"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        setResizeOpen(true);
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={ImageIcon}
+                      label="Import from image…"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        setImportError(null);
+                        setImportPending(false);
+                        setImportOpen(true);
+                      }}
+                    />
+                    <div className="my-1 h-px bg-line" />
+                    <ArrangeItem
+                      icon={Keyboard}
+                      label="Keyboard shortcuts"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        setHelpOpen(true);
+                      }}
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+
+            <Link
+              to="/make/$chartId"
+              params={{ chartId: doc.id }}
+              className="btn btn-outline hidden h-9 shrink-0 px-3 py-0 text-[12px] md:inline-flex"
+              title="Open make mode — follow the chart row by row"
             >
-              <Download className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Export</span>
-              <ChevronDown className="h-3.5 w-3.5 opacity-70" />
-            </button>
-            {exportOpen && (
-              <>
-                <div className="fixed inset-0 z-30" onClick={() => setExportOpen(false)} />
-                <div className="animate-pop fixed inset-x-2 top-16 z-40 mt-0 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-auto sm:right-0 sm:mt-2 sm:max-h-none sm:w-72">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExportOpen(false);
-                      setExportDialogOpen(true);
-                    }}
-                    className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-paper cursor-pointer"
-                  >
-                    <SlidersHorizontal className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
-                    <span>
-                      <span className="block text-[13px] font-semibold">Customize &amp; split export…</span>
-                      <span className="block text-[11px] text-ink-soft">Border darkness, grid, options &amp; print pages</span>
-                    </span>
-                  </button>
-                  <div className="my-1 h-px bg-line" />
-                  <div className="px-2.5 pt-1.5 pb-1 text-[10px] font-semibold tracking-[0.1em] text-ink-soft uppercase">Chart files</div>
-                  <a
-                    href={renderUrl(doc.id, { download: true, cellSize: 32, title: true })}
-                    onClick={() => setExportOpen(false)}
-                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
-                  >
-                    <ImageIcon className="mt-0.5 h-4 w-4 shrink-0 text-coral" />
-                    <span>
-                      <span className="block text-[13px] font-semibold">Chart image · PNG</span>
-                      <span className="block text-[11px] text-ink-soft">Numbered grid + color legend</span>
-                    </span>
-                  </a>
-                  <a
-                    href={renderUrl(doc.id, { download: true, cellSize: 48, title: true, format: 'png' })}
-                    onClick={() => setExportOpen(false)}
-                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
-                  >
-                    <ImageIcon className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
-                    <span>
-                      <span className="block text-[13px] font-semibold">Print-ready chart · high-res PNG</span>
-                      <span className="block text-[11px] text-ink-soft">Large cells for printing or sharing</span>
-                    </span>
-                  </a>
-                  <a
-                    href={renderUrl(doc.id, { download: true, format: 'svg', cellSize: 28, title: true })}
-                    onClick={() => setExportOpen(false)}
-                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
-                  >
-                    <Braces className="mt-0.5 h-4 w-4 shrink-0 text-lilac" />
-                    <span>
-                      <span className="block text-[13px] font-semibold">Vector chart · SVG</span>
-                      <span className="block text-[11px] text-ink-soft">Scales to any size</span>
-                    </span>
-                  </a>
-                  <a
-                    href={renderUrl(doc.id, { download: true, format: 'pdf', cellSize: 32, title: true })}
-                    onClick={() => setExportOpen(false)}
-                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
-                  >
-                    <FileText className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
-                    <span>
-                      <span className="block text-[13px] font-semibold">Printable pattern sheet · PDF</span>
-                      <span className="block text-[11px] text-ink-soft">Vector chart + legend, ready for A4 / Letter</span>
-                    </span>
-                  </a>
-                  <a
-                    href={renderUrl(doc.id, { download: true, format: 'xlsx', symbols: true })}
-                    onClick={() => setExportOpen(false)}
-                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
-                  >
-                    <FileText className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
-                    <span>
-                      <span className="block text-[13px] font-semibold">Colored spreadsheet · XLSX</span>
-                      <span className="block text-[11px] text-ink-soft">Chart + legend sheets for Excel / Numbers / Sheets</span>
-                    </span>
-                  </a>
-                  <a
-                    href={renderUrl(doc.id, { download: true, format: 'docx', title: true })}
-                    onClick={() => setExportOpen(false)}
-                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
-                  >
-                    <FileText className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
-                    <span>
-                      <span className="block text-[13px] font-semibold">Pattern document · DOCX</span>
-                      <span className="block text-[11px] text-ink-soft">Chart image, legend and written rows in Word</span>
-                    </span>
-                  </a>
-                  <div className="my-1 h-px bg-line" />
-                  <a
-                    href={offlineChartUrl(doc.id)}
-                    download={`${slug}-offline.html`}
-                    onClick={() => setExportOpen(false)}
-                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
-                  >
-                    <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
-                    <span>
-                      <span className="block text-[13px] font-semibold">Offline chart · HTML</span>
-                      <span className="block text-[11px] text-ink-soft">Interactive Make mode + pattern sheet, no internet needed</span>
-                    </span>
-                  </a>
-                  <a
-                    href={instructionsUrl(doc.id, 'markdown')}
-                    download={`${slug}-instructions.md`}
-                    onClick={() => setExportOpen(false)}
-                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
-                  >
-                    <FileText className="mt-0.5 h-4 w-4 shrink-0 text-butter" />
-                    <span>
-                      <span className="block text-[13px] font-semibold">Written instructions · Markdown</span>
-                      <span className="block text-[11px] text-ink-soft">Row-by-row pattern sheet</span>
-                    </span>
-                  </a>
-                  <a
-                    href={`/api/charts/${doc.id}`}
-                    download={`${slug}.json`}
-                    onClick={() => setExportOpen(false)}
-                    className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
-                  >
-                    <Braces className="mt-0.5 h-4 w-4 shrink-0 text-ink-soft" />
-                    <span>
-                      <span className="block text-[13px] font-semibold">Chart data · JSON</span>
-                      <span className="block text-[11px] text-ink-soft">Palette + full cells matrix</span>
-                    </span>
-                  </a>
-                  <div className="my-1 h-px bg-line" />
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const ok = await copyText(window.location.href);
-                      setExportOpen(false);
-                      notify(ok ? 'Share link copied to clipboard.' : 'Could not copy the link.', ok ? 'success' : 'error');
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-semibold transition hover:bg-paper cursor-pointer"
-                  >
-                    <Link2 className="h-4 w-4 shrink-0 text-ink-soft" /> Copy share link
-                  </button>
-                </div>
-              </>
-            )}
+              <Hand className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Make</span>
+            </Link>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setExportOpen((v) => !v);
+                  setArrangeOpen(false);
+                  setViewOpen(false);
+                  setMoreOpen(false);
+                }}
+                className="btn btn-dark h-9 shrink-0 px-3 py-0 text-[12.5px] shadow-[0_3px_0_#0a1517]"
+                aria-haspopup="menu"
+                aria-expanded={exportOpen}
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Export</span>
+                <ChevronDown className="hidden h-3.5 w-3.5 opacity-70 sm:inline" />
+              </button>
+              {exportOpen && (
+                <>
+                  <div className="fixed inset-0 z-30" onClick={() => setExportOpen(false)} />
+                  <div className="animate-pop fixed inset-x-2 top-16 z-40 mt-0 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:max-h-none sm:w-72">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExportOpen(false);
+                        setExportDialogOpen(true);
+                      }}
+                      className="flex w-full items-start gap-2.5 rounded-xl px-2.5 py-2 text-left transition hover:bg-paper cursor-pointer"
+                    >
+                      <SlidersHorizontal className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
+                      <span>
+                        <span className="block text-[13px] font-semibold">Customize &amp; split export…</span>
+                        <span className="block text-[11px] text-ink-soft">Border darkness, grid, options &amp; print pages</span>
+                      </span>
+                    </button>
+                    <div className="my-1 h-px bg-line" />
+                    <div className="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Chart files</div>
+                    <a
+                      href={renderUrl(doc.id, { download: true, cellSize: 32, title: true })}
+                      onClick={() => setExportOpen(false)}
+                      className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
+                    >
+                      <ImageIcon className="mt-0.5 h-4 w-4 shrink-0 text-coral" />
+                      <span>
+                        <span className="block text-[13px] font-semibold">Chart image · PNG</span>
+                        <span className="block text-[11px] text-ink-soft">Numbered grid + color legend</span>
+                      </span>
+                    </a>
+                    <a
+                      href={renderUrl(doc.id, { download: true, cellSize: 48, title: true, format: 'png' })}
+                      onClick={() => setExportOpen(false)}
+                      className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
+                    >
+                      <ImageIcon className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
+                      <span>
+                        <span className="block text-[13px] font-semibold">Print-ready chart · high-res PNG</span>
+                        <span className="block text-[11px] text-ink-soft">Large cells for printing or sharing</span>
+                      </span>
+                    </a>
+                    <a
+                      href={renderUrl(doc.id, { download: true, format: 'svg', cellSize: 28, title: true })}
+                      onClick={() => setExportOpen(false)}
+                      className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
+                    >
+                      <Braces className="mt-0.5 h-4 w-4 shrink-0 text-lilac" />
+                      <span>
+                        <span className="block text-[13px] font-semibold">Vector chart · SVG</span>
+                        <span className="block text-[11px] text-ink-soft">Scales to any size</span>
+                      </span>
+                    </a>
+                    <a
+                      href={renderUrl(doc.id, { download: true, format: 'pdf', cellSize: 32, title: true })}
+                      onClick={() => setExportOpen(false)}
+                      className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
+                    >
+                      <FileText className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
+                      <span>
+                        <span className="block text-[13px] font-semibold">Printable pattern sheet · PDF</span>
+                        <span className="block text-[11px] text-ink-soft">Vector chart + legend, ready for A4 / Letter</span>
+                      </span>
+                    </a>
+                    <a
+                      href={renderUrl(doc.id, { download: true, format: 'xlsx', symbols: true })}
+                      onClick={() => setExportOpen(false)}
+                      className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
+                    >
+                      <FileText className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
+                      <span>
+                        <span className="block text-[13px] font-semibold">Colored spreadsheet · XLSX</span>
+                        <span className="block text-[11px] text-ink-soft">Chart + legend sheets for Excel / Numbers / Sheets</span>
+                      </span>
+                    </a>
+                    <a
+                      href={renderUrl(doc.id, { download: true, format: 'docx', title: true })}
+                      onClick={() => setExportOpen(false)}
+                      className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
+                    >
+                      <FileText className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
+                      <span>
+                        <span className="block text-[13px] font-semibold">Pattern document · DOCX</span>
+                        <span className="block text-[11px] text-ink-soft">Chart image, legend and written rows in Word</span>
+                      </span>
+                    </a>
+                    <div className="my-1 h-px bg-line" />
+                    <a
+                      href={offlineChartUrl(doc.id)}
+                      download={`${slug}-offline.html`}
+                      onClick={() => setExportOpen(false)}
+                      className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
+                    >
+                      <WifiOff className="mt-0.5 h-4 w-4 shrink-0 text-teal" />
+                      <span>
+                        <span className="block text-[13px] font-semibold">Offline chart · HTML</span>
+                        <span className="block text-[11px] text-ink-soft">Interactive Make mode + pattern sheet, no internet needed</span>
+                      </span>
+                    </a>
+                    <a
+                      href={instructionsUrl(doc.id, 'markdown')}
+                      download={`${slug}-instructions.md`}
+                      onClick={() => setExportOpen(false)}
+                      className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
+                    >
+                      <FileText className="mt-0.5 h-4 w-4 shrink-0 text-butter" />
+                      <span>
+                        <span className="block text-[13px] font-semibold">Written instructions · Markdown</span>
+                        <span className="block text-[11px] text-ink-soft">Row-by-row pattern sheet</span>
+                      </span>
+                    </a>
+                    <a
+                      href={`/api/charts/${doc.id}`}
+                      download={`${slug}.json`}
+                      onClick={() => setExportOpen(false)}
+                      className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition hover:bg-paper"
+                    >
+                      <Braces className="mt-0.5 h-4 w-4 shrink-0 text-ink-soft" />
+                      <span>
+                        <span className="block text-[13px] font-semibold">Chart data · JSON</span>
+                        <span className="block text-[11px] text-ink-soft">Palette + full cells matrix</span>
+                      </span>
+                    </a>
+                    <div className="my-1 h-px bg-line" />
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await copyText(window.location.href);
+                        setExportOpen(false);
+                        notify(ok ? 'Share link copied to clipboard.' : 'Could not copy the link.', ok ? 'success' : 'error');
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-semibold transition hover:bg-paper cursor-pointer"
+                    >
+                      <Link2 className="h-4 w-4 shrink-0 text-ink-soft" /> Copy share link
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
           </div>
-        </div>
         </div>
         {selectionToolbar && selectionBarPinned && (
-          <div className="flex max-w-full items-start justify-start overflow-hidden border-t border-line/70 bg-cream px-2 py-1.5 sm:justify-center sm:px-3">
+          <div className="flex max-w-full items-start justify-start overflow-x-auto border-t border-line/70 bg-cream px-2 py-1.5 sm:justify-center sm:overflow-visible sm:px-3">
             {selectionToolbar}
           </div>
         )}
@@ -2824,8 +3243,20 @@ function EditorPage() {
       {/* Editor body */}
       <div className="relative flex min-h-0 flex-1">
         {/* Left tools (tablet / desktop) */}
-        <div className="hidden w-[54px] shrink-0 flex-col items-center gap-1 border-r border-line bg-cream py-3 sm:flex">
-          {TOOLS.map((t) => (
+        <div className="hidden w-[58px] shrink-0 flex-col items-center gap-1 border-r border-line bg-cream py-2.5 sm:flex" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
+          {/* Active color preview chip */}
+          <button
+            type="button"
+            onClick={() => selectTool('draw')}
+            data-tip={`Active color: ${currentColor.name} · Draw (B)`}
+            aria-label={`Active color ${currentColor.name}`}
+            className="qtip qtip-right mb-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-ink/25 shadow-xs transition hover:scale-105 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+            style={{ backgroundColor: currentColor.hex }}
+          />
+          <span className="mb-1 h-px w-7 bg-line" aria-hidden="true" />
+
+          {/* Painting & drawing tools */}
+          {TOOLS.filter((t) => t.id !== 'select' && t.id !== 'wand').map((t) => (
             <button
               key={t.id}
               type="button"
@@ -2838,27 +3269,64 @@ function EditorPage() {
               <t.icon className="h-[18px] w-[18px]" strokeWidth={2.1} />
             </button>
           ))}
-          <span className="my-1.5 h-px w-7 bg-line" />
-          <button type="button" onClick={() => zoom(1)} className="tool-btn qtip qtip-right" data-tip="Zoom in · +" aria-label="Zoom in">
-            <ZoomIn className="h-[18px] w-[18px]" strokeWidth={2.1} />
-          </button>
-          <button type="button" onClick={() => zoom(-1)} className="tool-btn qtip qtip-right" data-tip="Zoom out · −" aria-label="Zoom out">
-            <ZoomOut className="h-[18px] w-[18px]" strokeWidth={2.1} />
-          </button>
-          <button type="button" onClick={fitToScreen} className="tool-btn qtip qtip-right" data-tip="Fit to screen · 0" aria-label="Fit to screen">
-            <Maximize2 className="h-[18px] w-[18px]" strokeWidth={2.1} />
-          </button>
-          <span className="my-1.5 h-px w-7 bg-line" />
-          <button
-            type="button"
-            onClick={() => setShowSymbols((v) => !v)}
-            className={cn('tool-btn qtip qtip-right', showSymbols && 'tool-btn-active')}
-            data-tip={showSymbols ? 'Hide symbols' : 'Show symbols'}
-            aria-label="Toggle symbols"
-            aria-pressed={showSymbols}
-          >
-            <Type className="h-[18px] w-[18px]" strokeWidth={2.2} />
-          </button>
+
+          <span className="my-1 h-px w-7 bg-line" aria-hidden="true" />
+
+          {/* Selection tools */}
+          {TOOLS.filter((t) => t.id === 'select' || t.id === 'wand').map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => selectTool(t.id)}
+              data-tip={`${t.label} · ${t.key}`}
+              aria-label={t.label}
+              aria-pressed={tool === t.id}
+              className={cn('tool-btn qtip qtip-right', tool === t.id && 'tool-btn-active')}
+            >
+              <t.icon className="h-[18px] w-[18px]" strokeWidth={2.1} />
+            </button>
+          ))}
+
+          {/* Bottom canvas controls */}
+          <div className="mt-auto flex flex-col items-center gap-0.5 pt-2">
+            <span className="mb-1 h-px w-7 bg-line" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => updateViewOptions({ showGrid: !viewOptions.showGrid })}
+              className={cn('tool-btn h-9 w-9 qtip qtip-right', viewOptions.showGrid && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark')}
+              data-tip={viewOptions.showGrid ? 'Hide grid lines' : 'Show grid lines'}
+              aria-label="Toggle grid lines"
+              aria-pressed={viewOptions.showGrid}
+            >
+              <Grid3x3 className="h-[17px] w-[17px]" strokeWidth={2.1} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSymbols((v) => !v)}
+              className={cn('tool-btn h-9 w-9 qtip qtip-right', showSymbols && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark')}
+              data-tip={showSymbols ? 'Hide symbols' : 'Show symbols'}
+              aria-label="Toggle symbols"
+              aria-pressed={showSymbols}
+            >
+              <Type className="h-[17px] w-[17px]" strokeWidth={2.2} />
+            </button>
+            <span className="my-1 h-px w-7 bg-line" aria-hidden="true" />
+            <button type="button" onClick={() => zoom(1)} className="tool-btn h-8 w-9 qtip qtip-right" data-tip="Zoom in · +" aria-label="Zoom in">
+              <ZoomIn className="h-[16px] w-[16px]" strokeWidth={2.1} />
+            </button>
+            <button
+              type="button"
+              onClick={fitToScreen}
+              className="qtip qtip-right flex h-6 w-11 items-center justify-center rounded-md text-[10px] font-semibold text-ink-soft tabular-nums transition hover:bg-ink/7 hover:text-ink cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+              data-tip="Fit to screen · 0"
+              aria-label={`Zoom ${Math.round((cellSize / 28) * 100)}%, click to fit to screen`}
+            >
+              {Math.round((cellSize / 28) * 100)}%
+            </button>
+            <button type="button" onClick={() => zoom(-1)} className="tool-btn h-8 w-9 qtip qtip-right" data-tip="Zoom out · −" aria-label="Zoom out">
+              <ZoomOut className="h-[16px] w-[16px]" strokeWidth={2.1} />
+            </button>
+          </div>
         </div>
 
         {/* Palette rail — the single palette on every screen size */}
@@ -2994,6 +3462,13 @@ function EditorPage() {
               onPasteAt={handlePasteAt}
               onColorWand={handleColorWand}
               onLiveStroke={setLiveStroke}
+              onContextMenu={({ clientX, clientY, cell }) => {
+                setViewOpen(false);
+                setArrangeOpen(false);
+                setExportOpen(false);
+                setMoreOpen(false);
+                setContextMenu({ x: clientX, y: clientY, cell });
+              }}
               gestureActive={pinching}
             />
           </div>
@@ -3096,6 +3571,10 @@ function EditorPage() {
                 onSelectLayer={selectLayer}
                 onOps={applyOpsAndSave}
                 embedded
+                hasSelection={Boolean(rectSel || cellsSel)}
+                selectionLabel={selectionSummary}
+                onMoveSelectionToLayer={moveSelectionToNewLayer}
+                onCopySelectionToLayer={copySelectionToNewLayer}
               />
             </SidebarAccordion>
             <SidebarAccordion storageKey="swatch" title="Swatch & finished size" icon={Ruler} badge={doc.gauge ? 'On' : 'Off'}>
@@ -3224,6 +3703,15 @@ function EditorPage() {
         groups={editorShortcutGroups}
         subtitle="Chart editor shortcuts, mouse actions and trackpad gestures."
       />
+      <CanvasContextMenu
+        open={Boolean(contextMenu)}
+        x={contextMenu?.x ?? 0}
+        y={contextMenu?.y ?? 0}
+        title={contextMenuTitle}
+        subtitle={contextMenuSubtitle}
+        entries={contextMenuEntries}
+        onClose={() => setContextMenu(null)}
+      />
 
       {toast && (
         <div
@@ -3270,8 +3758,8 @@ function SelectionAction({
       aria-pressed={active}
       className={cn(
         showLabel
-          ? 'inline-flex h-8 shrink-0 items-center justify-start gap-1.5 rounded-lg px-2 text-[11.5px] font-semibold whitespace-nowrap transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed'
-          : 'qtip qtip-immediate inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed',
+          ? 'inline-flex h-8 shrink-0 items-center justify-start gap-1.5 rounded-lg px-2 text-[11.5px] font-semibold whitespace-nowrap transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:opacity-35 disabled:cursor-not-allowed'
+          : 'qtip qtip-immediate inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:opacity-35 disabled:cursor-not-allowed',
         danger
           ? 'text-coral-dark hover:bg-coral-soft'
           : active

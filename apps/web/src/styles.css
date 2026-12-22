@@ -76,10 +76,13 @@
     @apply rounded-2xl border border-line bg-cream shadow-card;
   }
   .icon-btn {
-    @apply inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-ink-soft transition cursor-pointer hover:bg-ink/5 hover:text-ink disabled:opacity-30 disabled:cursor-not-allowed;
+    @apply inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-ink-soft transition-colors duration-150 cursor-pointer hover:bg-ink/7 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:opacity-30 disabled:cursor-not-allowed sm:h-9 sm:w-9 sm:rounded-xl;
+  }
+  .toolbar-group {
+    @apply inline-flex shrink-0 items-center gap-0.5 rounded-xl bg-ink/[0.045] p-0.5;
   }
   .tool-btn {
-    @apply inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-transparent text-ink-soft transition cursor-pointer hover:bg-white hover:text-ink;
+    @apply inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-transparent text-ink-soft transition-all duration-150 cursor-pointer hover:bg-white hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40;
   }
   .tool-btn-active {
     @apply border-ink bg-ink text-cream shadow-[0_3px_0_#0a1517] hover:bg-ink hover:text-cream;
