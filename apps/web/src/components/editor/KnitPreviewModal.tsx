@@ -1,8 +1,9 @@
-import { useRef } from 'react';
-import { useHotkey } from '@tanstack/react-hotkeys';
+import { useEffect, useRef } from 'react';
 import { Download, Shirt, X } from 'lucide-react';
 import type { ChartRecord } from '@stitchgrid/core';
 import { cn } from '@/lib/utils';
+import { useKnitPreviewOptions } from '@/lib/knitOptions';
+import { YARN_STYLE_LABELS, YARN_SWATCHES, type KnitPlacement, type YarnStyle } from '@/lib/knitTile';
 import { KnitwearStage } from './KnitwearStage';
 import type { Garment } from './KnitwearSvg';
 
@@ -14,11 +15,25 @@ interface KnitPreviewModalProps {
   onGarmentChange: (g: Garment) => void;
 }
 
-/** Full-size knit mockup preview: chart tiled across a knitted sweater or beanie. */
+const PLACEMENT_OPTIONS: Array<{ id: KnitPlacement; label: string }> = [
+  { id: 'motif', label: 'Motif' },
+  { id: 'repeat', label: 'Repeat' },
+  { id: 'band', label: 'Band' },
+];
+
+/** Full-size photorealistic knit mockup preview with yarn texture, placement, and wool colorway controls. */
 export function KnitPreviewModal({ open, onClose, doc, garment, onGarmentChange }: KnitPreviewModalProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const [opts, updateOpts] = useKnitPreviewOptions();
 
-  useHotkey('Escape', onClose, { enabled: open });
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -33,7 +48,7 @@ export function KnitPreviewModal({ open, onClose, doc, garment, onGarmentChange 
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${slug}-${garment}-knit-preview.svg`;
+    a.download = `${slug}-${garment}-${opts.yarnStyle}-knit-preview.svg`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -78,18 +93,95 @@ export function KnitPreviewModal({ open, onClose, doc, garment, onGarmentChange 
           </div>
         </div>
 
-        <div className="thin-scroll flex-1 overflow-y-auto bg-[#efe6d6] p-4 sm:p-6">
-          <div className="mx-auto w-full max-w-[620px]">
-            <KnitwearStage svgRef={svgRef} doc={doc} garment={garment} quality="modal" initialZoom={1.5} />
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line bg-paper/45 px-5 py-2.5">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] font-semibold tracking-wider text-ink-soft uppercase">Yarn</span>
+              <div className="flex rounded-lg bg-paper p-0.5 ring-1 ring-line">
+                {(['merino', 'chunky', 'mohair'] as YarnStyle[]).map((y) => (
+                  <button
+                    key={y}
+                    type="button"
+                    onClick={() => updateOpts({ yarnStyle: y })}
+                    aria-pressed={opts.yarnStyle === y}
+                    title={YARN_STYLE_LABELS[y].desc}
+                    className={cn(
+                      'rounded-md px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer',
+                      opts.yarnStyle === y ? 'bg-ink text-cream' : 'text-ink-soft hover:text-ink',
+                    )}
+                  >
+                    {YARN_STYLE_LABELS[y].label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] font-semibold tracking-wider text-ink-soft uppercase">Layout</span>
+              <div className="flex rounded-lg bg-paper p-0.5 ring-1 ring-line">
+                {PLACEMENT_OPTIONS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => updateOpts({ placement: p.id })}
+                    aria-pressed={opts.placement === p.id}
+                    className={cn(
+                      'rounded-md px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer',
+                      opts.placement === p.id ? 'bg-ink text-cream' : 'text-ink-soft hover:text-ink',
+                    )}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
-          <p className="mx-auto mt-3 max-w-[620px] text-center text-[12px] leading-relaxed text-ink-soft">
-            Every square is knitted as a stockinette V-stitch, with rib-knit cuffs, hem / brim and collar. Use the zoom buttons or
-            double-click to zoom into the stitches, drag to pan when zoomed. It’s a visual mockup, not a knitting pattern or gauge chart.
+
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] font-semibold tracking-wider text-ink-soft uppercase">Wool</span>
+            <div className="flex items-center gap-1">
+              {YARN_SWATCHES.map((sw) => (
+                <button
+                  key={sw.id}
+                  type="button"
+                  onClick={() => updateOpts({ baseYarn: sw.hex })}
+                  aria-label={sw.label}
+                  aria-pressed={opts.baseYarn.toLowerCase() === sw.hex.toLowerCase()}
+                  title={sw.label}
+                  className={cn(
+                    'h-5 w-5 rounded-full border transition cursor-pointer',
+                    opts.baseYarn.toLowerCase() === sw.hex.toLowerCase()
+                      ? 'scale-110 border-ink ring-2 ring-teal/40'
+                      : 'border-ink/20 hover:scale-105',
+                  )}
+                  style={{ backgroundColor: sw.hex }}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="thin-scroll flex-1 overflow-y-auto bg-[#efe6d6] p-4 sm:p-6">
+          <div className="mx-auto w-full max-w-[660px]">
+            <KnitwearStage
+              svgRef={svgRef}
+              doc={doc}
+              garment={garment}
+              quality="modal"
+              yarnStyle={opts.yarnStyle}
+              baseYarn={opts.baseYarn}
+              placement={opts.placement}
+              initialZoom={1.15}
+            />
+          </div>
+          <p className="mx-auto mt-3 max-w-[640px] text-center text-[12px] leading-relaxed text-ink-soft">
+            Interlocking multi-ply twisted wool stitches with ribbed trims, natural cloth drape and soft studio lighting. Zoom up to
+            6× to inspect individual yarn plies and fibers.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-paper/50 px-5 py-3">
-          <span className="text-[11px] text-ink-soft">Preview before you make it — inspired by modern colorwork design tools.</span>
+          <span className="text-[11px] text-ink-soft">Visual wool mockup — switch yarn textures, layouts or base wool above.</span>
           <div className="flex gap-2">
             <button type="button" onClick={downloadSvg} className="btn btn-outline px-3.5 py-2 text-xs">
               <Download className="h-3.5 w-3.5" /> Download mockup SVG
