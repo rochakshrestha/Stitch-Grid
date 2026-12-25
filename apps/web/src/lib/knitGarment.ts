@@ -127,21 +127,58 @@ function samplePlacementHex(
   centerC: number,
   placement: KnitPlacement,
   baseYarn: string,
+  garment: Garment,
 ): string {
   if (placement === 'repeat') {
     const sr = ((r - Math.round(centerR - doc.height / 2)) % doc.height + doc.height) % doc.height;
     const sc = ((c - Math.round(centerC - doc.width / 2)) % doc.width + doc.width) % doc.width;
     return chartColorAt(doc, sr, sc, baseYarn);
   }
-  const topR = Math.round(centerR - doc.height / 2);
   if (placement === 'band') {
+    const topR = Math.round(centerR - doc.height / 2);
     if (r >= topR && r < topR + doc.height) {
       const sc = ((c - Math.round(centerC - doc.width / 2)) % doc.width + doc.width) % doc.width;
       return chartColorAt(doc, r - topR, sc, baseYarn);
     }
     return baseYarn;
   }
+  if (placement === 'hem') {
+    // Border band just above the ribbed hem (sweater) or folded ribbed brim (beanie)
+    const bottomMargin = garment === 'sweater' ? Math.max(4, Math.round(rows * 0.09)) : 2;
+    const topR = rows - bottomMargin - doc.height;
+    if (r >= topR && r < topR + doc.height) {
+      const sc = ((c - Math.round(centerC - doc.width / 2)) % doc.width + doc.width) % doc.width;
+      return chartColorAt(doc, r - topR, sc, baseYarn);
+    }
+    return baseYarn;
+  }
+  if (placement === 'yoke') {
+    // Upper yoke band across chest/shoulders (sweater) or upper crown dome (beanie)
+    const topR = garment === 'sweater' ? Math.max(2, Math.round(rows * 0.14)) : Math.max(2, Math.round(rows * 0.24));
+    if (r >= topR && r < topR + doc.height) {
+      const sc = ((c - Math.round(centerC - doc.width / 2)) % doc.width + doc.width) % doc.width;
+      return chartColorAt(doc, r - topR, sc, baseYarn);
+    }
+    return baseYarn;
+  }
+  if (placement === 'pocket') {
+    // Small wearer's left-chest crest on sweater, or compact lower-front emblem on beanie
+    const targetW = Math.max(4, Math.min(doc.width, Math.round(cols * (garment === 'sweater' ? 0.34 : 0.42))));
+    const scale = targetW / Math.max(1, doc.width);
+    const targetH = Math.max(4, Math.round(doc.height * scale));
+    const anchorC = garment === 'sweater' ? Math.round(cols * 0.67) : Math.round(centerC);
+    const anchorR = garment === 'sweater' ? Math.round(rows * 0.33) : Math.round(rows * 0.72);
+    const leftC = Math.round(anchorC - targetW / 2);
+    const topR = Math.round(anchorR - targetH / 2);
+    if (r >= topR && r < topR + targetH && c >= leftC && c < leftC + targetW) {
+      const sr = Math.min(doc.height - 1, Math.floor(((r - topR) / targetH) * doc.height));
+      const sc = Math.min(doc.width - 1, Math.floor(((c - leftC) / targetW) * doc.width));
+      return chartColorAt(doc, sr, sc, baseYarn);
+    }
+    return baseYarn;
+  }
   // 'motif' — centered chart surrounded by continuous base yarn
+  const topR = Math.round(centerR - doc.height / 2);
   const leftC = Math.round(centerC - doc.width / 2);
   if (r >= topR && r < topR + doc.height && c >= leftC && c < leftC + doc.width) {
     return chartColorAt(doc, r - topR, c - leftC, baseYarn);
@@ -414,7 +451,7 @@ function drawSweater(
     torsoRows,
     pw,
     ph,
-    (r, c) => samplePlacementHex(doc, r, c, torsoCols, torsoRows, centerR, centerC, placement, baseYarn),
+    (r, c) => samplePlacementHex(doc, r, c, torsoCols, torsoRows, centerR, centerC, placement, baseYarn, 'sweater'),
     baseYarn,
     style,
   );
@@ -433,7 +470,26 @@ function drawSweater(
           baseYarn,
           style,
         )
-      : getCachedPlainFabric(sleeveCols, sleeveRows, pw, ph, baseYarn, style);
+      : placement === 'yoke' || placement === 'hem'
+        ? renderStockinetteGridCanvas(
+            sleeveCols,
+            sleeveRows,
+            pw,
+            ph,
+            (r, c) => {
+              const bandTop =
+                placement === 'yoke'
+                  ? Math.max(2, Math.round(sleeveRows * 0.14))
+                  : sleeveRows - Math.max(4, Math.round(sleeveRows * 0.1)) - doc.height;
+              if (r >= bandTop && r < bandTop + doc.height) {
+                return chartColorAt(doc, r - bandTop, ((c % doc.width) + doc.width) % doc.width, baseYarn);
+              }
+              return baseYarn;
+            },
+            baseYarn,
+            style,
+          )
+        : getCachedPlainFabric(sleeveCols, sleeveRows, pw, ph, baseYarn, style);
 
   // Build dense 1×1 rib-knit canvas for hem, cuffs, and collar
   const ribPh = Math.max(12, Math.round(ph * 0.92));
@@ -888,7 +944,7 @@ function drawBeanie(
     crownRows,
     pw,
     ph,
-    (r, c) => samplePlacementHex(doc, r, c, crownCols, crownRows, centerR, centerC, placement, baseYarn),
+    (r, c) => samplePlacementHex(doc, r, c, crownCols, crownRows, centerR, centerC, placement, baseYarn, 'beanie'),
     baseYarn,
     style,
   );

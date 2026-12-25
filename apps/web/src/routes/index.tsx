@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, createFileRoute } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -10,10 +10,12 @@ import {
   Grid3x3,
   Layers,
   Menu,
+  Search,
   Sparkles,
   Wand2,
   X,
 } from 'lucide-react';
+import type { CraftId } from '@stitchgrid/core';
 import { Brand } from '@/components/Brand';
 import { PixelBirdArt } from '@/components/PixelBirdArt';
 import { CreateChartPanel } from '@/components/CreateChartPanel';
@@ -21,7 +23,7 @@ import { McpSetup, ToolChips } from '@/components/McpSetup';
 import { ChartCard } from '@/components/ChartCard';
 import { ProjectCard } from '@/components/ProjectCard';
 import { api } from '@/lib/api';
-import { cn } from '@/lib/utils';
+import { CRAFT_META, cn } from '@/lib/utils';
 
 export const Route = createFileRoute('/')({
   component: HomePage,
@@ -29,12 +31,39 @@ export const Route = createFileRoute('/')({
 
 function HomePage() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [chartSearch, setChartSearch] = useState('');
+  const [chartCraft, setChartCraft] = useState<'all' | CraftId>('all');
+  const [chartSort, setChartSort] = useState<'recent' | 'name' | 'stitches' | 'size'>('recent');
   const closeMobileNav = () => setMobileNavOpen(false);
   const craftsQuery = useQuery({ queryKey: ['crafts'], queryFn: api.listCrafts, staleTime: Infinity });
   const chartsQuery = useQuery({ queryKey: ['charts'], queryFn: api.listCharts });
   const charts = chartsQuery.data?.charts ?? [];
   const projectsQuery = useQuery({ queryKey: ['projects'], queryFn: api.listProjects });
   const projects = projectsQuery.data?.projects ?? [];
+
+  const craftCounts = useMemo(() => {
+    const counts = new Map<CraftId, number>();
+    for (const c of charts) counts.set(c.craft, (counts.get(c.craft) ?? 0) + 1);
+    return Array.from(counts.entries());
+  }, [charts]);
+
+  const filteredCharts = useMemo(() => {
+    const q = chartSearch.trim().toLowerCase();
+    const list = charts.filter((c) => {
+      if (chartCraft !== 'all' && c.craft !== chartCraft) return false;
+      if (!q) return true;
+      const craftName = CRAFT_META[c.craft]?.short.toLowerCase() ?? c.craft;
+      return c.title.toLowerCase().includes(q) || craftName.includes(q);
+    });
+    return [...list].sort((a, b) => {
+      if (chartSort === 'name') return a.title.localeCompare(b.title);
+      if (chartSort === 'stitches') return b.stitches - a.stitches;
+      if (chartSort === 'size') return b.width * b.height - a.width * a.height;
+      return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+    });
+  }, [charts, chartSearch, chartCraft, chartSort]);
+
+  const hasActiveChartFilter = chartCraft !== 'all' || chartSearch.trim().length > 0;
 
   return (
     <div className="paper-dots min-h-screen overflow-x-clip">
@@ -343,10 +372,115 @@ function HomePage() {
               </div>
             </div>
           ) : (
-            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-              {charts.map((chart) => (
-                <ChartCard key={chart.id} chart={chart} />
-              ))}
+            <div className="space-y-4">
+              {/* Quick search, craft filter chips & sort */}
+              <div className="card flex flex-col gap-3 p-3 sm:p-3.5">
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-ink-soft" />
+                    <input
+                      type="search"
+                      value={chartSearch}
+                      onChange={(e) => setChartSearch(e.target.value)}
+                      placeholder="Search charts by name or craft…"
+                      aria-label="Search charts"
+                      className="input py-2 pl-9 pr-9 text-xs sm:text-sm"
+                    />
+                    {chartSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setChartSearch('')}
+                        aria-label="Clear search"
+                        className="absolute top-1/2 right-2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-ink-soft hover:bg-paper hover:text-ink cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 sm:justify-end">
+                    <span className="text-[11px] font-medium text-ink-soft tabular-nums sm:whitespace-nowrap">
+                      {hasActiveChartFilter ? `${filteredCharts.length} of ${charts.length}` : `${charts.length} total`}
+                    </span>
+                    <select
+                      value={chartSort}
+                      onChange={(e) => setChartSort(e.target.value as 'recent' | 'name' | 'stitches' | 'size')}
+                      aria-label="Sort charts"
+                      className="rounded-xl border border-line-strong bg-white px-2.5 py-2 text-xs font-semibold text-ink outline-none focus:border-teal focus:ring-2 focus:ring-teal/20 cursor-pointer"
+                    >
+                      <option value="recent">Recent first</option>
+                      <option value="name">Name A–Z</option>
+                      <option value="stitches">Most stitches</option>
+                      <option value="size">Largest grid</option>
+                    </select>
+                  </div>
+                </div>
+
+                {craftCounts.length > 1 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5" role="group" aria-label="Filter charts by craft">
+                    <button
+                      type="button"
+                      onClick={() => setChartCraft('all')}
+                      aria-pressed={chartCraft === 'all'}
+                      className={cn(
+                        'inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition cursor-pointer',
+                        chartCraft === 'all'
+                          ? 'border-forest bg-forest text-cream'
+                          : 'border-line bg-white text-ink-soft hover:border-line-strong hover:text-ink',
+                      )}
+                    >
+                      All <span className="opacity-75 tabular-nums">{charts.length}</span>
+                    </button>
+                    {craftCounts.map(([craftId, count]) => {
+                      const meta = CRAFT_META[craftId];
+                      const active = chartCraft === craftId;
+                      return (
+                        <button
+                          key={craftId}
+                          type="button"
+                          onClick={() => setChartCraft(active ? 'all' : craftId)}
+                          aria-pressed={active}
+                          className={cn(
+                            'inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition cursor-pointer',
+                            active
+                              ? 'border-ink bg-ink text-cream'
+                              : 'border-line bg-white text-ink-soft hover:border-line-strong hover:text-ink',
+                          )}
+                        >
+                          <span className={cn('h-2 w-2 rounded-full', active ? 'bg-butter' : meta.dotClass)} />
+                          {meta.short}
+                          <span className="opacity-70 tabular-nums">{count}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {filteredCharts.length === 0 ? (
+                <div className="card flex flex-col items-center justify-center border-dashed px-6 py-10 text-center">
+                  <p className="font-display text-lg font-semibold text-ink">No matching charts</p>
+                  <p className="mt-1 max-w-sm text-xs text-ink-soft">
+                    No charts matched your current search or craft filter.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChartSearch('');
+                      setChartCraft('all');
+                    }}
+                    className="btn btn-outline mt-3 px-3.5 py-2 text-xs"
+                  >
+                    Clear filters
+                  </button>
+                </div>
+              ) : (
+                <div className="grid gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3">
+                  {filteredCharts.map((chart) => (
+                    <ChartCard key={chart.id} chart={chart} />
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </section>

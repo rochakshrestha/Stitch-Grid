@@ -3,7 +3,7 @@ import { Download, Shirt, X } from 'lucide-react';
 import type { ChartRecord } from '@stitchgrid/core';
 import { cn } from '@/lib/utils';
 import { useKnitPreviewOptions } from '@/lib/knitOptions';
-import { YARN_STYLE_LABELS, YARN_SWATCHES, type KnitPlacement, type YarnStyle } from '@/lib/knitTile';
+import { KNIT_PLACEMENT_OPTIONS, YARN_STYLE_LABELS, YARN_SWATCHES, type YarnStyle } from '@/lib/knitTile';
 import { KnitwearStage } from './KnitwearStage';
 import type { Garment } from './KnitwearSvg';
 
@@ -14,12 +14,6 @@ interface KnitPreviewModalProps {
   garment: Garment;
   onGarmentChange: (g: Garment) => void;
 }
-
-const PLACEMENT_OPTIONS: Array<{ id: KnitPlacement; label: string }> = [
-  { id: 'motif', label: 'Motif' },
-  { id: 'repeat', label: 'Repeat' },
-  { id: 'band', label: 'Band' },
-];
 
 /** Full-size photorealistic knit mockup preview with yarn texture, placement, and wool colorway controls. */
 export function KnitPreviewModal({ open, onClose, doc, garment, onGarmentChange }: KnitPreviewModalProps) {
@@ -116,17 +110,18 @@ export function KnitPreviewModal({ open, onClose, doc, garment, onGarmentChange 
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[10px] font-semibold tracking-wider text-ink-soft uppercase">Layout</span>
-              <div className="flex rounded-lg bg-paper p-0.5 ring-1 ring-line">
-                {PLACEMENT_OPTIONS.map((p) => (
+              <div className="flex flex-wrap rounded-lg bg-paper p-0.5 ring-1 ring-line">
+                {KNIT_PLACEMENT_OPTIONS.map((p) => (
                   <button
                     key={p.id}
                     type="button"
                     onClick={() => updateOpts({ placement: p.id })}
                     aria-pressed={opts.placement === p.id}
+                    title={p.desc}
                     className={cn(
-                      'rounded-md px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer',
+                      'rounded-md px-2 py-1 text-[11px] font-semibold transition cursor-pointer',
                       opts.placement === p.id ? 'bg-ink text-cream' : 'text-ink-soft hover:text-ink',
                     )}
                   >

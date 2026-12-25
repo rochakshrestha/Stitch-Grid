@@ -1034,8 +1034,8 @@ export function PaletteRail({
     const activeColor = doc.palette.find((c) => c.id === selectedColorId) ?? doc.palette[0];
     return (
       <>
-        <div className="flex items-center gap-1 px-1 py-1">
-          <div className="thin-scroll flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto px-1 py-0.5">
+        <div className="flex items-center gap-1.5 px-1 py-1">
+          <div className="thin-scroll flex min-w-0 flex-1 items-center gap-2 overflow-x-auto px-1 py-0.5 [-webkit-overflow-scrolling:touch]">
             {doc.palette.map((c) => {
               const active = c.id === selectedColorId;
               const unused = (allLayerCountById.get(c.id) ?? 0) === 0;
@@ -1045,31 +1045,33 @@ export function PaletteRail({
                   type="button"
                   onClick={(e) => handleSwatchClick(c, e.currentTarget)}
                   title={`${c.name} (${c.symbol})${active ? ' · tap again to edit' : ''}`}
+                  aria-label={`${c.name} (${c.symbol})${active ? ', selected, tap again to edit' : ''}`}
+                  aria-pressed={active}
                   className={cn(
-                    'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border text-[10px] font-bold transition cursor-pointer',
+                    'flex h-9 w-9 shrink-0 touch-manipulation items-center justify-center rounded-xl border text-[10px] font-bold transition active:scale-95 cursor-pointer',
                     active
-                      ? 'border-ink ring-2 ring-coral/60 scale-105'
+                      ? 'border-ink ring-2 ring-coral/70 scale-105'
                       : unused
                         ? 'border-dashed border-line-strong opacity-80'
                         : 'border-line-strong',
                   )}
                   style={{ background: c.hex, color: contrastText(c.hex) }}
                 >
-                  {active ? <Pencil className="h-3 w-3 opacity-85" /> : null}
+                  {active ? <Pencil className="h-3.5 w-3.5 opacity-90" /> : <span className="opacity-70">{c.symbol}</span>}
                 </button>
               );
             })}
           </div>
-          <div className="flex shrink-0 items-center gap-1 border-l border-line pl-1.5">
+          <div className="flex shrink-0 items-center gap-1.5 border-l border-line pl-1.5">
             {activeColor && (
               <button
                 type="button"
                 onClick={(e) => openEditPopover(activeColor, e.currentTarget)}
                 title={`Edit ${activeColor.name}`}
                 aria-label={`Edit ${activeColor.name}`}
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-paper text-ink-soft transition hover:text-ink cursor-pointer"
+                className="flex h-9 w-9 touch-manipulation items-center justify-center rounded-xl border border-line bg-paper text-ink-soft transition active:scale-95 hover:text-ink cursor-pointer"
               >
-                <Pencil className="h-3.5 w-3.5" />
+                <Pencil className="h-4 w-4" />
               </button>
             )}
             <button
@@ -1078,9 +1080,9 @@ export function PaletteRail({
               onClick={(e) => openAddPopover(e.currentTarget)}
               title="Add color"
               aria-label="Add color"
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-dashed border-line-strong text-ink-soft transition hover:border-ink hover:text-ink cursor-pointer disabled:opacity-35"
+              className="flex h-9 w-9 touch-manipulation items-center justify-center rounded-xl border border-dashed border-line-strong text-ink-soft transition active:scale-95 hover:border-ink hover:text-ink cursor-pointer disabled:opacity-35"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-4 w-4" />
             </button>
             {removableUnusedCount > 0 && (
               <button
@@ -1088,9 +1090,9 @@ export function PaletteRail({
                 onClick={handleRemoveUnused}
                 title={`Remove ${removableUnusedCount} unused ${removableUnusedCount === 1 ? 'color' : 'colors'}`}
                 aria-label={`Remove ${removableUnusedCount} unused colors`}
-                className="relative flex h-8 w-8 items-center justify-center rounded-lg border border-coral/35 bg-coral-soft text-coral-dark transition hover:bg-coral hover:text-white cursor-pointer"
+                className="relative flex h-9 w-9 touch-manipulation items-center justify-center rounded-xl border border-coral/35 bg-coral-soft text-coral-dark transition active:scale-95 hover:bg-coral hover:text-white cursor-pointer"
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                <Trash2 className="h-4 w-4" />
                 <span className="absolute -top-1 -right-1 rounded-full bg-coral-dark px-1 text-[9px] leading-[13px] font-bold text-white tabular-nums">
                   {removableUnusedCount}
                 </span>
@@ -1105,8 +1107,8 @@ export function PaletteRail({
 
   return (
     <>
-      <aside className="hidden w-[58px] shrink-0 flex-col border-r border-line bg-cream/90 sm:flex md:w-[66px]">
-        <div className="thin-scroll flex min-h-0 flex-1 flex-col items-center gap-1.5 overflow-y-auto px-1.5 py-2">
+      <aside className="hidden w-[60px] shrink-0 flex-col border-r border-line bg-cream/90 sm:flex md:w-[68px] lg:w-[64px]">
+        <div className="thin-scroll flex min-h-0 flex-1 flex-col items-center gap-1.5 overflow-y-auto px-1.5 py-2 [-webkit-overflow-scrolling:touch]">
           {doc.palette.map((c) => {
             const active = c.id === selectedColorId;
             const visibleCount = visibleCountById.get(c.id) ?? 0;
@@ -1121,9 +1123,9 @@ export function PaletteRail({
                   aria-label={`${c.name} (${c.symbol}), ${allCount} stitches`}
                   aria-pressed={active}
                   className={cn(
-                    'relative flex h-8 w-8 items-center justify-center rounded-lg border text-[10px] font-bold transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/45',
+                    'relative flex h-9 w-9 touch-manipulation items-center justify-center rounded-xl border text-[10.5px] font-bold transition active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/45 lg:h-8 lg:w-8 lg:rounded-lg lg:text-[10px]',
                     active
-                      ? 'border-ink ring-2 ring-coral/60 scale-105'
+                      ? 'border-ink ring-2 ring-coral/65 scale-105'
                       : unused
                         ? 'border-dashed border-line-strong opacity-80 hover:opacity-100 hover:scale-105'
                         : 'border-line-strong hover:scale-105',
@@ -1132,7 +1134,7 @@ export function PaletteRail({
                 >
                   <span className="opacity-75">{c.symbol}</span>
                 </button>
-                <span className={cn('mt-0.5 text-[9px] font-medium tabular-nums', unused ? 'text-ink-soft/55' : 'text-ink-soft')}>
+                <span className={cn('mt-0.5 text-[9.5px] font-medium tabular-nums lg:text-[9px]', unused ? 'text-ink-soft/55' : 'text-ink-soft')}>
                   {visibleCount}
                 </span>
                 <button
@@ -1175,7 +1177,7 @@ export function PaletteRail({
             onClick={(e) => openAddPopover(e.currentTarget)}
             title="Add color"
             aria-label="Add color"
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-dashed border-line-strong text-ink-soft transition hover:border-ink hover:bg-white hover:text-ink cursor-pointer disabled:opacity-35"
+            className="flex h-9 w-9 touch-manipulation items-center justify-center rounded-xl border border-dashed border-line-strong text-ink-soft transition active:scale-95 hover:border-ink hover:bg-white hover:text-ink cursor-pointer disabled:opacity-35 lg:h-8 lg:w-8 lg:rounded-lg"
           >
             <Plus className="h-4 w-4" />
           </button>
@@ -1187,7 +1189,7 @@ export function PaletteRail({
               title="Merge near-duplicate shades"
               aria-label="Merge near-duplicate shades"
               className={cn(
-                'relative flex h-8 w-8 items-center justify-center rounded-lg border transition cursor-pointer',
+                'relative flex h-9 w-9 touch-manipulation items-center justify-center rounded-xl border transition active:scale-95 cursor-pointer lg:h-8 lg:w-8 lg:rounded-lg',
                 popover?.kind === 'dedupe'
                   ? 'border-ink bg-ink text-cream'
                   : duplicateRemoveCount > 0
@@ -1195,7 +1197,7 @@ export function PaletteRail({
                     : 'border-transparent text-ink-soft hover:bg-ink/7 hover:text-ink',
               )}
             >
-              <Merge className="h-3.5 w-3.5" />
+              <Merge className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
               {duplicateRemoveCount > 0 && (
                 <span className="absolute -top-1 -right-1 rounded-full bg-teal-dark px-1 text-[9px] leading-[13px] font-bold text-white tabular-nums">
                   {duplicateRemoveCount}
@@ -1220,13 +1222,13 @@ export function PaletteRail({
                   : 'No unused colors'
               }
               className={cn(
-                'relative flex h-8 w-8 items-center justify-center rounded-lg border transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-30',
+                'relative flex h-9 w-9 touch-manipulation items-center justify-center rounded-xl border transition active:scale-95 cursor-pointer disabled:cursor-not-allowed disabled:opacity-30 lg:h-8 lg:w-8 lg:rounded-lg',
                 removableUnusedCount > 0
                   ? 'border-coral/35 bg-coral-soft text-coral-dark hover:bg-coral hover:text-white'
                   : 'border-transparent text-ink-soft',
               )}
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
               {removableUnusedCount > 0 && (
                 <span className="absolute -top-1 -right-1 rounded-full bg-coral-dark px-1 text-[9px] leading-[13px] font-bold text-white tabular-nums">
                   {removableUnusedCount}

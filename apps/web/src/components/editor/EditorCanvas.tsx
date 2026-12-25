@@ -115,23 +115,24 @@ export function EditorCanvas(props: EditorCanvasProps) {
   const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive = false, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry = NO_SYMMETRY, onContextMenu } = props;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hover, setHover] = useState<Cell | null>(null);
-  const [, bump] = useState(0);
   const strokeRef = useRef<StrokeState | null>(null);
   const draftRef = useRef<DraftState | null>(null);
   const selDraftRef = useRef<{ anchor: Cell; current: Cell } | null>(null);
-  const [, setSelDraft] = useState<{ anchor: Cell; current: Cell } | null>(null);
-  const [, setDraft] = useState<DraftState | null>(null);
   const moveRef = useRef<{ start: Cell; sel: Selection } | null>(null);
   const moveOffsetRef = useRef<{ dRow: number; dCol: number } | null>(null);
-  const [, setMoveOffset] = useState<{ dRow: number; dCol: number } | null>(null);
   const colDragRef = useRef<{ anchor: number; last: number } | null>(null);
   const rowDragRef = useRef<{ anchor: number; last: number } | null>(null);
   const hoverRef = useRef<Cell | null>(null);
+  const rafRef = useRef<number | null>(null);
   const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu });
   propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu };
 
   useEffect(
     () => () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
       propsRef.current.onLiveStroke?.(null);
     },
     [],
@@ -527,10 +528,18 @@ export function EditorCanvas(props: EditorCanvasProps) {
     void selectedColor;
   }, []);
 
-  // Redraw after every render (cheap at these grid sizes and keeps previews in sync with props/state).
+  const scheduleRedraw = useCallback(() => {
+    if (rafRef.current !== null) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      redraw();
+    });
+  }, [redraw]);
+
+  // Redraw when visual props or hover cell change (avoids full repaints on unrelated parent renders).
   useEffect(() => {
     redraw();
-  });
+  }, [redraw, doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, symmetry, gestureActive, hover]);
 
   const addStrokeCell = (cell: Cell) => {
     const stroke = strokeRef.current;
@@ -590,16 +599,13 @@ export function EditorCanvas(props: EditorCanvasProps) {
     moveRef.current = null;
     moveOffsetRef.current = null;
     propsRef.current.onLiveStroke?.(null);
-    setDraft(null);
-    setSelDraft(null);
-    setMoveOffset(null);
   };
 
   // Drop any partially drawn stroke / draft / selection drag when a two-finger gesture begins.
   useEffect(() => {
     if (!gestureActive) return;
     clearTransient();
-    bump((v) => v + 1);
+    if (hoverRef.current) setHoverCell(null);
     redraw();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gestureActive, redraw]);
@@ -653,8 +659,8 @@ export function EditorCanvas(props: EditorCanvasProps) {
       }
       strokeRef.current = { colorId: p.tool === 'erase' ? null : p.colorId, cells: new Map(), last: cell };
       addStrokeCell(cell);
-      bump((v) => v + 1);
-      redraw();
+      if (e.pointerType !== 'touch') setHoverCell(cell);
+      scheduleRedraw();
       return;
     }
     if (p.tool === 'line' || p.tool === 'rect') {
@@ -665,9 +671,8 @@ export function EditorCanvas(props: EditorCanvasProps) {
         /* ignore */
       }
       draftRef.current = { tool: p.tool, start: cell, end: cell };
-      setDraft(draftRef.current);
       emitDraftPreview(draftRef.current);
-      redraw();
+      scheduleRedraw();
       return;
     }
     if (p.tool === 'select') {
@@ -682,39 +687,52 @@ export function EditorCanvas(props: EditorCanvasProps) {
         // Drag to move the selected section (rectangle) or the selected cells
         moveRef.current = { start: cell, sel: isCellsSelection(sel) ? { ...sel, cells: [...sel.cells] } : { ...sel } };
         moveOffsetRef.current = { dRow: 0, dCol: 0 };
-        setMoveOffset({ dRow: 0, dCol: 0 });
       } else {
         // Start a new marquee selection
         selDraftRef.current = { anchor: cell, current: cell };
-        setSelDraft(selDraftRef.current);
       }
-      redraw();
+      scheduleRedraw();
     }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const raw = cellFromEvent(e, false);
-    setHoverCell(raw);
-    const clamped = raw ?? cellFromEvent(e, true);
+    if (propsRef.current.gestureActive) return;
+    const isTouch = e.pointerType === 'touch';
+    const isDragging = Boolean(strokeRef.current || draftRef.current || moveRef.current || selDraftRef.current);
 
-    if (strokeRef.current && clamped) {
+    if (strokeRef.current) {
       const stroke = strokeRef.current;
-      if (stroke.last.row !== clamped.row || stroke.last.col !== clamped.col) {
-        const pts = linePoints(stroke.last.row, stroke.last.col, clamped.row, clamped.col);
-        for (let i = 1; i < pts.length; i++) addStrokeCell({ row: pts[i]![0], col: pts[i]![1] });
-        stroke.last = clamped;
-        bump((v) => v + 1);
-        redraw();
+      const native = e.nativeEvent;
+      const samples = typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : [native];
+      let dirty = false;
+      let latestRaw: Cell | null = null;
+      for (const ev of samples.length > 0 ? samples : [native]) {
+        const raw = cellFromClientPoint(ev.clientX, ev.clientY, false);
+        latestRaw = raw;
+        const clamped = raw ?? cellFromClientPoint(ev.clientX, ev.clientY, true);
+        if (!clamped) continue;
+        if (stroke.last.row !== clamped.row || stroke.last.col !== clamped.col) {
+          const pts = linePoints(stroke.last.row, stroke.last.col, clamped.row, clamped.col);
+          for (let i = 1; i < pts.length; i++) addStrokeCell({ row: pts[i]![0], col: pts[i]![1] });
+          stroke.last = clamped;
+          dirty = true;
+        }
       }
+      if (!isTouch) setHoverCell(latestRaw);
+      if (dirty) scheduleRedraw();
       return;
     }
+
+    const raw = cellFromEvent(e, false);
+    if (!isTouch || !isDragging) setHoverCell(raw);
+    const clamped = raw ?? cellFromEvent(e, true);
+
     if (draftRef.current && clamped) {
       const dr = draftRef.current;
       if (dr.end.row !== clamped.row || dr.end.col !== clamped.col) {
         dr.end = clamped;
-        setDraft({ ...dr });
         emitDraftPreview(dr);
-        redraw();
+        scheduleRedraw();
       }
       return;
     }
@@ -729,8 +747,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
       const prev = moveOffsetRef.current;
       if (!prev || prev.dRow !== dRow || prev.dCol !== dCol) {
         moveOffsetRef.current = { dRow, dCol };
-        setMoveOffset({ dRow, dCol });
-        redraw();
+        scheduleRedraw();
       }
       return;
     }
@@ -738,8 +755,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
       const sd = selDraftRef.current;
       if (sd.current.row !== clamped.row || sd.current.col !== clamped.col) {
         selDraftRef.current = { anchor: sd.anchor, current: clamped };
-        setSelDraft(selDraftRef.current);
-        redraw();
+        scheduleRedraw();
       }
     }
   };
@@ -750,12 +766,13 @@ export function EditorCanvas(props: EditorCanvasProps) {
     } catch {
       /* ignore */
     }
+    const isTouch = e.pointerType === 'touch';
     const stroke = strokeRef.current;
     if (stroke) {
       strokeRef.current = null;
       const cells = [...stroke.cells.values()].map((c) => [c.row, c.col, c.colorId] as [number, number, string | null]);
       propsRef.current.onLiveStroke?.(null);
-      bump((v) => v + 1);
+      if (isTouch) setHoverCell(null);
       redraw();
       if (cells.length > 0) propsRef.current.onOps([{ type: 'set', cells }], stroke.colorId === null ? 'Erase' : 'Draw');
       return;
@@ -764,8 +781,8 @@ export function EditorCanvas(props: EditorCanvasProps) {
     if (dr) {
       const end = cellFromEvent(e, true) ?? dr.end;
       draftRef.current = null;
-      setDraft(null);
       propsRef.current.onLiveStroke?.(null);
+      if (isTouch) setHoverCell(null);
       redraw();
       const { colorId: cid, onOps: emit, doc: d, symmetry: sym } = propsRef.current;
       if (!cid) return;
@@ -802,7 +819,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
       const off = moveOffsetRef.current ?? { dRow: 0, dCol: 0 };
       moveRef.current = null;
       moveOffsetRef.current = null;
-      setMoveOffset(null);
+      if (isTouch) setHoverCell(null);
       redraw();
       if (off.dRow !== 0 || off.dCol !== 0) propsRef.current.onMoveSelection(off.dRow, off.dCol, true);
       return;
@@ -811,16 +828,18 @@ export function EditorCanvas(props: EditorCanvasProps) {
     if (sd) {
       const finalCell = cellFromEvent(e, true) ?? sd.current;
       selDraftRef.current = null;
-      setSelDraft(null);
       const sel = normalizeSel(sd.anchor, finalCell);
+      if (isTouch) setHoverCell(null);
       redraw();
       propsRef.current.onSelectionChange(sel);
+      return;
     }
+    if (isTouch) setHoverCell(null);
   };
 
-  const handlePointerCancel = () => {
+  const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
     clearTransient();
-    bump((v) => v + 1);
+    if (e.pointerType === 'touch') setHoverCell(null);
     redraw();
   };
 

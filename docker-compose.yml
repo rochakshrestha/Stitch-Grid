@@ -1,0 +1,35 @@
+services:
+  stitchgrid:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: stitchgrid:local
+    container_name: stitchgrid
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      STITCHGRID_DB: /app/data/stitchgrid.sqlite
+      # Keep false for plain HTTP localhost/LAN access; set true behind an HTTPS reverse proxy.
+      STITCHGRID_COOKIE_SECURE: "${STITCHGRID_COOKIE_SECURE:-false}"
+      STITCHGRID_SESSION_DAYS: "${STITCHGRID_SESSION_DAYS:-30}"
+    volumes:
+      - stitchgrid-data:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
+
+volumes:
+  stitchgrid-data:
+    driver: local

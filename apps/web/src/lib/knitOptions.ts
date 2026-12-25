@@ -26,7 +26,12 @@ function readStored(): KnitPreviewOptions {
         ? parsed.yarnStyle
         : DEFAULT_OPTS.yarnStyle;
     const placement: KnitPlacement =
-      parsed.placement === 'repeat' || parsed.placement === 'band' || parsed.placement === 'motif'
+      parsed.placement === 'repeat' ||
+      parsed.placement === 'band' ||
+      parsed.placement === 'hem' ||
+      parsed.placement === 'yoke' ||
+      parsed.placement === 'pocket' ||
+      parsed.placement === 'motif'
         ? parsed.placement
         : DEFAULT_OPTS.placement;
     const baseYarn = typeof parsed.baseYarn === 'string' && /^#[0-9a-f]{6}$/i.test(parsed.baseYarn)

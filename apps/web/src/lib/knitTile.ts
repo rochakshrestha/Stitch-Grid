@@ -3,7 +3,16 @@ import type { ChartRecord } from '@stitchgrid/core';
 export const KNIT_BASE_YARN = '#efe5d3';
 
 export type YarnStyle = 'merino' | 'chunky' | 'mohair';
-export type KnitPlacement = 'motif' | 'repeat' | 'band';
+export type KnitPlacement = 'motif' | 'repeat' | 'band' | 'hem' | 'yoke' | 'pocket';
+
+export const KNIT_PLACEMENT_OPTIONS: Array<{ id: KnitPlacement; label: string; desc: string }> = [
+  { id: 'motif', label: 'Motif', desc: 'Centered motif surrounded by base wool' },
+  { id: 'repeat', label: 'Repeat', desc: 'All-over tiled pattern across body and sleeves' },
+  { id: 'band', label: 'Band', desc: 'Horizontal band across the center' },
+  { id: 'hem', label: 'Hem', desc: 'Border band sitting above the ribbed hem or brim' },
+  { id: 'yoke', label: 'Yoke', desc: 'Upper yoke band across chest or crown' },
+  { id: 'pocket', label: 'Pocket', desc: 'Small chest crest on sweater or compact emblem on beanie' },
+];
 
 export interface YarnSwatch {
   id: string;

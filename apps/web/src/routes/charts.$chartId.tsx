@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { createFileRoute, Link } from '@tanstack/react-router';
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
 import {
@@ -20,6 +20,7 @@ import {
   Download,
   Eraser,
   Eye,
+  EyeOff,
   FileText,
   FlipHorizontal2,
   FlipVertical2,
@@ -34,6 +35,7 @@ import {
   Link2,
   ListChecks,
   Loader2,
+  Lock,
   Maximize2,
   Minus,
   MoreHorizontal,
@@ -52,6 +54,7 @@ import {
   Scaling,
   ScanSearch,
   Scissors,
+  Search,
   Shirt,
   SlidersHorizontal,
   Sparkles,
@@ -60,6 +63,7 @@ import {
   Trash2,
   Type,
   Undo2,
+  Unlock,
   Wand2,
   WifiOff,
   X,
@@ -89,6 +93,7 @@ import { EditorCanvas, type ClipboardData, type SymmetryMode, type Tool } from '
 import { PaletteRail } from '@/components/editor/PaletteRail';
 import { LayersPanel } from '@/components/editor/LayersPanel';
 import { CanvasContextMenu, type ContextMenuEntry } from '@/components/editor/CanvasContextMenu';
+import { CommandPalette, type CommandItem } from '@/components/editor/CommandPalette';
 import { SidebarAccordion } from '@/components/editor/SidebarAccordion';
 import { InspectorPanel } from '@/components/editor/InspectorPanel';
 import { InstructionsDrawer } from '@/components/editor/InstructionsDrawer';
@@ -150,6 +155,7 @@ interface Snapshot {
   cells: number[][];
   layers?: ChartLayer[];
   activeLayerId?: string;
+  label?: string;
 }
 
 function cloneLayers(layers: ChartLayer[]): ChartLayer[] {
@@ -159,7 +165,7 @@ function cloneLayers(layers: ChartLayer[]): ChartLayer[] {
   }));
 }
 
-function snapshotOf(d: ChartRecord): Snapshot {
+function snapshotOf(d: ChartRecord, label?: string): Snapshot {
   const resolved = resolveChartLayers(d);
   return {
     width: d.width,
@@ -168,6 +174,7 @@ function snapshotOf(d: ChartRecord): Snapshot {
     cells: d.cells.map((row) => row.slice()),
     layers: cloneLayers(resolved.layers),
     activeLayerId: resolved.activeLayerId,
+    ...(label ? { label } : {}),
   };
 }
 
@@ -253,11 +260,17 @@ interface Toast {
 
 function EditorPage() {
   const { chartId } = Route.useParams();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const chartQuery = useQuery({
     queryKey: ['chart', chartId],
     queryFn: () => api.getChart(chartId),
     retry: false,
+  });
+  const allChartsQuery = useQuery({
+    queryKey: ['charts'],
+    queryFn: api.listCharts,
+    staleTime: 30_000,
   });
 
   const [doc, setDoc] = useState<ChartRecord | null>(null);
@@ -295,6 +308,8 @@ function EditorPage() {
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [panning, setPanning] = useState(false);
   const [pinching, setPinching] = useState(false);
+  const [touchPanMode, setTouchPanMode] = useState(false);
+  const [toolFlash, setToolFlash] = useState(0);
   const [importPending, setImportPending] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [knitOpen, setKnitOpen] = useState(false);
@@ -356,6 +371,7 @@ function EditorPage() {
   const [pasteMode, setPasteMode] = useState(false);
   const [pasteNewLayer, setPasteNewLayer] = useState(false);
   const [hoverCell, setHoverCell] = useState<{ row: number; col: number } | null>(null);
+  const [commandOpen, setCommandOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
   const [, bumpHist] = useReducer((x: number) => x + 1, 0);
@@ -475,7 +491,7 @@ function EditorPage() {
         return;
       }
       const previousActive = activeLayerIdRef.current;
-      pushUndo(snapshotOf(cur));
+      pushUndo(snapshotOf(cur, label));
       applyDoc(next); // optimistic
       if (nextActive !== previousActive) {
         activeLayerIdRef.current = nextActive;
@@ -582,11 +598,13 @@ function EditorPage() {
     const stack = undoRef.current;
     if (stack.length === 0) return;
     const prev = stack[stack.length - 1]!;
+    const actionLabel = prev.label;
     undoRef.current = stack.slice(0, -1);
-    redoRef.current = [...redoRef.current, snapshotOf(cur)];
+    redoRef.current = [...redoRef.current, snapshotOf(cur, actionLabel)];
     bumpHist();
-    replaceStateAndSave(prev, cur, 'Undo');
-  }, [replaceStateAndSave]);
+    replaceStateAndSave(prev, cur, actionLabel ? `Undo: ${actionLabel}` : 'Undo');
+    if (actionLabel) notify(`Undid ${actionLabel}`);
+  }, [notify, replaceStateAndSave]);
 
   const handleRedo = useCallback(() => {
     const cur = docRef.current;
@@ -594,11 +612,13 @@ function EditorPage() {
     const stack = redoRef.current;
     if (stack.length === 0) return;
     const nextSnap = stack[stack.length - 1]!;
+    const actionLabel = nextSnap.label;
     redoRef.current = stack.slice(0, -1);
-    undoRef.current = [...undoRef.current, snapshotOf(cur)];
+    undoRef.current = [...undoRef.current, snapshotOf(cur, actionLabel)];
     bumpHist();
-    replaceStateAndSave(nextSnap, cur, 'Redo');
-  }, [replaceStateAndSave]);
+    replaceStateAndSave(nextSnap, cur, actionLabel ? `Redo: ${actionLabel}` : 'Redo');
+    if (actionLabel) notify(`Redid ${actionLabel}`);
+  }, [notify, replaceStateAndSave]);
 
   /* ------------------------------- Title & zoom ------------------------------ */
 
@@ -769,11 +789,37 @@ function EditorPage() {
   const handleViewportPointerDownCapture = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'touch') {
       touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const target = e.target as HTMLElement | null;
       if (suppressTouchRef.current || touchPointersRef.current.size >= 2) {
+        if (panRef.current) {
+          panRef.current = null;
+          setPanning(false);
+        }
         e.preventDefault();
         e.stopPropagation();
+        if (touchPointersRef.current.size === 2) beginTouchPinch();
+        return;
       }
-      if (touchPointersRef.current.size === 2) beginTouchPinch();
+      if (touchPanMode && !target?.closest('button, a, input, textarea, select, [role="dialog"]')) {
+        const vp = viewportRef.current;
+        if (vp) {
+          e.preventDefault();
+          e.stopPropagation();
+          try {
+            vp.setPointerCapture(e.pointerId);
+          } catch {
+            /* ignore */
+          }
+          panRef.current = {
+            pointerId: e.pointerId,
+            startX: e.clientX,
+            startY: e.clientY,
+            scrollLeft: vp.scrollLeft,
+            scrollTop: vp.scrollTop,
+          };
+          setPanning(true);
+        }
+      }
       return;
     }
     if (e.button !== 1 && !(e.button === 0 && spaceHeldRef.current)) return;
@@ -813,6 +859,16 @@ function EditorPage() {
       }
       return;
     }
+    if (panRef.current && panRef.current.pointerId === e.pointerId) {
+      const vp = viewportRef.current;
+      if (vp) {
+        e.preventDefault();
+        e.stopPropagation();
+        vp.scrollLeft = panRef.current.scrollLeft - (e.clientX - panRef.current.startX);
+        vp.scrollTop = panRef.current.scrollTop - (e.clientY - panRef.current.startY);
+      }
+      return;
+    }
     if (suppressTouchRef.current) {
       e.preventDefault();
       e.stopPropagation();
@@ -824,6 +880,16 @@ function EditorPage() {
     const touch = touchPointersRef.current;
     touch.delete(e.pointerId);
     const wasSuppressed = suppressTouchRef.current;
+    if (panRef.current && panRef.current.pointerId === e.pointerId) {
+      const vp = viewportRef.current;
+      try {
+        if (vp?.hasPointerCapture(e.pointerId)) vp.releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      panRef.current = null;
+      setPanning(false);
+    }
     if (touch.size < 2 && pinchRef.current) {
       pinchRef.current = null;
       if (pinchFrameRef.current !== null) {
@@ -875,7 +941,9 @@ function EditorPage() {
 
   /** Switch tools; leaving the Select tool clears any active selection / paste placement. */
   const selectTool = useCallback((t: Tool) => {
+    setTouchPanMode(false);
     setTool(t);
+    setToolFlash((v) => v + 1);
     if (t !== 'select') {
       // Keep a pixel-set selection when switching to the wand so Shift/Alt clicks can add/subtract.
       const keepCells = t === 'wand' && selectionRef.current && isCellsSelection(selectionRef.current);
@@ -1477,7 +1545,7 @@ function EditorPage() {
       setImportPending(true);
       setImportError(null);
       try {
-        pushUndo(snapshotOf(cur));
+        pushUndo(snapshotOf(cur, 'Import image'));
         setSelection(null);
         setPasteMode(false);
         replaceStateAndSave(
@@ -2162,7 +2230,7 @@ function EditorPage() {
       },
     ],
     {
-      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen || shiftOpen),
+      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen || shiftOpen || commandOpen),
       ignoreInputs: true,
       preventDefault: false,
       stopPropagation: false,
@@ -2177,11 +2245,30 @@ function EditorPage() {
       setArrangeOpen(false);
       setViewOpen(false);
       setMoreOpen(false);
+      setCommandOpen(false);
       setHelpOpen(true);
     },
     {
-      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen || shiftOpen),
+      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen || shiftOpen || commandOpen),
       ignoreInputs: true,
+      conflictBehavior: 'allow',
+    },
+  );
+
+  useHotkey(
+    'Mod+K',
+    (e) => {
+      e.preventDefault();
+      setExportOpen(false);
+      setArrangeOpen(false);
+      setViewOpen(false);
+      setMoreOpen(false);
+      setContextMenu(null);
+      setCommandOpen((v) => !v);
+    },
+    {
+      enabled: !(resizeOpen || knitOpen || importOpen || shiftOpen),
+      ignoreInputs: false,
       conflictBehavior: 'allow',
     },
   );
@@ -2228,14 +2315,24 @@ function EditorPage() {
   const slug = doc.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'chart';
   const canUndo = undoRef.current.length > 0;
   const canRedo = redoRef.current.length > 0;
+  const nextUndoLabel = undoRef.current[undoRef.current.length - 1]?.label;
+  const nextRedoLabel = redoRef.current[redoRef.current.length - 1]?.label;
+  const undoTip = nextUndoLabel ? `Undo: ${nextUndoLabel} · ⌘Z` : 'Undo · ⌘Z';
+  const redoTip = nextRedoLabel ? `Redo: ${nextRedoLabel} · ⇧⌘Z` : 'Redo · ⇧⌘Z';
+  const otherCharts = (allChartsQuery.data?.charts ?? []).filter((c) => c.id !== doc.id);
+
+  const hoverColor = hoverCell
+    ? (() => {
+        const idx = doc.cells[hoverCell.row - 1]?.[hoverCell.col - 1] ?? -1;
+        return idx >= 0 ? (doc.palette[idx] ?? null) : null;
+      })()
+    : null;
 
   const hoverInfo = hoverCell
     ? (() => {
-        const idx = doc.cells[hoverCell.row - 1]?.[hoverCell.col - 1] ?? -1;
-        const color = idx >= 0 ? doc.palette[idx] : null;
         const rowLabel = gridRowLabel(hoverCell.row, doc.height, viewOptions.startRow);
         const colLabel = gridColLabel(hoverCell.col, doc.width, viewOptions.startCol);
-        return `Row ${rowLabel} · Col ${colLabel} — ${color ? `${color.name} (${color.symbol}) ${color.hex}` : 'empty'}`;
+        return `Row ${rowLabel} · Col ${colLabel} — ${hoverColor ? `${hoverColor.name} (${hoverColor.symbol}) ${hoverColor.hex}` : 'empty'}`;
       })()
     : 'Hover a cell to inspect it · Alt-click picks a color';
 
@@ -2321,6 +2418,31 @@ function EditorPage() {
     rect: 'Drag to draw a filled rectangle',
     eyedrop: 'Click a cell to pick its color',
   };
+
+  const mobileToolLabel: Record<Tool, string> = {
+    draw: 'Draw',
+    erase: 'Erase',
+    select: 'Select',
+    wand: 'Wand',
+    fill: 'Fill',
+    line: 'Line',
+    rect: 'Rect',
+    eyedrop: 'Pick',
+  };
+
+  const mobileToolHint: Record<Tool, string> = {
+    draw: 'Tap or drag · Pinch zooms',
+    erase: 'Tap or drag to clear',
+    select: cellsSel || rectSel ? 'Drag inside to move' : 'Drag box or tap numbers',
+    wand: 'Tap color to select all',
+    fill: 'Tap area to flood-fill',
+    line: 'Drag start to end',
+    rect: 'Drag opposite corners',
+    eyedrop: 'Tap stitch to sample',
+  };
+
+  const activeToolDef = TOOLS.find((t) => t.id === tool) ?? TOOLS[0]!;
+  const showColorDot = !touchPanMode && (tool === 'draw' || tool === 'fill' || tool === 'line' || tool === 'rect');
 
   const selW = rectSel ? rectSel.col2 - rectSel.col1 + 1 : 0;
   const selH = rectSel ? rectSel.row2 - rectSel.row1 + 1 : 0;
@@ -2718,10 +2840,10 @@ function EditorPage() {
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             {/* History cluster */}
             <div className="toolbar-group" role="group" aria-label="History">
-              <button type="button" onClick={handleUndo} disabled={!canUndo} className="icon-btn qtip" data-tip="Undo · ⌘Z" aria-label="Undo">
+              <button type="button" onClick={handleUndo} disabled={!canUndo} className="icon-btn qtip" data-tip={undoTip} aria-label={nextUndoLabel ? `Undo ${nextUndoLabel}` : 'Undo'}>
                 <Undo2 className="h-4 w-4" />
               </button>
-              <button type="button" onClick={handleRedo} disabled={!canRedo} className="icon-btn qtip" data-tip="Redo · ⇧⌘Z" aria-label="Redo">
+              <button type="button" onClick={handleRedo} disabled={!canRedo} className="icon-btn qtip" data-tip={redoTip} aria-label={nextRedoLabel ? `Redo ${nextRedoLabel}` : 'Redo'}>
                 <Redo2 className="h-4 w-4" />
               </button>
               <button
@@ -2738,6 +2860,28 @@ function EditorPage() {
               </button>
             </div>
 
+            {/* Quick actions (Cmd/Ctrl+K) — icon on tablet, badge on lg, full label on xl */}
+            <button
+              type="button"
+              onClick={() => {
+                setExportOpen(false);
+                setArrangeOpen(false);
+                setViewOpen(false);
+                setMoreOpen(false);
+                setContextMenu(null);
+                setCommandOpen(true);
+              }}
+              className="hidden h-9 shrink-0 touch-manipulation items-center gap-1.5 rounded-xl border border-line-strong bg-white px-2 text-xs font-semibold text-ink-soft transition active:scale-95 hover:border-teal/50 hover:text-ink sm:inline-flex lg:px-2.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+              title="Quick actions (⌘K / Ctrl+K)"
+              aria-label="Open quick actions"
+            >
+              <Search className="h-3.5 w-3.5 text-teal" />
+              <span className="hidden xl:inline">Actions</span>
+              <kbd className="hidden rounded border border-line bg-paper px-1 py-0.5 font-mono text-[9.5px] font-bold text-ink-soft lg:inline">
+                ⌘K
+              </kbd>
+            </button>
+
             {/* Studio / preview cluster */}
             <div className="toolbar-group hidden sm:inline-flex" role="group" aria-label="Inspect and previews">
               <button type="button" onClick={() => setInstructionsOpen(true)} className="icon-btn qtip" data-tip="Written instructions" aria-label="Written instructions">
@@ -2751,10 +2895,14 @@ function EditorPage() {
                 onClick={() => {
                   const next = !livePreviewOpen;
                   setLivePreview(next);
+                  // On landscape tablets (lg–xl) keep Live preview and Details mutually exclusive for canvas room.
+                  if (next && typeof window !== 'undefined' && window.innerWidth < 1280) {
+                    setShowPanel(false);
+                  }
                   window.setTimeout(() => fitToScreen(), 90);
                 }}
                 className={cn(
-                  'icon-btn qtip hidden xl:inline-flex',
+                  'icon-btn qtip hidden touch-manipulation lg:inline-flex',
                   livePreviewOpen && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark',
                 )}
                 data-tip={livePreviewOpen ? 'Hide live preview' : 'Show live preview'}
@@ -2772,7 +2920,7 @@ function EditorPage() {
                   setViewOpen(false);
                   setMoreOpen(false);
                 }}
-                className="icon-btn qtip"
+                className="icon-btn qtip touch-manipulation"
                 data-tip="Knit preview"
                 aria-label="Knit preview"
               >
@@ -2781,7 +2929,7 @@ function EditorPage() {
               <button
                 type="button"
                 onClick={() => setHelpOpen(true)}
-                className="icon-btn qtip hidden lg:inline-flex"
+                className="icon-btn qtip hidden touch-manipulation lg:inline-flex"
                 data-tip="Keyboard shortcuts · ?"
                 aria-label="Keyboard shortcuts"
               >
@@ -2789,8 +2937,14 @@ function EditorPage() {
               </button>
               <button
                 type="button"
-                onClick={() => setShowPanel((v) => !v)}
-                className={cn('icon-btn qtip', showPanel && 'bg-cream text-ink shadow-xs hover:bg-white')}
+                onClick={() => {
+                  const next = !showPanel;
+                  setShowPanel(next);
+                  if (next && typeof window !== 'undefined' && window.innerWidth >= 1024 && window.innerWidth < 1280) {
+                    setLivePreview(false);
+                  }
+                }}
+                className={cn('icon-btn qtip touch-manipulation', showPanel && 'bg-cream text-ink shadow-xs hover:bg-white')}
                 data-tip={showPanel ? 'Hide details panel' : 'Show details panel'}
                 aria-label="Toggle details panel"
                 aria-pressed={showPanel}
@@ -2942,6 +3096,14 @@ function EditorPage() {
                     className="animate-pop fixed inset-x-2 top-16 z-40 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop"
                   >
                     <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Studio</div>
+                    <ArrangeItem
+                      icon={Search}
+                      label="Quick actions & switch chart…"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        setCommandOpen(true);
+                      }}
+                    />
                     <Link
                       to="/make/$chartId"
                       params={{ chartId: doc.id }}
@@ -3308,51 +3470,79 @@ function EditorPage() {
       {/* Editor body */}
       <div className="relative flex min-h-0 flex-1">
         {/* Left tools (tablet / desktop) */}
-        <div className="hidden w-[56px] shrink-0 flex-col items-center gap-0.5 border-r border-line bg-cream py-2 sm:flex" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
+        <div className="hidden w-[58px] shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r border-line bg-cream py-2 thin-scroll sm:flex lg:w-[56px]" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
           {/* Active color preview chip */}
           <button
             type="button"
             onClick={() => selectTool('draw')}
             data-tip={`Active color: ${currentColor.name} · Draw (B)`}
             aria-label={`Active color ${currentColor.name}`}
-            className="qtip qtip-right mb-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-ink/25 shadow-xs transition hover:scale-105 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+            className="qtip qtip-right mb-0.5 flex h-8 w-8 shrink-0 touch-manipulation items-center justify-center rounded-xl border border-ink/25 shadow-xs transition active:scale-95 hover:scale-105 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
             style={{ backgroundColor: currentColor.hex }}
           />
-          <span className="my-0.5 h-px w-7 bg-line" aria-hidden="true" />
+          <span className="my-0.5 h-px w-7 shrink-0 bg-line" aria-hidden="true" />
 
           {/* Painting & drawing tools */}
-          {TOOLS.filter((t) => t.id !== 'select' && t.id !== 'wand').map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => selectTool(t.id)}
-              data-tip={`${t.label} · ${t.key}`}
-              aria-label={t.label}
-              aria-pressed={tool === t.id}
-              className={cn('tool-btn h-9 w-9 qtip qtip-right', tool === t.id && 'tool-btn-active')}
-            >
-              <t.icon className="h-[17px] w-[17px]" strokeWidth={2.1} />
-            </button>
-          ))}
+          {TOOLS.filter((t) => t.id !== 'select' && t.id !== 'wand').map((t) => {
+            const isSelected = !touchPanMode && tool === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => selectTool(t.id)}
+                data-tip={`${t.label} · ${t.key}`}
+                aria-label={t.label}
+                aria-pressed={isSelected}
+                className={cn(
+                  'tool-btn h-9 w-9 shrink-0 touch-manipulation active:scale-95 qtip qtip-right',
+                  isSelected && 'tool-btn-active',
+                )}
+              >
+                <t.icon className="h-[17px] w-[17px]" strokeWidth={isSelected ? 2.35 : 2.1} />
+              </button>
+            );
+          })}
 
-          <span className="my-0.5 h-px w-7 bg-line" aria-hidden="true" />
+          <span className="my-0.5 h-px w-7 shrink-0 bg-line" aria-hidden="true" />
 
-          {/* Selection tools */}
-          {TOOLS.filter((t) => t.id === 'select' || t.id === 'wand').map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => selectTool(t.id)}
-              data-tip={`${t.label} · ${t.key}`}
-              aria-label={t.label}
-              aria-pressed={tool === t.id}
-              className={cn('tool-btn h-9 w-9 qtip qtip-right', tool === t.id && 'tool-btn-active')}
-            >
-              <t.icon className="h-[17px] w-[17px]" strokeWidth={2.1} />
-            </button>
-          ))}
+          {/* Selection & Pan tools */}
+          {TOOLS.filter((t) => t.id === 'select' || t.id === 'wand').map((t) => {
+            const isSelected = !touchPanMode && tool === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => selectTool(t.id)}
+                data-tip={`${t.label} · ${t.key}`}
+                aria-label={t.label}
+                aria-pressed={isSelected}
+                className={cn(
+                  'tool-btn h-9 w-9 shrink-0 touch-manipulation active:scale-95 qtip qtip-right',
+                  isSelected && 'tool-btn-active',
+                )}
+              >
+                <t.icon className="h-[17px] w-[17px]" strokeWidth={isSelected ? 2.35 : 2.1} />
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => {
+              setTouchPanMode((v) => !v);
+              setToolFlash((v) => v + 1);
+            }}
+            data-tip={touchPanMode ? 'Exit Pan mode' : 'Pan canvas (1-finger drag)'}
+            aria-label={touchPanMode ? 'Exit pan mode' : 'Pan canvas with one finger'}
+            aria-pressed={touchPanMode}
+            className={cn(
+              'tool-btn h-9 w-9 shrink-0 touch-manipulation active:scale-95 qtip qtip-right',
+              touchPanMode && 'border-teal bg-teal text-white shadow-[0_2px_0_#14504b] hover:bg-teal-dark hover:text-white',
+            )}
+          >
+            <Hand className="h-[17px] w-[17px]" strokeWidth={touchPanMode ? 2.35 : 2.1} />
+          </button>
 
-          <span className="my-0.5 h-px w-7 bg-line" aria-hidden="true" />
+          <span className="my-0.5 h-px w-7 shrink-0 bg-line" aria-hidden="true" />
 
           {/* Live mirror symmetry toggles */}
           <button
@@ -3362,7 +3552,7 @@ function EditorPage() {
             aria-label="Mirror draw left and right"
             aria-pressed={symmetry.horizontal}
             className={cn(
-              'tool-btn h-8 w-9 qtip qtip-right',
+              'tool-btn h-8 w-9 shrink-0 touch-manipulation active:scale-95 qtip qtip-right',
               symmetry.horizontal && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark',
             )}
           >
@@ -3375,7 +3565,7 @@ function EditorPage() {
             aria-label="Mirror draw top and bottom"
             aria-pressed={symmetry.vertical}
             className={cn(
-              'tool-btn h-8 w-9 qtip qtip-right',
+              'tool-btn h-8 w-9 shrink-0 touch-manipulation active:scale-95 qtip qtip-right',
               symmetry.vertical && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark',
             )}
           >
@@ -3383,12 +3573,12 @@ function EditorPage() {
           </button>
 
           {/* Bottom canvas controls */}
-          <div className="mt-auto flex flex-col items-center gap-0.5 pt-1">
+          <div className="mt-auto flex shrink-0 flex-col items-center gap-0.5 pt-1">
             <span className="my-0.5 h-px w-7 bg-line" aria-hidden="true" />
             <button
               type="button"
               onClick={() => updateViewOptions({ showGrid: !viewOptions.showGrid })}
-              className={cn('tool-btn h-8 w-9 qtip qtip-right', viewOptions.showGrid && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark')}
+              className={cn('tool-btn h-8 w-9 touch-manipulation active:scale-95 qtip qtip-right', viewOptions.showGrid && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark')}
               data-tip={viewOptions.showGrid ? 'Hide grid lines' : 'Show grid lines'}
               aria-label="Toggle grid lines"
               aria-pressed={viewOptions.showGrid}
@@ -3398,7 +3588,7 @@ function EditorPage() {
             <button
               type="button"
               onClick={() => setShowSymbols((v) => !v)}
-              className={cn('tool-btn h-8 w-9 qtip qtip-right', showSymbols && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark')}
+              className={cn('tool-btn h-8 w-9 touch-manipulation active:scale-95 qtip qtip-right', showSymbols && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark')}
               data-tip={showSymbols ? 'Hide symbols' : 'Show symbols'}
               aria-label="Toggle symbols"
               aria-pressed={showSymbols}
@@ -3406,19 +3596,19 @@ function EditorPage() {
               <Type className="h-[16px] w-[16px]" strokeWidth={2.2} />
             </button>
             <span className="my-0.5 h-px w-7 bg-line" aria-hidden="true" />
-            <button type="button" onClick={() => zoom(1)} className="tool-btn h-7 w-9 qtip qtip-right" data-tip="Zoom in · +" aria-label="Zoom in">
+            <button type="button" onClick={() => zoom(1)} className="tool-btn h-7 w-9 touch-manipulation active:scale-95 qtip qtip-right" data-tip="Zoom in · +" aria-label="Zoom in">
               <ZoomIn className="h-[15px] w-[15px]" strokeWidth={2.1} />
             </button>
             <button
               type="button"
               onClick={fitToScreen}
-              className="qtip qtip-right flex h-5 w-11 items-center justify-center rounded-md text-[10px] font-semibold text-ink-soft tabular-nums transition hover:bg-ink/7 hover:text-ink cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+              className="qtip qtip-right flex h-5 w-11 touch-manipulation items-center justify-center rounded-md text-[10px] font-semibold text-ink-soft tabular-nums transition active:scale-95 hover:bg-ink/7 hover:text-ink cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
               data-tip="Fit to screen · 0"
               aria-label={`Zoom ${Math.round((cellSize / 28) * 100)}%, click to fit to screen`}
             >
               {Math.round((cellSize / 28) * 100)}%
             </button>
-            <button type="button" onClick={() => zoom(-1)} className="tool-btn h-7 w-9 qtip qtip-right" data-tip="Zoom out · −" aria-label="Zoom out">
+            <button type="button" onClick={() => zoom(-1)} className="tool-btn h-7 w-9 touch-manipulation active:scale-95 qtip qtip-right" data-tip="Zoom out · −" aria-label="Zoom out">
               <ZoomOut className="h-[15px] w-[15px]" strokeWidth={2.1} />
             </button>
           </div>
@@ -3442,8 +3632,8 @@ function EditorPage() {
             ref={viewportRef}
             className={cn(
               'editor-bg overscroll-contain relative min-h-0 flex-1 touch-none overflow-auto',
-              spaceHeld && 'select-none',
-              spaceHeld && !panning && '[&_canvas]:!cursor-grab',
+              (spaceHeld || touchPanMode) && 'select-none',
+              (spaceHeld || touchPanMode) && !panning && '[&_canvas]:!cursor-grab',
               panning && '[&_canvas]:!cursor-grabbing',
             )}
             onPointerDownCapture={handleViewportPointerDownCapture}
@@ -3517,6 +3707,52 @@ function EditorPage() {
             </div>
           )}
 
+          {/* Locked / hidden active layer safety banner */}
+          {!pasteMode && (activeLayer.locked || !activeLayer.visible) && (
+            <div className="pointer-events-none sticky top-3 z-10 flex items-start justify-center px-3" style={{ height: 0 }}>
+              <div
+                role="status"
+                className={cn(
+                  'card pointer-events-auto flex max-w-full items-center gap-2.5 rounded-2xl border px-3.5 py-2 text-xs font-semibold shadow-pop',
+                  activeLayer.locked
+                    ? 'border-coral/40 bg-coral-soft text-coral-dark'
+                    : 'border-butter bg-butter-soft text-[#7a580c]',
+                )}
+              >
+                {activeLayer.locked ? (
+                  <Lock className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <EyeOff className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span className="truncate">
+                  Layer “{activeLayer.name}” is {activeLayer.locked && !activeLayer.visible ? 'locked & hidden' : activeLayer.locked ? 'locked' : 'hidden'}
+                </span>
+                {activeLayer.locked && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      applyOpsAndSave([{ type: 'layerUpdate', id: activeLayer.id, locked: false }], `Unlock ${activeLayer.name}`)
+                    }
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white px-2 py-1 text-[11px] font-bold text-coral-dark shadow-xs transition hover:bg-cream cursor-pointer"
+                  >
+                    <Unlock className="h-3 w-3" /> Unlock
+                  </button>
+                )}
+                {!activeLayer.visible && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      applyOpsAndSave([{ type: 'layerUpdate', id: activeLayer.id, visible: true }], `Show ${activeLayer.name}`)
+                    }
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white px-2 py-1 text-[11px] font-bold text-[#7a580c] shadow-xs transition hover:bg-cream cursor-pointer"
+                  >
+                    <Eye className="h-3 w-3" /> Show
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Paste placement banner */}
           {pasteMode && clipboard && (
             <div className="pointer-events-none sticky top-3 z-10 flex items-start justify-center px-3" style={{ height: 0 }}>
@@ -3586,28 +3822,107 @@ function EditorPage() {
           )}
           </div>
 
-          {/* Mobile bottom toolbox — fixed at the bottom, two non-scrolling rows with comfortable tap targets */}
+          {/* Mobile bottom toolbox — active tool feedback strip, tactile tool row, and palette rail */}
           <div
-            className="flex shrink-0 flex-col gap-1 border-t border-line bg-cream px-1.5 py-1.5 sm:hidden"
-            style={{ paddingBottom: 'max(0.375rem, env(safe-area-inset-bottom))' }}
+            className="flex shrink-0 flex-col gap-1.5 border-t border-line bg-cream px-2 py-1.5 sm:hidden"
+            style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}
           >
+            {/* Always-visible active tool & gesture hint strip */}
+            <div
+              className="flex items-center gap-2 rounded-xl border border-line/80 bg-white/85 px-2 py-1 shadow-xs"
+              aria-live="polite"
+            >
+              <span
+                key={touchPanMode ? 'pan' : `${tool}-${toolFlash}`}
+                className={cn(
+                  'inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-0.5 text-[11px] font-bold transition-transform',
+                  touchPanMode
+                    ? 'bg-teal-soft text-teal-dark ring-1 ring-teal/35'
+                    : 'bg-ink text-cream ring-1 ring-ink/10',
+                )}
+              >
+                {touchPanMode ? (
+                  <>
+                    <Hand className="h-3 w-3 shrink-0" strokeWidth={2.3} />
+                    <span>Pan</span>
+                  </>
+                ) : (
+                  <>
+                    <activeToolDef.icon className="h-3 w-3 shrink-0" strokeWidth={2.3} />
+                    <span>{mobileToolLabel[tool]}</span>
+                    {showColorDot && (
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/75 shadow-xs"
+                        style={{ background: currentColor.hex }}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </>
+                )}
+              </span>
+              <span
+                className={cn(
+                  'min-w-0 flex-1 truncate text-[11px] font-medium',
+                  !touchPanMode && activeLayer.locked ? 'text-coral-dark' : 'text-ink-soft',
+                )}
+              >
+                {touchPanMode
+                  ? 'Drag to move · Pinch zooms'
+                  : pasteMode
+                    ? 'Tap a stitch to paste'
+                    : activeLayer.locked
+                      ? 'Layer locked · tap Unlock above'
+                      : mobileToolHint[tool]}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setTouchPanMode((v) => !v);
+                  setToolFlash((v) => v + 1);
+                }}
+                aria-pressed={touchPanMode}
+                aria-label={touchPanMode ? 'Exit pan mode' : 'Pan canvas with one finger'}
+                className={cn(
+                  'inline-flex h-7 shrink-0 touch-manipulation items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition active:scale-95 cursor-pointer',
+                  touchPanMode
+                    ? 'border-teal bg-teal text-white shadow-xs'
+                    : 'border-line bg-paper text-ink hover:bg-cream',
+                )}
+              >
+                <Hand className="h-3.5 w-3.5" strokeWidth={2.2} />
+                <span>{touchPanMode ? 'Done' : 'Pan'}</span>
+              </button>
+            </div>
+
             <div className="grid grid-cols-10 items-center gap-0.5">
-              {TOOLS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => selectTool(t.id)}
-                  aria-label={t.label}
-                  aria-pressed={tool === t.id}
-                  className={cn('tool-btn h-10 w-full min-w-0 rounded-lg px-0', tool === t.id && 'tool-btn-active')}
-                >
-                  <t.icon className="h-[17px] w-[17px]" strokeWidth={2.1} />
-                </button>
-              ))}
+              {TOOLS.map((t) => {
+                const isSelected = !touchPanMode && tool === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => selectTool(t.id)}
+                    aria-label={t.label}
+                    aria-pressed={isSelected}
+                    className={cn(
+                      'tool-btn relative h-10 w-full min-w-0 touch-manipulation rounded-xl px-0 transition active:scale-95',
+                      isSelected && 'tool-btn-active ring-2 ring-coral/35',
+                    )}
+                  >
+                    <t.icon className="h-[18px] w-[18px]" strokeWidth={isSelected ? 2.4 : 2.05} />
+                    {isSelected && (
+                      <span
+                        className="absolute bottom-1 h-1 w-1 rounded-full bg-coral"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                );
+              })}
               <button
                 type="button"
                 onClick={fitToScreen}
-                className="tool-btn h-10 w-full min-w-0 rounded-lg px-0"
+                className="tool-btn h-10 w-full min-w-0 touch-manipulation rounded-xl px-0 transition active:scale-95"
                 aria-label="Fit to screen"
               >
                 <Maximize2 className="h-[17px] w-[17px]" strokeWidth={2.1} />
@@ -3615,7 +3930,10 @@ function EditorPage() {
               <button
                 type="button"
                 onClick={() => setShowSymbols((v) => !v)}
-                className={cn('tool-btn h-10 w-full min-w-0 rounded-lg px-0', showSymbols && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark')}
+                className={cn(
+                  'tool-btn h-10 w-full min-w-0 touch-manipulation rounded-xl px-0 transition active:scale-95',
+                  showSymbols && 'bg-teal-soft text-teal-dark ring-1 ring-teal/30 hover:bg-teal-soft hover:text-teal-dark',
+                )}
                 aria-label="Toggle symbols"
                 aria-pressed={showSymbols}
               >
@@ -3635,9 +3953,9 @@ function EditorPage() {
           </div>
         </div>
 
-        {/* Docked live knit preview — updates as you draw */}
+        {/* Docked live knit preview — updates as you draw (lg+ landscape tablets & desktops) */}
         {livePreviewOpen && (
-          <div className="hidden xl:flex">
+          <div className={cn('hidden lg:flex', showPanel && 'lg:hidden xl:flex')}>
             <LivePreviewPane
               doc={previewDoc}
               garment={knitGarment}
@@ -3660,14 +3978,14 @@ function EditorPage() {
               onClick={() => setShowPanel(false)}
               aria-hidden="true"
             />
-            <aside className="thin-scroll absolute top-0 right-0 bottom-0 z-20 w-[min(312px,90vw)] shrink-0 overflow-y-auto border-l border-line bg-cream shadow-pop lg:static lg:z-auto lg:w-[300px] lg:shadow-none">
+            <aside className="thin-scroll absolute top-0 right-0 bottom-0 z-20 w-[min(320px,90vw)] shrink-0 overflow-y-auto border-l border-line bg-cream shadow-pop [-webkit-overflow-scrolling:touch] sm:w-[344px] lg:static lg:z-auto lg:w-[300px] lg:shadow-none">
               <div className="flex items-center justify-between border-b border-line px-3 py-2 lg:hidden">
-                <span className="text-[12px] font-semibold text-ink">Chart details</span>
+                <span className="text-[12.5px] font-semibold text-ink">Chart details</span>
                 <button
                   type="button"
                   onClick={() => setShowPanel(false)}
                   aria-label="Close details panel"
-                  className="flex h-7 w-7 items-center justify-center rounded-lg text-ink-soft transition hover:bg-ink/7 hover:text-ink cursor-pointer"
+                  className="flex h-9 w-9 touch-manipulation items-center justify-center rounded-xl text-ink-soft transition active:scale-95 hover:bg-ink/7 hover:text-ink cursor-pointer"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -3713,21 +4031,63 @@ function EditorPage() {
 
       {/* Status bar */}
       <footer className="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-line bg-cream px-3 text-[11px] font-medium text-ink-soft">
-        <span className="truncate">
+        <span className="flex min-w-0 items-center gap-1.5 truncate">
+          <span
+            className={cn(
+              'hidden shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-bold sm:inline-flex',
+              touchPanMode ? 'bg-teal text-white' : 'bg-ink text-cream',
+            )}
+          >
+            {touchPanMode ? (
+              <>
+                <Hand className="h-2.5 w-2.5 shrink-0" strokeWidth={2.4} />
+                <span>Pan</span>
+              </>
+            ) : (
+              <>
+                <activeToolDef.icon className="h-2.5 w-2.5 shrink-0" strokeWidth={2.4} />
+                <span>{mobileToolLabel[tool]}</span>
+                {showColorDot && (
+                  <span
+                    className="h-2 w-2 shrink-0 rounded-full border border-white/75"
+                    style={{ backgroundColor: currentColor.hex }}
+                    aria-hidden="true"
+                  />
+                )}
+              </>
+            )}
+          </span>
           {rectSel ? (
-            <span>
+            <span className="truncate">
               <span className="font-semibold text-ink">Selection</span> · {selW} × {selH} · r{gridRowLabel(rectSel.row1, doc.height, viewOptions.startRow)} c{gridColLabel(rectSel.col1, doc.width, viewOptions.startCol)} → r{gridRowLabel(rectSel.row2, doc.height, viewOptions.startRow)} c{gridColLabel(rectSel.col2, doc.width, viewOptions.startCol)}
             </span>
           ) : cellsSel ? (
-            <span>
+            <span className="truncate">
               <span className="font-semibold text-ink">Selection</span> · {cellsSel.cells.length} cells{cellsSel.label ? ` · ${cellsSel.label}` : ''}
             </span>
           ) : (
-            hoverInfo
+            <span className="flex min-w-0 items-center gap-1.5 truncate">
+              {hoverCell && (
+                <span
+                  className={cn(
+                    'inline-block h-3 w-3 shrink-0 rounded-[3px] border',
+                    hoverColor ? 'border-ink/25' : 'border-dashed border-ink/35 bg-white',
+                  )}
+                  style={hoverColor ? { backgroundColor: hoverColor.hex } : undefined}
+                  aria-hidden="true"
+                />
+              )}
+              <span className="truncate">{hoverInfo}</span>
+            </span>
           )}
-          <span className="hidden text-ink-soft/60 md:inline"> · {toolHint[tool]}</span>
+          <span className="hidden truncate text-ink-soft/70 md:inline xl:hidden">
+            {' '}· {touchPanMode ? 'Drag to move · Pinch zooms' : mobileToolHint[tool]}
+          </span>
+          <span className="hidden truncate text-ink-soft/60 xl:inline">
+            {' '}· {touchPanMode ? 'Drag to move the canvas · Pinch to zoom · Pick any tool to exit Pan' : toolHint[tool]}
+          </span>
         </span>
-        <span className="hidden shrink-0 items-center gap-2.5 sm:flex">
+        <span className="hidden shrink-0 items-center gap-2 sm:flex">
           {(symmetry.horizontal || symmetry.vertical) && (
             <>
               <span className="font-semibold text-teal-dark">
@@ -3740,25 +4100,46 @@ function EditorPage() {
               <span className="text-ink-soft/40">·</span>
             </>
           )}
-          <span title="Active layer">layer {activeLayer.name}</span>
+          <button
+            type="button"
+            onClick={() => setShowPanel(true)}
+            title="Open layers in chart details"
+            className={cn(
+              'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition cursor-pointer',
+              activeLayer.locked
+                ? 'bg-coral-soft font-bold text-coral-dark'
+                : !activeLayer.visible
+                  ? 'bg-butter-soft font-bold text-[#7a580c]'
+                  : 'hover:bg-paper hover:text-ink',
+            )}
+          >
+            {activeLayer.locked && <Lock className="h-2.5 w-2.5" />}
+            {!activeLayer.visible && <EyeOff className="h-2.5 w-2.5" />}
+            <span>{activeLayer.name}</span>
+          </button>
           <span className="text-ink-soft/40">·</span>
-          <span>
+          <span className="tabular-nums">
             {doc.width}×{doc.height}
           </span>
           {finishedSize && (
             <>
               <span className="text-ink-soft/40">·</span>
-              <span className="font-semibold text-teal-dark">{formatFinishedSize(finishedSize)}</span>
+              <span className="font-semibold text-teal-dark tabular-nums">{formatFinishedSize(finishedSize)}</span>
             </>
           )}
           <span className="text-ink-soft/40">·</span>
-          <span>{stats.totalStitches} stitches</span>
+          <span className="tabular-nums">{stats.totalStitches} sts</span>
+          <span className="hidden text-ink-soft/40 md:inline">·</span>
+          <button
+            type="button"
+            onClick={fitToScreen}
+            title="Fit chart to screen (0)"
+            className="hidden rounded px-1 py-0.5 font-semibold tabular-nums transition hover:bg-paper hover:text-ink md:inline cursor-pointer"
+          >
+            {cellSize}px
+          </button>
           <span className="text-ink-soft/40">·</span>
-          <span>{stats.colorsUsed} colors</span>
-          <span className="text-ink-soft/40">·</span>
-          <span>cell {cellSize}px</span>
-          <span className="text-ink-soft/40">·</span>
-          <span>v{doc.version}</span>
+          <span className="tabular-nums">v{doc.version}</span>
         </span>
       </footer>
 
@@ -3839,6 +4220,281 @@ function EditorPage() {
         subtitle={contextMenuSubtitle}
         entries={contextMenuEntries}
         onClose={() => setContextMenu(null)}
+      />
+      <CommandPalette
+        open={commandOpen}
+        onClose={() => setCommandOpen(false)}
+        items={(() => {
+          const list: CommandItem[] = [
+            // Tools
+            ...TOOLS.map((t) => ({
+              id: `tool-${t.id}`,
+              group: 'Tools',
+              label: t.label,
+              icon: t.icon,
+              shortcut: t.key,
+              active: tool === t.id,
+              onSelect: () => selectTool(t.id),
+            })),
+            // Studio & previews
+            {
+              id: 'nav-make',
+              group: 'Studio & previews',
+              label: 'Open Make mode',
+              description: 'Follow-along row, column & diagonal tracker',
+              icon: Hand,
+              keywords: 'track row progress knit crochet',
+              onSelect: () => void navigate({ to: '/make/$chartId', params: { chartId: doc.id } }),
+            },
+            {
+              id: 'open-knit',
+              group: 'Studio & previews',
+              label: 'Open Knit preview modal',
+              description: 'Full sweater & beanie mockup with 6 placements',
+              icon: Shirt,
+              keywords: 'sweater beanie hem yoke pocket',
+              onSelect: () => setKnitOpen(true),
+            },
+            {
+              id: 'toggle-live-knit',
+              group: 'Studio & previews',
+              label: livePreviewOpen ? 'Hide live knit preview pane' : 'Show live knit preview pane',
+              icon: Eye,
+              active: livePreviewOpen,
+              onSelect: () => {
+                setLivePreview(!livePreviewOpen);
+                window.setTimeout(() => fitToScreen(), 90);
+              },
+            },
+            {
+              id: 'open-instructions',
+              group: 'Studio & previews',
+              label: 'Written instructions',
+              icon: FileText,
+              onSelect: () => setInstructionsOpen(true),
+            },
+            {
+              id: 'open-check',
+              group: 'Studio & previews',
+              label: 'Pattern check',
+              icon: ListChecks,
+              keywords: 'stitch balance validate',
+              onSelect: () => setCheckOpen(true),
+            },
+            {
+              id: 'open-export',
+              group: 'Studio & previews',
+              label: 'Export chart & split pages…',
+              icon: Download,
+              keywords: 'png svg pdf xlsx docx html offline',
+              onSelect: () => setExportDialogOpen(true),
+            },
+            {
+              id: 'open-history',
+              group: 'Studio & previews',
+              label: 'Version history',
+              icon: History,
+              onSelect: () => setHistoryOpen(true),
+            },
+            // View & guides
+            {
+              id: 'view-fit',
+              group: 'View & guides',
+              label: 'Fit chart to screen',
+              icon: Maximize2,
+              shortcut: '0',
+              onSelect: fitToScreen,
+            },
+            {
+              id: 'view-symbols',
+              group: 'View & guides',
+              label: showSymbols ? 'Hide symbols' : 'Show symbols',
+              icon: Type,
+              active: showSymbols,
+              onSelect: () => setShowSymbols((v) => !v),
+            },
+            {
+              id: 'view-grid',
+              group: 'View & guides',
+              label: viewOptions.showGrid ? 'Hide grid lines' : 'Show grid lines',
+              icon: Grid3x3,
+              active: viewOptions.showGrid,
+              onSelect: () => updateViewOptions({ showGrid: !viewOptions.showGrid }),
+            },
+            {
+              id: 'view-guide',
+              group: 'View & guides',
+              label: viewOptions.showCrosshair ? 'Hide row & column guide' : 'Show row & column guide',
+              icon: Ruler,
+              active: viewOptions.showCrosshair,
+              onSelect: () => updateViewOptions({ showCrosshair: !viewOptions.showCrosshair }),
+            },
+            {
+              id: 'mirror-h',
+              group: 'View & guides',
+              label: symmetry.horizontal ? 'Turn off mirror L↔R' : 'Enable mirror L↔R symmetry',
+              icon: FlipHorizontal2,
+              active: symmetry.horizontal,
+              onSelect: () => setSymmetry((s) => ({ ...s, horizontal: !s.horizontal })),
+            },
+            {
+              id: 'mirror-v',
+              group: 'View & guides',
+              label: symmetry.vertical ? 'Turn off mirror T↕B' : 'Enable mirror T↕B symmetry',
+              icon: FlipVertical2,
+              active: symmetry.vertical,
+              onSelect: () => setSymmetry((s) => ({ ...s, vertical: !s.vertical })),
+            },
+            {
+              id: 'toggle-panel',
+              group: 'View & guides',
+              label: showPanel ? 'Hide chart details panel' : 'Show chart details panel',
+              icon: PanelRight,
+              active: showPanel,
+              onSelect: () => setShowPanel((v) => !v),
+            },
+            // Arrange & layers
+            {
+              id: 'arrange-flip-h',
+              group: 'Arrange & layers',
+              label: 'Mirror whole chart horizontally',
+              icon: FlipHorizontal2,
+              onSelect: () => applyOpsAndSave([{ type: 'flip', axis: 'horizontal' }], 'Mirror horizontal'),
+            },
+            {
+              id: 'arrange-flip-v',
+              group: 'Arrange & layers',
+              label: 'Mirror whole chart vertically',
+              icon: FlipVertical2,
+              onSelect: () => applyOpsAndSave([{ type: 'flip', axis: 'vertical' }], 'Mirror vertical'),
+            },
+            {
+              id: 'arrange-rot-ccw',
+              group: 'Arrange & layers',
+              label: 'Rotate whole chart left',
+              icon: RotateCcw,
+              onSelect: () => {
+                setSelection(null);
+                applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'ccw', allLayers: true }], 'Rotate left');
+              },
+            },
+            {
+              id: 'arrange-rot-cw',
+              group: 'Arrange & layers',
+              label: 'Rotate whole chart right',
+              icon: RotateCw,
+              onSelect: () => {
+                setSelection(null);
+                applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'cw', allLayers: true }], 'Rotate right');
+              },
+            },
+            {
+              id: 'arrange-shift',
+              group: 'Arrange & layers',
+              label: 'Move whole chart…',
+              icon: Move,
+              onSelect: () => setShiftOpen(true),
+            },
+            {
+              id: 'arrange-resize',
+              group: 'Arrange & layers',
+              label: 'Canvas size & borders…',
+              icon: Scaling,
+              onSelect: () => setResizeOpen(true),
+            },
+            {
+              id: 'arrange-import',
+              group: 'Arrange & layers',
+              label: 'Import from image…',
+              icon: ImageIcon,
+              onSelect: () => {
+                setImportError(null);
+                setImportPending(false);
+                setImportOpen(true);
+              },
+            },
+            {
+              id: 'layer-add',
+              group: 'Arrange & layers',
+              label: 'Add blank layer',
+              icon: Plus,
+              onSelect: () => applyOpsAndSave([{ type: 'layerAdd', name: `Layer ${resolvedLayers.layers.length + 1}` }], 'Add layer'),
+            },
+            {
+              id: 'layer-lock',
+              group: 'Arrange & layers',
+              label: activeLayer.locked ? `Unlock layer “${activeLayer.name}”` : `Lock layer “${activeLayer.name}”`,
+              icon: activeLayer.locked ? Unlock : Lock,
+              onSelect: () => applyOpsAndSave([{ type: 'layerUpdate', id: activeLayer.id, locked: !activeLayer.locked }], activeLayer.locked ? `Unlock ${activeLayer.name}` : `Lock ${activeLayer.name}`),
+            },
+            {
+              id: 'layer-vis',
+              group: 'Arrange & layers',
+              label: activeLayer.visible ? `Hide layer “${activeLayer.name}”` : `Show layer “${activeLayer.name}”`,
+              icon: activeLayer.visible ? EyeOff : Eye,
+              onSelect: () => applyOpsAndSave([{ type: 'layerUpdate', id: activeLayer.id, visible: !activeLayer.visible }], activeLayer.visible ? `Hide ${activeLayer.name}` : `Show ${activeLayer.name}`),
+            },
+            // Help & agent
+            {
+              id: 'copy-agent',
+              group: 'Help',
+              label: 'Copy agent prompt',
+              icon: Sparkles,
+              onSelect: () => void copyAgentPrompt(),
+            },
+            {
+              id: 'open-shortcuts',
+              group: 'Help',
+              label: 'Keyboard shortcuts',
+              icon: Keyboard,
+              shortcut: '?',
+              onSelect: () => setHelpOpen(true),
+            },
+            {
+              id: 'nav-features',
+              group: 'Help',
+              label: 'Open interactive feature guide',
+              icon: BookOpen,
+              onSelect: () => void navigate({ to: '/features' }),
+            },
+            ...(canUndo
+              ? [
+                  {
+                    id: 'hist-undo',
+                    group: 'History',
+                    label: nextUndoLabel ? `Undo: ${nextUndoLabel}` : 'Undo last edit',
+                    icon: Undo2,
+                    shortcut: '⌘Z',
+                    onSelect: handleUndo,
+                  } satisfies CommandItem,
+                ]
+              : []),
+            ...(canRedo
+              ? [
+                  {
+                    id: 'hist-redo',
+                    group: 'History',
+                    label: nextRedoLabel ? `Redo: ${nextRedoLabel}` : 'Redo last edit',
+                    icon: Redo2,
+                    shortcut: '⇧⌘Z',
+                    onSelect: handleRedo,
+                  } satisfies CommandItem,
+                ]
+              : []),
+            ...otherCharts.map(
+              (c): CommandItem => ({
+                id: `switch-${c.id}`,
+                group: 'Switch chart',
+                label: c.title,
+                description: `${CRAFT_META[c.craft]?.short ?? c.craft} · ${c.width}×${c.height} · ${c.stitches} sts`,
+                icon: LayoutGrid,
+                keywords: `open chart switch ${c.craft} ${CRAFT_META[c.craft]?.short ?? ''}`,
+                onSelect: () => void navigate({ to: '/charts/$chartId', params: { chartId: c.id } }),
+              }),
+            ),
+          ];
+          return list;
+        })()}
       />
 
       {toast && (
