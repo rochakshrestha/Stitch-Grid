@@ -1,19 +1,18 @@
 services:
   stitchgrid:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: stitchgrid:local
+    # Lowercase GHCR image built by .github/workflows/docker-publish.yml from github.com/rochakshrestha/Stitch-Grid
+    image: ghcr.io/rochakshrestha/stitch-grid:${IMAGE_TAG:-latest}
     container_name: stitchgrid
     restart: unless-stopped
     ports:
+      # Do NOT bind 80 or 443 — xCloud's reverse proxy terminates SSL and forwards to this port.
       - "${PORT:-3000}:3000"
     environment:
       NODE_ENV: production
       PORT: "3000"
       STITCHGRID_DB: /app/data/stitchgrid.sqlite
-      # Keep false for plain HTTP localhost/LAN access; set true behind an HTTPS reverse proxy.
-      STITCHGRID_COOKIE_SECURE: "${STITCHGRID_COOKIE_SECURE:-false}"
+      # true by default for HTTPS hosting on xCloud; set false in .env for plain HTTP local testing.
+      STITCHGRID_COOKIE_SECURE: "${STITCHGRID_COOKIE_SECURE:-true}"
       STITCHGRID_SESSION_DAYS: "${STITCHGRID_SESSION_DAYS:-30}"
     volumes:
       - stitchgrid-data:/app/data
@@ -27,7 +26,7 @@ services:
         ]
       interval: 30s
       timeout: 5s
-      start_period: 10s
+      start-period: 10s
       retries: 3
 
 volumes:
