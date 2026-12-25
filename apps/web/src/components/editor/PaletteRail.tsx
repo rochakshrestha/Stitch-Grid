@@ -16,6 +16,7 @@ import {
   type ChartOp,
   type ChartRecord,
   type PaletteColor,
+  type StitchSpec,
   type computeStats,
 } from '@stitchgrid/core';
 import { colorDistance } from '@/lib/selection';
@@ -101,6 +102,54 @@ function normalizeHexDraft(raw: string): string | null {
     return `#${trimmed.toLowerCase()}`;
   }
   return null;
+}
+
+interface StitchPreset {
+  code: string;
+  label: string;
+  consumes: number;
+  produces: number;
+  noStitch?: boolean;
+}
+
+const KNITTING_STITCH_PRESETS: StitchPreset[] = [
+  { code: 'k', label: 'k', consumes: 1, produces: 1 },
+  { code: 'p', label: 'p', consumes: 1, produces: 1 },
+  { code: 'yo', label: 'yo', consumes: 0, produces: 1 },
+  { code: 'k2tog', label: 'k2tog', consumes: 2, produces: 1 },
+  { code: 'ssk', label: 'ssk', consumes: 2, produces: 1 },
+  { code: 'sl', label: 'sl', consumes: 1, produces: 1 },
+  { code: '-', label: 'no stitch', consumes: 0, produces: 0, noStitch: true },
+];
+
+const CROCHET_STITCH_PRESETS: StitchPreset[] = [
+  { code: 'sc', label: 'sc', consumes: 1, produces: 1 },
+  { code: 'dc', label: 'dc', consumes: 1, produces: 1 },
+  { code: 'ch', label: 'ch', consumes: 1, produces: 1 },
+  { code: 'inc', label: 'inc', consumes: 1, produces: 2 },
+  { code: 'dec', label: 'dec', consumes: 2, produces: 1 },
+  { code: 'sl st', label: 'sl st', consumes: 1, produces: 1 },
+  { code: '-', label: 'no stitch', consumes: 0, produces: 0, noStitch: true },
+];
+
+const YARN_COLOR_PRESETS: Array<{ name: string; hex: string }> = [
+  { name: 'Cream', hex: '#f6eedc' },
+  { name: 'Charcoal', hex: '#2a3337' },
+  { name: 'Teal', hex: '#22736c' },
+  { name: 'Coral', hex: '#e0603c' },
+  { name: 'Mustard', hex: '#e2aa2b' },
+  { name: 'Sage', hex: '#7ea18b' },
+];
+
+function stitchEqual(a?: StitchSpec | null, b?: StitchSpec | null): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    a.code === b.code &&
+    (a.consumes ?? 1) === (b.consumes ?? 1) &&
+    (a.produces ?? 1) === (b.produces ?? 1) &&
+    Boolean(a.noStitch) === Boolean(b.noStitch)
+  );
 }
 
 function FloatingCard({
@@ -210,9 +259,17 @@ export function PaletteRail({
   const [editName, setEditName] = useState('');
   const [editHex, setEditHex] = useState('#000000');
   const [editSymbol, setEditSymbol] = useState('');
+  const [editStitchOpen, setEditStitchOpen] = useState(false);
+  const [editStitchCode, setEditStitchCode] = useState('');
+  const [editStitchConsumes, setEditStitchConsumes] = useState('1');
+  const [editStitchProduces, setEditStitchProduces] = useState('1');
+  const [editStitchNoStitch, setEditStitchNoStitch] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [targetId, setTargetId] = useState('');
   const [swapId, setSwapId] = useState('');
+
+  const isStitchCraft = doc.craft === 'knitting' || doc.craft === 'crochet';
+  const stitchPresets = doc.craft === 'crochet' ? CROCHET_STITCH_PRESETS : KNITTING_STITCH_PRESETS;
 
   // Auto-merge near-duplicates slider
   const [threshold, setThreshold] = useState(22);
@@ -259,6 +316,11 @@ export function PaletteRail({
     setEditName(color.name);
     setEditHex(color.hex);
     setEditSymbol(color.symbol);
+    setEditStitchOpen(isStitchCraft || Boolean(color.stitch));
+    setEditStitchCode(color.stitch?.code ?? '');
+    setEditStitchConsumes(String(color.stitch?.noStitch ? 0 : (color.stitch?.consumes ?? 1)));
+    setEditStitchProduces(String(color.stitch?.noStitch ? 0 : (color.stitch?.produces ?? 1)));
+    setEditStitchNoStitch(Boolean(color.stitch?.noStitch));
     setEditError(null);
     setTargetId(others[0]?.id ?? '');
     setSwapId(others[0]?.id ?? '');
@@ -328,11 +390,43 @@ export function PaletteRail({
       setEditError(`"${sym}" is already used by ${clash.name}.`);
       return;
     }
+    // Validate optional stitch metadata to match core normalizeStitch.
+    const rawCode = editStitchCode.trim();
+    let nextStitch: StitchSpec | null = null;
+    if (editStitchNoStitch || rawCode.length > 0) {
+      const code = rawCode || '-';
+      if (code.length > 16) {
+        setEditError('Stitch code must be 16 characters or fewer.');
+        return;
+      }
+      const parseCount = (raw: string, label: string): number | null => {
+        if (editStitchNoStitch) return 0;
+        const n = raw.trim() === '' ? 1 : Number(raw);
+        if (!Number.isFinite(n) || n < 0 || n > 999) {
+          setEditError(`${label} must be between 0 and 999.`);
+          return null;
+        }
+        return Math.round(n * 100) / 100;
+      };
+      const consumes = parseCount(editStitchConsumes, 'Uses');
+      if (consumes === null) return;
+      const produces = parseCount(editStitchProduces, 'Makes');
+      if (produces === null) return;
+      nextStitch = {
+        code,
+        consumes,
+        produces,
+        ...(editStitchNoStitch ? { noStitch: true } : {}),
+      };
+      if (editingColor.stitch?.label) nextStitch.label = editingColor.stitch.label;
+    }
+
     setEditError(null);
-    const patch: { name?: string; hex?: string; symbol?: string } = {};
+    const patch: { name?: string; hex?: string; symbol?: string; stitch?: StitchSpec | null } = {};
     if (cleanName !== editingColor.name) patch.name = cleanName;
     if (normalizedHex !== editingColor.hex.toLowerCase()) patch.hex = normalizedHex;
     if (sym !== editingColor.symbol) patch.symbol = sym;
+    if (!stitchEqual(editingColor.stitch ?? null, nextStitch)) patch.stitch = nextStitch;
     if (Object.keys(patch).length > 0) {
       onOps([{ type: 'paletteUpdate', id: editingColor.id, ...patch }], `Edit color ${cleanName}`);
       onNotify?.(`Updated ${cleanName}.`, 'success');
@@ -480,6 +574,28 @@ export function PaletteRail({
                   value={newHex}
                   onChange={(e) => setNewHex(e.target.value)}
                 />
+              </div>
+            </div>
+            <div>
+              <div className="mb-1 text-[10.5px] font-semibold text-ink-soft">Quick yarn presets</div>
+              <div className="grid grid-cols-6 gap-1">
+                {YARN_COLOR_PRESETS.map((preset) => (
+                  <button
+                    key={preset.hex}
+                    type="button"
+                    title={`${preset.name} (${preset.hex})`}
+                    aria-label={`Preset ${preset.name}`}
+                    onClick={() => {
+                      setNewName(preset.name);
+                      setNewHex(preset.hex);
+                    }}
+                    className={cn(
+                      'h-6 w-full rounded-md border transition hover:scale-105 cursor-pointer',
+                      normalizeHexDraft(newHex) === preset.hex ? 'border-ink ring-2 ring-teal/50' : 'border-black/15',
+                    )}
+                    style={{ backgroundColor: preset.hex }}
+                  />
+                ))}
               </div>
             </div>
             <div className="flex gap-1.5 pt-0.5">
@@ -653,6 +769,149 @@ export function PaletteRail({
                 </button>
               </div>
             </div>
+
+            {/* Stitch metadata for knitting / crochet (and available on demand for other crafts) */}
+            <div className="rounded-xl border border-line bg-paper/60 p-2">
+              <button
+                type="button"
+                onClick={() => setEditStitchOpen((v) => !v)}
+                aria-expanded={editStitchOpen}
+                className="flex w-full items-center justify-between gap-2 text-left text-[10.5px] font-semibold text-ink cursor-pointer"
+              >
+                <span>Stitch metadata</span>
+                <span className="text-[10px] font-medium text-teal-dark tabular-nums">
+                  {editStitchNoStitch
+                    ? 'no stitch'
+                    : editStitchCode.trim()
+                      ? `${editStitchCode.trim()} · ${editStitchConsumes || 1}→${editStitchProduces || 1}`
+                      : editStitchOpen
+                        ? 'hide'
+                        : 'add'}
+                </span>
+              </button>
+
+              {editStitchOpen && (
+                <div className="mt-2 space-y-2 border-t border-line/80 pt-2">
+                  <div className="flex flex-wrap gap-1">
+                    {stitchPresets.map((preset) => {
+                      const active =
+                        Boolean(preset.noStitch) === editStitchNoStitch &&
+                        editStitchCode.trim().toLowerCase() === preset.code.toLowerCase();
+                      return (
+                        <button
+                          key={preset.code}
+                          type="button"
+                          onClick={() => {
+                            setEditStitchCode(preset.code);
+                            setEditStitchConsumes(String(preset.consumes));
+                            setEditStitchProduces(String(preset.produces));
+                            setEditStitchNoStitch(Boolean(preset.noStitch));
+                            setEditError(null);
+                          }}
+                          className={cn(
+                            'rounded-md border px-1.5 py-0.5 text-[10px] font-semibold transition cursor-pointer',
+                            active
+                              ? 'border-teal bg-teal text-white'
+                              : 'border-line-strong bg-white text-ink hover:border-teal/50',
+                          )}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="grid grid-cols-[1fr_52px_52px] gap-1.5">
+                    <div>
+                      <label className="mb-0.5 block text-[10px] font-semibold text-ink-soft">Code</label>
+                      <input
+                        className="input h-7 rounded-lg px-2 py-0 font-mono text-[11px]"
+                        placeholder={doc.craft === 'crochet' ? 'sc' : 'k'}
+                        maxLength={16}
+                        value={editStitchCode}
+                        onChange={(e) => {
+                          setEditStitchCode(e.target.value);
+                          setEditError(null);
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-0.5 block text-[10px] font-semibold text-ink-soft">Uses</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={999}
+                        step="any"
+                        disabled={editStitchNoStitch}
+                        className="input h-7 rounded-lg px-1.5 py-0 text-center text-[11px] tabular-nums disabled:opacity-45"
+                        value={editStitchNoStitch ? '0' : editStitchConsumes}
+                        onChange={(e) => {
+                          setEditStitchConsumes(e.target.value);
+                          setEditError(null);
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-0.5 block text-[10px] font-semibold text-ink-soft">Makes</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={999}
+                        step="any"
+                        disabled={editStitchNoStitch}
+                        className="input h-7 rounded-lg px-1.5 py-0 text-center text-[11px] tabular-nums disabled:opacity-45"
+                        value={editStitchNoStitch ? '0' : editStitchProduces}
+                        onChange={(e) => {
+                          setEditStitchProduces(e.target.value);
+                          setEditError(null);
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                    <label className="inline-flex items-center gap-1.5 font-medium text-ink cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editStitchNoStitch}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setEditStitchNoStitch(checked);
+                          if (checked) {
+                            if (!editStitchCode.trim()) setEditStitchCode('-');
+                            setEditStitchConsumes('0');
+                            setEditStitchProduces('0');
+                          } else if (editStitchCode.trim() === '-') {
+                            setEditStitchCode('');
+                            setEditStitchConsumes('1');
+                            setEditStitchProduces('1');
+                          }
+                          setEditError(null);
+                        }}
+                        className="h-3.5 w-3.5 accent-[#22736c]"
+                      />
+                      No stitch (spacer)
+                    </label>
+                    {(editStitchCode.trim() || editStitchNoStitch) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditStitchCode('');
+                          setEditStitchConsumes('1');
+                          setEditStitchProduces('1');
+                          setEditStitchNoStitch(false);
+                          setEditError(null);
+                        }}
+                        className="font-semibold text-ink-soft transition hover:text-coral-dark cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             {editError && <div className="text-[11px] font-medium text-coral-dark">{editError}</div>}
           </form>
 
@@ -858,7 +1117,7 @@ export function PaletteRail({
                 <button
                   type="button"
                   onClick={(e) => handleSwatchClick(c, e.currentTarget)}
-                  title={`${c.name} (${c.symbol}) · ${visibleCount}${allCount !== visibleCount ? `/${allCount}` : ''} stitches${active ? ' · click to edit, merge, or swap' : ''}`}
+                  title={`${c.name} (${c.symbol})${c.stitch ? ` · ${c.stitch.noStitch ? 'no stitch' : `${c.stitch.code} ${c.stitch.consumes ?? 1}→${c.stitch.produces ?? 1}`}` : ''} · ${visibleCount}${allCount !== visibleCount ? `/${allCount}` : ''} stitches${active ? ' · click to edit, merge, or swap' : ''}`}
                   aria-label={`${c.name} (${c.symbol}), ${allCount} stitches`}
                   aria-pressed={active}
                   className={cn(

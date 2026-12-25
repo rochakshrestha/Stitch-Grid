@@ -7,7 +7,15 @@ export type CategoryId =
   | 'layers'
   | 'mobile';
 
-export type SandboxTab = 'symmetry' | 'context' | 'palette' | 'layers';
+export type SandboxTab =
+  | 'symmetry'
+  | 'context'
+  | 'selection-layer'
+  | 'wand'
+  | 'palette'
+  | 'layers'
+  | 'view'
+  | 'responsive';
 
 export type MethodMode = 'Pointer' | 'Menu' | 'Keyboard' | 'Mobile';
 
@@ -151,7 +159,7 @@ export const FEATURES: FeatureEntry[] = [
     summary:
       'Lift or duplicate selected stitches onto their own layer without overwriting what sits underneath.',
     where: ['Selection toolbar', 'Right-click menu', 'Layers panel'],
-    sandboxTab: 'layers',
+    sandboxTab: 'selection-layer',
     methods: [
       {
         mode: 'Pointer',
@@ -188,8 +196,8 @@ export const FEATURES: FeatureEntry[] = [
       },
       {
         mode: 'Pointer',
-        title: 'Edit name, hex & symbol',
-        steps: 'Use the native color picker or type #rgb / #rrggbb. Single-character symbols check automatically for duplicates.',
+        title: 'Edit name, hex, symbol & stitch settings',
+        steps: 'Use the native color picker or type #rgb / #rrggbb. Single-character symbols check for duplicates. Expand Stitch metadata (open automatically for knitting & crochet) to set code, uses, makes, and no-stitch spacer flags using one-click presets.',
       },
       {
         mode: 'Menu',
@@ -273,6 +281,7 @@ export const FEATURES: FeatureEntry[] = [
     summary:
       'A calm single-row header with grouped History and Inspect/Preview clusters, quiet inline metadata, and distinct non-colliding icons.',
     where: ['Top editor header', 'Mobile More menu'],
+    sandboxTab: 'view',
     methods: [
       {
         mode: 'Pointer',
@@ -300,6 +309,7 @@ export const FEATURES: FeatureEntry[] = [
     summary:
       'Accessible toggle switches for grid lines, crosshair guide, contrast, symbols, row/column numbers, and selection toolbar behavior.',
     where: ['Header sliders button (View options)'],
+    sandboxTab: 'view',
     methods: [
       {
         mode: 'Menu',
@@ -327,6 +337,7 @@ export const FEATURES: FeatureEntry[] = [
     summary:
       'Separates painting, selection, mirror symmetry, and canvas zoom controls — sized so everything stays visible on shorter laptop displays.',
     where: ['Left side of editor (tablet & desktop)'],
+    sandboxTab: 'wand',
     methods: [
       {
         mode: 'Pointer',
@@ -376,6 +387,7 @@ export const FEATURES: FeatureEntry[] = [
     summary:
       'Always-visible tablet palette, roomier phone tool row, details drawer backdrop, and a complete mobile More overflow menu.',
     where: ['Tablets (640px+)', 'Phones (< 640px)'],
+    sandboxTab: 'responsive',
     methods: [
       {
         mode: 'Mobile',

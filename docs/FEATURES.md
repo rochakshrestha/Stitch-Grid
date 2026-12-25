@@ -137,7 +137,8 @@ Click the **active swatch** again (or click any swatch's pencil button) to open 
 | **Remove color** | Deletes the swatch and reports the exact number of cleared stitches (always preserves at least 1 palette color). |
 
 ### Sticky palette footer tools
-- **Add color (`+`):** Opens an anchored popover with name, native color picker, and hex input.
+- **Add color (`+`):** Opens an anchored popover with name, native color picker, hex input, and **6 quick yarn color presets** (`Cream`, `Charcoal`, `Teal`, `Coral`, `Mustard`, `Sage`).
+- **Inline stitch metadata & craft presets:** Inside any swatch's Edit popover (auto-expanded for **knitting** and **crochet** charts, toggleable on all other crafts), configure stitch `code`, `uses` (consumes), `makes` (produces), and `no-stitch` spacer flag — with one-click knitting (`k`, `p`, `yo`, `k2tog`, `ssk`, `sl`, `no stitch`) and crochet (`sc`, `dc`, `ch`, `inc`, `dec`, `sl st`, `no stitch`) presets plus a **Clear** button. Swatch tooltips show the stitch code and balance (`e.g. k2tog 2→1`).
 - **Merge similar shades:** Compares palette colors with RGB distance using an adjustable similarity slider (`5–60`, default `22`). Greedily groups near-duplicates around the **most-used color** in each cluster, shows a live preview of every merge group and total stitch count, and applies all replacements + removals across all layers in a single undoable batch.
 - **Remove unused colors:** Shows a live count badge and removes every unused color in one click. Unused detection checks **all layers (including hidden and covered layers)** so colors on hidden layers are never accidentally deleted.
 
@@ -184,15 +185,36 @@ Enabled by default and toggleable under **View options → Row & column guide**:
 
 ---
 
+## 12. Interactive in-app Features guide (`/features`)
+
+A modern, color-coded guide built right inside StitchGrid — reachable from the home navigation bar, the editor's **View options** menu, and the mobile **More** menu.
+
+- **8 hands-on live demos** with **Prev / Next** tour arrows and category color coding: **Symmetry & guide**, **Right-click menu**, **Selection → layer**, **Magic wand & fill**, **Palette cleanup**, **Layer stack**, **View & rulers**, and **Mobile & tablet**.
+- **Master-detail feature explorer** with instant search, category count tabs, trigger-mode tabs (`Pointer`, `Menu`, `Keyboard`, `Mobile`), and **Try it live** links on every feature.
+- **Deep forest Keyboard Shortcuts Lab** with group filters and a live **Test keys live** listener that spotlights matching shortcuts as you press keys.
+
+---
+
+## 13. Clean home navigation
+
+Streamlined the home page header (`apps/web/src/routes/index.tsx`) to a crisp single-line layout: **Brand** · `Projects`, `Charts`, `Features`, `Agents`, `API docs` · **`New chart →`**, with `Beanie design` preserved cleanly in the mobile menu and footer.
+
+---
+
 ## Where these features live
 
 | File | Role |
 | --- | --- |
 | `apps/web/src/routes/charts.$chartId.tsx` | Editor header, left tool rail, mobile `More` menu, details drawer backdrop, selection toolbar, context menu wiring, mirror state, move/copy to new layer |
+| `apps/web/src/routes/features.tsx` | Color-coded interactive `/features` guide page with 8 live demos, explorer, and key-listening shortcuts lab |
+| `apps/web/src/components/features/FeaturePlaygrounds.tsx` | Live Symmetry & guide, Right-click menu, Palette cleanup, and Layer stack sandboxes |
+| `apps/web/src/components/features/MorePlaygrounds.tsx` | Live Selection → layer, Magic wand & fill, View & rulers, and Mobile & tablet preview sandboxes |
+| `apps/web/src/components/features/featuresData.ts` | Feature guide catalog and categorized keyboard shortcut metadata |
+| `apps/web/src/routes/index.tsx` | Streamlined home navigation linking to `/features`, `/docs`, and `/beanie-design` |
 | `apps/web/src/components/editor/CanvasContextMenu.tsx` | Viewport-clamped right-click floating menu component |
-| `apps/web/src/components/editor/EditorViewMenu.tsx` | `SlidersHorizontal` view options popover with accessible toggle switches |
+| `apps/web/src/components/editor/EditorViewMenu.tsx` | `SlidersHorizontal` view options popover with accessible toggle switches and Feature guide link |
 | `apps/web/src/components/editor/EditorCanvas.tsx` | Crosshair highlight, mirror symmetry axes/ghosts/live ops, cell right-click reporting |
-| `apps/web/src/components/editor/PaletteRail.tsx` | Tablet-visible swatch rail, edit/add/dedupe popovers, all-layer counts, replace/merge/swap/unused cleanup |
+| `apps/web/src/components/editor/PaletteRail.tsx` | Tablet-visible swatch rail, edit/add/dedupe popovers, stitch metadata & craft presets, yarn presets, all-layer counts, replace/merge/swap/unused cleanup |
 | `apps/web/src/components/editor/LayersPanel.tsx` | Inline rename, up/down reorder, stitch counts, selection-to-layer card, Merge down, Flatten |
 | `apps/web/src/lib/editor-view.ts` | Persisted `EditorViewOptions` (including `showCrosshair`) |
 | `apps/web/src/styles.css` | `.toolbar-group`, `.icon-btn`, and `focus-visible` ring styles |
