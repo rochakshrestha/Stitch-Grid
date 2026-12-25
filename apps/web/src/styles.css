@@ -188,30 +188,45 @@
     transform 0.08s ease,
     visibility 0s linear 0.08s;
 }
-.qtip:hover::after,
 .qtip:focus-visible::after {
   opacity: 1;
   visibility: visible;
   transform: translate(-50%, 0);
   transition-delay: 0.05s, 0.05s, 0s;
 }
-/* to the right of the control (left-hand tool rail) */
+@media (hover: hover) and (pointer: fine) {
+  .qtip:hover::after {
+    opacity: 1;
+    visibility: visible;
+    transform: translate(-50%, 0);
+    transition-delay: 0.05s, 0.05s, 0s;
+  }
+}
 /* Un-delayed tooltips (e.g. icon-only selection toolbar) */
 .qtip-immediate::after {
   transition: none;
 }
-.qtip-immediate:hover::after,
 .qtip-immediate:focus-visible::after {
   transition: none;
 }
+@media (hover: hover) and (pointer: fine) {
+  .qtip-immediate:hover::after {
+    transition: none;
+  }
+}
+/* to the right of the control (left-hand tool rail) */
 .qtip-right::after {
   left: calc(100% + 8px);
   top: 50%;
   transform: translate(-3px, -50%);
 }
-.qtip-right:hover::after,
 .qtip-right:focus-visible::after {
   transform: translate(0, -50%);
+}
+@media (hover: hover) and (pointer: fine) {
+  .qtip-right:hover::after {
+    transform: translate(0, -50%);
+  }
 }
 /* to the left of the control */
 .qtip-left::after {
@@ -220,18 +235,26 @@
   top: 50%;
   transform: translate(3px, -50%);
 }
-.qtip-left:hover::after,
 .qtip-left:focus-visible::after {
   transform: translate(0, -50%);
 }
-/* inside a vertical selection toolbar the tooltip opens to the left */
-[aria-orientation='vertical'] .qtip::after {
+@media (hover: hover) and (pointer: fine) {
+  .qtip-left:hover::after {
+    transform: translate(0, -50%);
+  }
+}
+/* inside a vertical selection toolbar (not left rail .qtip-right) the tooltip opens to the left */
+[aria-orientation='vertical'] .qtip:not(.qtip-right)::after {
   left: auto;
   right: calc(100% + 8px);
   top: 50%;
   transform: translate(3px, -50%);
 }
-[aria-orientation='vertical'] .qtip:hover::after,
-[aria-orientation='vertical'] .qtip:focus-visible::after {
+[aria-orientation='vertical'] .qtip:not(.qtip-right):focus-visible::after {
   transform: translate(0, -50%);
+}
+@media (hover: hover) and (pointer: fine) {
+  [aria-orientation='vertical'] .qtip:not(.qtip-right):hover::after {
+    transform: translate(0, -50%);
+  }
 }

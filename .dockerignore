@@ -1,0 +1,17 @@
+.git
+.gitignore
+.aistudio
+node_modules
+**/node_modules
+apps/web/dist
+data
+exports
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log
+docs/screenshots

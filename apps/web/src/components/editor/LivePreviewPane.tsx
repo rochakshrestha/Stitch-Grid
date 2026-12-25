@@ -2,7 +2,7 @@ import { Maximize2, Shirt, X } from 'lucide-react';
 import type { ChartRecord } from '@stitchgrid/core';
 import { cn } from '@/lib/utils';
 import { useKnitPreviewOptions } from '@/lib/knitOptions';
-import { YARN_STYLE_LABELS, YARN_SWATCHES, type KnitPlacement, type YarnStyle } from '@/lib/knitTile';
+import { KNIT_PLACEMENT_OPTIONS, YARN_STYLE_LABELS, YARN_SWATCHES, type YarnStyle } from '@/lib/knitTile';
 import { KnitwearStage } from './KnitwearStage';
 import type { Garment } from './KnitwearSvg';
 
@@ -15,12 +15,6 @@ interface LivePreviewPaneProps {
   /** True while a stroke / shape is being dragged (preview is showing un-committed cells). */
   live?: boolean;
 }
-
-const PLACEMENT_OPTIONS: Array<{ id: KnitPlacement; label: string }> = [
-  { id: 'motif', label: 'Motif' },
-  { id: 'repeat', label: 'Repeat' },
-  { id: 'band', label: 'Band' },
-];
 
 /** Docked live knit preview that updates in real time as the chart is edited (zoom + pan supported). */
 export function LivePreviewPane({ doc, garment, onGarmentChange, onExpand, onHide, live }: LivePreviewPaneProps) {
@@ -57,7 +51,7 @@ export function LivePreviewPane({ doc, garment, onGarmentChange, onExpand, onHid
               onClick={() => onGarmentChange(g)}
               aria-pressed={garment === g}
               className={cn(
-                'flex-1 rounded-md px-2 py-1 text-[11px] font-semibold capitalize transition cursor-pointer',
+                'flex-1 touch-manipulation rounded-md px-2 py-1.5 text-[11px] font-semibold capitalize transition active:scale-[0.98] cursor-pointer xl:py-1',
                 garment === g ? 'bg-ink text-cream shadow-[0_1.5px_0_#0a1517]' : 'text-ink-soft hover:text-ink',
               )}
             >
@@ -67,7 +61,7 @@ export function LivePreviewPane({ doc, garment, onGarmentChange, onExpand, onHid
         </div>
       </div>
 
-      <div className="thin-scroll flex-1 overflow-y-auto p-3">
+      <div className="thin-scroll flex-1 overflow-y-auto p-3 [-webkit-overflow-scrolling:touch]">
         <KnitwearStage
           doc={doc}
           garment={garment}
@@ -99,7 +93,7 @@ export function LivePreviewPane({ doc, garment, onGarmentChange, onExpand, onHid
                   aria-pressed={opts.yarnStyle === y}
                   title={YARN_STYLE_LABELS[y].desc}
                   className={cn(
-                    'flex-1 rounded-md px-1.5 py-1 text-[10.5px] font-semibold transition cursor-pointer',
+                    'flex-1 touch-manipulation rounded-md px-1.5 py-1.5 text-[10.5px] font-semibold transition active:scale-[0.98] cursor-pointer xl:py-1',
                     opts.yarnStyle === y ? 'bg-ink text-cream' : 'text-ink-soft hover:text-ink',
                   )}
                 >
@@ -111,15 +105,16 @@ export function LivePreviewPane({ doc, garment, onGarmentChange, onExpand, onHid
 
           <div>
             <div className="mb-1 text-[9.5px] font-semibold tracking-[0.09em] text-ink-soft uppercase">Placement</div>
-            <div className="flex rounded-lg bg-paper p-0.5" role="group" aria-label="Pattern placement">
-              {PLACEMENT_OPTIONS.map((p) => (
+            <div className="grid grid-cols-3 gap-0.5 rounded-lg bg-paper p-0.5" role="group" aria-label="Pattern placement">
+              {KNIT_PLACEMENT_OPTIONS.map((p) => (
                 <button
                   key={p.id}
                   type="button"
                   onClick={() => updateOpts({ placement: p.id })}
                   aria-pressed={opts.placement === p.id}
+                  title={p.desc}
                   className={cn(
-                    'flex-1 rounded-md px-1.5 py-1 text-[10.5px] font-semibold transition cursor-pointer',
+                    'touch-manipulation rounded-md px-1.5 py-1.5 text-[10.5px] font-semibold transition active:scale-[0.98] cursor-pointer xl:py-1',
                     opts.placement === p.id ? 'bg-ink text-cream' : 'text-ink-soft hover:text-ink',
                   )}
                 >
@@ -141,7 +136,7 @@ export function LivePreviewPane({ doc, garment, onGarmentChange, onExpand, onHid
                   aria-pressed={opts.baseYarn.toLowerCase() === sw.hex.toLowerCase()}
                   title={sw.label}
                   className={cn(
-                    'h-6 w-6 rounded-full border transition cursor-pointer',
+                    'h-7 w-7 touch-manipulation rounded-full border transition active:scale-95 cursor-pointer xl:h-6 xl:w-6',
                     opts.baseYarn.toLowerCase() === sw.hex.toLowerCase()
                       ? 'scale-110 border-ink ring-2 ring-teal/40'
                       : 'border-ink/20 hover:scale-105',

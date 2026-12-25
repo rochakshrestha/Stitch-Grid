@@ -383,29 +383,111 @@ export const FEATURES: FeatureEntry[] = [
     id: 'mobile-tablet',
     category: 'mobile',
     number: '12',
-    title: 'Mobile & tablet layout polish',
+    title: 'Mobile touch, Pan mode & active tool strip',
     summary:
-      'Always-visible tablet palette, roomier phone tool row, details drawer backdrop, and a complete mobile More overflow menu.',
+      'Responsive frame-batched touch drawing, one-finger Pan mode, always-visible active tool & gesture hint strip, larger swatch targets, and full mobile More menu.',
     where: ['Tablets (640px+)', 'Phones (< 640px)'],
     sandboxTab: 'responsive',
     methods: [
       {
         mode: 'Mobile',
-        title: 'Tablet palette visibility',
-        steps: 'The vertical swatch rail displays from 640px upward so iPad and tablet users always keep colors beside the grid.',
+        title: 'Always-visible active tool & hint strip',
+        steps: 'Shows the active tool icon, name, paint color dot, and concise touch hint (or a locked-layer warning) right above the bottom tool row — plus a crisp active dot on the selected icon.',
       },
       {
         mode: 'Mobile',
-        title: '10-column phone bottom bar',
-        steps: 'Taller touch targets house the 8 primary drawing/selection tools plus Fit and Symbols.',
+        title: 'One-finger Pan mode & pinch zoom',
+        steps: 'Tap Pan on the active tool strip to drag around the grid with one finger without accidentally painting stitches. Two-finger pinch zooms and pans at any time.',
       },
       {
         mode: 'Mobile',
-        title: 'Overflow menu & details drawer',
-        steps: 'Tap ⋯ in the phone header for Make mode, Instructions, Check, Knit preview, History, Arrange, Grid lines, Mirror toggles, and Zoom. Details panels close via X or tapping the backdrop.',
+        title: 'Smoother touch strokes & roomier swatches',
+        steps: 'Touch strokes batch via requestAnimationFrame with coalesced move sampling, clear stuck hover outlines when lifting a finger, and pair with 36px horizontal palette swatches.',
+      },
+      {
+        mode: 'Mobile',
+        title: 'Tablet rails, Live preview & Make mode',
+        steps: 'On tablets (640px+), the vertical palette rail uses 36px touch swatches, Quick actions stays in the header, the left rail includes 1-finger Pan, and the status bar shows your active tool badge. On landscape tablets (1024px+), Live preview and Chart details swap cleanly to keep the grid roomy. In Make mode, the written panel starts tucked away below 1024px with a Scroll mode toggle for easy zoomed-in panning.',
       },
     ],
-    safetyNote: 'Touch targets and overflow scrolling are tuned for compact screens.',
+    safetyNote: 'Picking any drawing tool automatically exits Pan mode, and hover tooltips stay off on touch-only screens so they never stick.',
+  },
+  {
+    id: 'command-palette-safety',
+    category: 'editor',
+    number: '13',
+    title: 'Quick actions (⌘K), layer guard & named Undo',
+    summary:
+      'Search every tool, view toggle, export, or chart from one keyboard command palette, guard against drawing on locked/hidden layers, and see exact action names in Undo/Redo.',
+    where: ['Header Actions ⌘K button', 'Canvas top banner', 'Bottom status bar'],
+    sandboxTab: 'view',
+    methods: [
+      {
+        mode: 'Keyboard',
+        title: 'Open Quick actions & chart switcher',
+        steps: 'Press ⌘K (Ctrl+K) or click Actions ⌘K in the header (or top of mobile ⋯ menu) to filter tools, exports, previews, Undo/Redo, and jump between your saved charts.',
+      },
+      {
+        mode: 'Pointer',
+        title: 'Locked & hidden layer safety banner',
+        steps: 'Whenever the active layer is locked or hidden, a floating warning banner appears above the canvas with one-click Unlock and Show buttons.',
+      },
+      {
+        mode: 'Pointer',
+        title: 'Named Undo/Redo & upgraded status bar',
+        steps: 'Undo/Redo tooltips and notices name the exact action (e.g. Undo: Fill · ⌘Z). The status bar shows a live hover color chip, clickable active layer pill, and click-to-fit zoom readout.',
+      },
+    ],
+    safetyNote: 'Single-key shortcuts pause cleanly while Quick actions is open.',
+  },
+  {
+    id: 'make-mode',
+    category: 'editor',
+    number: '14',
+    title: 'Upgraded Make mode follow-along',
+    summary:
+      'Track rows, columns, or diagonals with custom start edge, dimming & brightness slider, Stitch Fiddle gutters, tap-or-drag marking, live written readout, and offline HTML export.',
+    where: ['Header Make mode button', '/make/<chartId>'],
+    methods: [
+      {
+        mode: 'Pointer',
+        title: 'Directions, dimming & drag marking',
+        steps: 'Pick Row, Column, or Diagonal cursors, choose the starting edge/corner, tune Dim brightness (15%–75%), and tap or drag stitches to mark them done in one saved batch.',
+      },
+      {
+        mode: 'Menu',
+        title: 'Live written row panel & Offline HTML',
+        steps: 'Read run-length chunks with clickable color spotlighting, RS/WS badges, stitch balance counts, nearby row previews, inline-confirmed progress reset, and Offline HTML download.',
+      },
+      {
+        mode: 'Keyboard',
+        title: 'Hands-free shortcuts',
+        steps: 'Use ↑/→/Space for next line, ↓/← previous line, M/Enter toggle line done, +/−/0 zoom & fit, S symbols, I written panel, and ? for the shortcut sheet.',
+      },
+    ],
+    safetyNote: 'Progress syncs to your chart automatically and never uses browser confirm popups.',
+  },
+  {
+    id: 'knit-placements-home',
+    category: 'editor',
+    number: '15',
+    title: '6 knit preview placements & chart filtering',
+    summary:
+      'Preview designs across Motif, Repeat, Band, Hem, Yoke, and Pocket on sweater or beanie mockups — and filter/sort your home dashboard charts instantly.',
+    where: ['Live preview pane', 'Knit preview modal', 'Home Your charts grid'],
+    methods: [
+      {
+        mode: 'Pointer',
+        title: 'Six sweater & beanie placements',
+        steps: 'Switch between Motif, Repeat, Band, Hem (above ribbed hem/brim), Yoke (chest/dome & sleeves), and Pocket (left-chest crest / compact beanie emblem) in both the live pane and modal.',
+      },
+      {
+        mode: 'Pointer',
+        title: 'Instant home chart search, filter & sort',
+        steps: 'Filter Your charts by title or craft, tap craft chips with live counts, and sort by Recent first, Name A–Z, Most stitches, or Largest grid.',
+      },
+    ],
+    safetyNote: 'Chosen knit placement and garment persist across editor sessions in localStorage.',
   },
 ];
 
@@ -429,8 +511,9 @@ export const SHORTCUTS: ShortcutEntry[] = [
   { id: 'delete', group: 'Selection', keys: ['⌫'], label: 'Delete selection', detail: 'Clear selected stitches, rows, or columns', matchCodes: ['Backspace', 'Delete'] },
   { id: 'zoom', group: 'View', keys: ['+', '−'], label: 'Zoom in / out', detail: 'Step cell size larger or smaller', matchCodes: ['Equal', 'Minus', 'NumpadAdd', 'NumpadSubtract'] },
   { id: 'fit', group: 'View', keys: ['0'], label: 'Fit to screen', detail: 'Reset zoom so the whole chart fills the viewport', matchCodes: ['Digit0', 'Numpad0'] },
+  { id: 'cmd-k', group: 'View', keys: ['⌘', 'K'], label: 'Quick actions & chart switcher', detail: 'Search tools, exports, Undo/Redo, and saved charts', matchCodes: ['KeyK'] },
   { id: 'help', group: 'View', keys: ['?'], label: 'Shortcut sheet', detail: 'Open the shortcut cheat sheet inside the editor', matchCodes: ['Slash'] },
   { id: 'esc', group: 'View', keys: ['Esc'], label: 'Cancel / Deselect', detail: 'Dismiss menus and popovers or clear the active selection', matchCodes: ['Escape'] },
-  { id: 'undo', group: 'History', keys: ['⌘', 'Z'], label: 'Undo', detail: 'Revert edits, merges, layer actions, or resizes', matchCodes: ['KeyZ'] },
-  { id: 'redo', group: 'History', keys: ['⇧', '⌘', 'Z'], label: 'Redo', detail: 'Re-apply the last undone operation batch', matchCodes: ['KeyZ'] },
+  { id: 'undo', group: 'History', keys: ['⌘', 'Z'], label: 'Undo', detail: 'Revert edits, merges, layer actions, or resizes (shows action name)', matchCodes: ['KeyZ'] },
+  { id: 'redo', group: 'History', keys: ['⇧', '⌘', 'Z'], label: 'Redo', detail: 'Re-apply the last undone operation batch (shows action name)', matchCodes: ['KeyZ'] },
 ];

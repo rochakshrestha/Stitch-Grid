@@ -16,7 +16,11 @@ This page documents every feature added in the recent editor, palette, layering,
 | **Layer management** | Inline rename, up/down reordering, per-layer stitch counts, **Merge down**, and **Flatten all / visible** layers. |
 | **Mirror symmetry drawing** | Live L↔R, T↕B, and 4-way symmetry across Draw, Erase, Fill, Line, and Rectangle with dashed center axes and ghost previews. |
 | **Row & column guide** | Subtle hover crosshair band and highlighted gutter row/column numbers (toggleable in View options). |
-| **Mobile & tablet polish** | Tablet palette rail (`sm+`), right details drawer backdrop & close header, roomier 10-column mobile tool row, and overflow menu controls. |
+| **Mobile & tablet polish** | Tablet palette rail (`sm+`), responsive rAF-batched touch drawing, one-finger **Pan** mode, always-visible active tool & gesture hint strip, 36px mobile palette swatches, details drawer backdrop, and overflow menu. |
+| **Upgraded Make mode** | Row/column/diagonal cursors, start edge, dimming & brightness slider, Stitch Fiddle gutters, zoom/fit, tap-or-drag marking, live written row readout, shortcuts (`?`), inline reset confirm, and Offline HTML download. |
+| **Expanded knit preview placements** | Adds **Hem**, **Yoke**, and **Pocket** (left-chest crest / compact beanie emblem) alongside **Motif**, **Repeat**, and **Band** in both the live pane and modal. |
+| **Home chart search & craft filter** | Instant search by chart title or craft, craft filter chips with live counts, and sort by Recent, Name A–Z, Most stitches, or Largest grid. |
+| **Quick actions (`⌘K`) & layer guard** | Searchable command palette & chart switcher, floating locked/hidden layer warning with one-click **Unlock** / **Show**, named **Undo/Redo** tooltips & toasts, and an upgraded interactive status bar. |
 
 ---
 
@@ -177,11 +181,14 @@ Enabled by default and toggleable under **View options → Row & column guide**:
 
 ---
 
-## 11. Mobile & tablet layout polish
+## 11. Mobile & tablet touch UX and layout polish
 
-- **Tablet palette visibility:** The vertical palette rail is visible from `sm` (`640px+`) upward instead of hiding until `md` (`768px`), ensuring tablets always have direct color access.
-- **Details drawer:** Below `lg`, the right **Chart details** panel gets a dedicated header with an `X` close button and a click-away backdrop.
-- **Roomier mobile tool row:** Tightened the mobile bottom toolbox from 12 cramped columns (`h-9`) to 10 taller columns (`h-10`) with the 8 primary tools + `Fit` + `Symbols`; Zoom, Grid lines, and Mirror toggles live cleanly in the mobile `More` menu.
+- **Active tool & gesture hint strip (`< 640px`):** A compact `aria-live="polite"` bar right above the mobile tool row always displays the active tool icon, name, paint color dot (when using Draw/Fill/Line/Rect), and a concise touch hint (or **`Layer locked · tap Unlock above`** if locked). The active button also carries a subtle ring and indicator dot so tool selection is unmistakable.
+- **One-finger Pan mode:** Tap **Pan** inside the mobile active tool strip to drag around the grid with one finger without accidentally painting stitches. Picking any drawing tool automatically exits Pan mode, and two-finger pinch zooms/pans at any time.
+- **Smoother touch responsiveness:** Canvas strokes batch redraws via `requestAnimationFrame`, avoid React re-renders during drags, sample coalesced pointer events (`getCoalescedEvents`) for gap-free swipes, clear stuck hover outlines when lifting a finger, and add `touch-manipulation` across mobile controls.
+- **Roomier mobile swatches & tablet rail:** Horizontal mobile palette swatches and actions are enlarged to `36px` (`h-9 w-9`) with symbols visible inside every swatch. The vertical palette rail stays visible from `sm` (`640px+`) upward for tablets.
+- **Details drawer & overflow menu:** Below `lg`, the right **Chart details** panel gets a roomier tablet width (`344px`), a larger `36px` close button, and a click-away backdrop. Zoom, Grid lines, Quick actions, and Mirror toggles live cleanly in the mobile `More` (`⋯`) menu.
+- **Dedicated tablet ergonomics (`640px–1279px`):** Quick actions (`Search` / `⌘K`) stays accessible on portrait tablets, the left vertical tool rail includes the **Pan** (`Hand`) toggle with fixed right-opening tooltips (and touch-safe hover suppression so tooltips never stick), the status bar displays the active tool badge & hint from `sm+`, and on landscape tablets (`1024px–1279px`) **Live preview** and **Chart details** swap cleanly so the grid stays generous. In **Make mode**, the written panel defaults closed below `1024px` (with a click-away backdrop) and adds a **Scroll / Mark** toggle plus larger touch bar buttons.
 
 ---
 
@@ -195,9 +202,46 @@ A modern, color-coded guide built right inside StitchGrid — reachable from the
 
 ---
 
-## 13. Clean home navigation
+## 13. Clean home navigation & chart filtering
 
 Streamlined the home page header (`apps/web/src/routes/index.tsx`) to a crisp single-line layout: **Brand** · `Projects`, `Charts`, `Features`, `Agents`, `API docs` · **`New chart →`**, with `Beanie design` preserved cleanly in the mobile menu and footer.
+
+In **Your charts**, a responsive toolbar adds instant title/craft search (with clear button), craft filter chips with live counts, sort order (`Recent first`, `Name A–Z`, `Most stitches`, `Largest grid`), and a one-click empty-filter reset.
+
+---
+
+## 14. Upgraded Make mode (`/make/$chartId`)
+
+A focused follow-along screen designed for hands-free crafting on desktop, tablet, or phone:
+
+- **Full direction & dimming controls:** Switch between **Row**, **Column**, and **Diagonal** cursors, pick the working **Start edge** (`Bottom ↑` / `Top ↓`, `Right ←` / `Left →`, `Bottom-right ↖` / `Top-left ↘`), choose a **Dimming mode** (`Focus active`, `Dim done`, `Dim todo`, `No dim`), and dial **Dim brightness** (`15%–75%`).
+- **Grid navigation & marking:** Numbered Stitch Fiddle gutters (highlighted on the active line), zoom `−`/`+`/Fit, symbol toggle, tap **or drag** to mark cells done (saved in one batched request), and a floating **Prev / Mark line done / Clear line / Next** bar.
+- **Live written instructions panel:** Uses `generateInstructions(doc)` to display run-length color/stitch chunks (clickable to spotlight a color on the grid), `RS`/`WS` side & working direction arrow, stitch balance counts, per-color line progress, and nearby row previews.
+- **Keyboard shortcuts & offline copy:** `↑`/`→`/`Space` next line, `↓`/`←` previous line, `M`/`Enter` toggle line done, `+`/`−`/`0` zoom & fit, `S` symbols, `I` written panel, `?` shortcuts cheat sheet, inline-confirmed **Reset all progress**, and direct **Offline HTML** download.
+
+---
+
+## 15. Expanded knit preview placements
+
+Both the docked **Live preview** pane and the full **Knit preview** modal now share **6 garment placements**:
+
+| Placement | Sweater | Beanie |
+| --- | --- | --- |
+| **Motif** | Centered motif surrounded by base wool | Centered crown motif |
+| **Repeat** | All-over tiled pattern across body and sleeves | All-over tiled crown |
+| **Band** | Horizontal chest band | Horizontal crown band |
+| **Hem** | Border band right above the ribbed hem (and cuffs/sleeves) | Border band right above the folded ribbed brim |
+| **Yoke** | Upper yoke band across chest and sleeves | Upper dome yoke band |
+| **Pocket** | Small left-chest crest motif | Compact lower-front emblem |
+
+---
+
+## 16. Studio UX upgrades: Quick actions (`⌘K`), layer guard, named Undo/Redo & status bar
+
+- **Quick actions & chart switcher (`⌘K` / `Ctrl+K`):** Open from the header **Actions `⌘K`** button, the shortcut key, or the top of the mobile `⋯` menu. Search and jump with keyboard arrows to any tool, view toggle, preview, export, Undo/Redo, or any other saved chart in your studio.
+- **Locked / hidden active layer safety banner:** When your active layer is locked or hidden, a floating status banner appears above the canvas with one-click **Unlock** / **Show** actions so edits never feel mysteriously ignored.
+- **Named Undo & Redo:** Every snapshot carries its action label (for example `Undo: Fill · ⌘Z` and `Redo: Mirror horizontal · ⇧⌘Z`), shown in button tooltips, accessible labels, and toast notices (`Undid …` / `Redid …`).
+- **Upgraded bottom status bar:** Displays a live hover color swatch chip beside the cell coordinates, a clickable active layer pill (highlighted in coral/butter when locked/hidden and opening Chart details), and a click-to-fit `{cellSize}px` readout.
 
 ---
 
@@ -205,16 +249,20 @@ Streamlined the home page header (`apps/web/src/routes/index.tsx`) to a crisp si
 
 | File | Role |
 | --- | --- |
-| `apps/web/src/routes/charts.$chartId.tsx` | Editor header, left tool rail, mobile `More` menu, details drawer backdrop, selection toolbar, context menu wiring, mirror state, move/copy to new layer |
+| `apps/web/src/routes/charts.$chartId.tsx` | Editor header, left tool rail, mobile `More` menu, active tool & Pan strip, locked/hidden layer guard banner, named Undo/Redo, upgraded status bar, context menu wiring, mirror state |
+| `apps/web/src/components/editor/CommandPalette.tsx` | Searchable `⌘K` Quick actions & chart switcher modal |
+| `apps/web/src/routes/make.$chartId.tsx` | Upgraded Make mode with direction/start/dim/brightness controls, gutters, zoom/fit, tap-or-drag marking, live written row readout, shortcuts, and Offline HTML download |
 | `apps/web/src/routes/features.tsx` | Color-coded interactive `/features` guide page with 8 live demos, explorer, and key-listening shortcuts lab |
 | `apps/web/src/components/features/FeaturePlaygrounds.tsx` | Live Symmetry & guide, Right-click menu, Palette cleanup, and Layer stack sandboxes |
 | `apps/web/src/components/features/MorePlaygrounds.tsx` | Live Selection → layer, Magic wand & fill, View & rulers, and Mobile & tablet preview sandboxes |
-| `apps/web/src/components/features/featuresData.ts` | Feature guide catalog and categorized keyboard shortcut metadata |
-| `apps/web/src/routes/index.tsx` | Streamlined home navigation linking to `/features`, `/docs`, and `/beanie-design` |
+| `apps/web/src/components/features/featuresData.ts` | Feature guide catalog (15 entries) and categorized keyboard shortcut metadata |
+| `apps/web/src/routes/index.tsx` | Streamlined home navigation plus **Your charts** search, craft filter chips, and sort controls |
+| `apps/web/src/lib/knitTile.ts` | Shared `KnitPlacement` union and `KNIT_PLACEMENT_OPTIONS` (`motif`, `repeat`, `band`, `hem`, `yoke`, `pocket`) |
+| `apps/web/src/lib/knitGarment.ts` | Sweater & beanie mockup placement rendering for all 6 layouts |
 | `apps/web/src/components/editor/CanvasContextMenu.tsx` | Viewport-clamped right-click floating menu component |
 | `apps/web/src/components/editor/EditorViewMenu.tsx` | `SlidersHorizontal` view options popover with accessible toggle switches and Feature guide link |
-| `apps/web/src/components/editor/EditorCanvas.tsx` | Crosshair highlight, mirror symmetry axes/ghosts/live ops, cell right-click reporting |
-| `apps/web/src/components/editor/PaletteRail.tsx` | Tablet-visible swatch rail, edit/add/dedupe popovers, stitch metadata & craft presets, yarn presets, all-layer counts, replace/merge/swap/unused cleanup |
+| `apps/web/src/components/editor/EditorCanvas.tsx` | Crosshair highlight, mirror symmetry axes/ghosts/live ops, cell right-click reporting, rAF-batched coalesced touch drawing |
+| `apps/web/src/components/editor/PaletteRail.tsx` | Tablet-visible swatch rail, 36px mobile swatches, edit/add/dedupe popovers, stitch metadata & craft presets, yarn presets, all-layer counts, replace/merge/swap/unused cleanup |
 | `apps/web/src/components/editor/LayersPanel.tsx` | Inline rename, up/down reorder, stitch counts, selection-to-layer card, Merge down, Flatten |
 | `apps/web/src/lib/editor-view.ts` | Persisted `EditorViewOptions` (including `showCrosshair`) |
 | `apps/web/src/styles.css` | `.toolbar-group`, `.icon-btn`, and `focus-visible` ring styles |
