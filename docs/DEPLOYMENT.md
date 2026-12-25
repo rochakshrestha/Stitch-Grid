@@ -25,12 +25,12 @@ It is automatically built and pushed by `.github/workflows/docker-publish.yml` w
 
 1. In your xCloud server dashboard, click **New Site → Custom Docker / Docker Compose**.
 2. Connect GitHub and select `rochakshrestha/Stitch-Grid` (`main`), pointing to `docker-compose.yml`.
-3. Set the **Exposed / Primary Port** in xCloud to **`3000`** (matching `${PORT:-3000}:3000`). Do **not** bind `80` or `443` — xCloud handles SSL and Nginx routing.
+3. Set the **Exposed / Primary Port** in xCloud to **`3001`** (matching `"3001:3000"`). Do **not** bind `80` or `443` — xCloud handles SSL and Nginx routing.
 4. Optional environment variables in xCloud:
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `PORT` | `3000` | Host port xCloud proxies to |
+| `PORT` | `3000` | Internal container port (mapped to host port `3001`) |
 | `IMAGE_TAG` | `latest` | Pin to a `sha-...` or `v...` tag for rollbacks |
 | `STITCHGRID_DB` | `/app/data/stitchgrid.sqlite` | SQLite path inside the `stitchgrid-data` volume |
 | `STITCHGRID_COOKIE_SECURE` | `true` | Keep `true` for HTTPS on xCloud; set `false` for plain HTTP localhost |
