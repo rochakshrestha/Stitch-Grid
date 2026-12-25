@@ -188,8 +188,8 @@ export function SymmetryAndCrosshairPlayground() {
           onClick={() => setMirrorH((v) => !v)}
           aria-pressed={mirrorH}
           className={cn(
-            'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold whitespace-nowrap transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40',
-            mirrorH ? 'border-teal/40 bg-teal-soft text-teal-dark' : 'border-line bg-paper/60 text-ink-soft hover:text-ink',
+            'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold whitespace-nowrap transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40',
+            mirrorH ? 'border-teal bg-teal text-white shadow-xs' : 'border-line-strong bg-white text-ink hover:border-teal/60',
           )}
         >
           <FlipHorizontal2 className="h-3.5 w-3.5" /> L↔R
@@ -199,8 +199,8 @@ export function SymmetryAndCrosshairPlayground() {
           onClick={() => setMirrorV((v) => !v)}
           aria-pressed={mirrorV}
           className={cn(
-            'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold whitespace-nowrap transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40',
-            mirrorV ? 'border-teal/40 bg-teal-soft text-teal-dark' : 'border-line bg-paper/60 text-ink-soft hover:text-ink',
+            'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold whitespace-nowrap transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40',
+            mirrorV ? 'border-teal bg-teal text-white shadow-xs' : 'border-line-strong bg-white text-ink hover:border-teal/60',
           )}
         >
           <FlipVertical2 className="h-3.5 w-3.5" /> T↕B
@@ -211,8 +211,8 @@ export function SymmetryAndCrosshairPlayground() {
           aria-checked={showGuide}
           onClick={() => setShowGuide((v) => !v)}
           className={cn(
-            'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold whitespace-nowrap transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40',
-            showGuide ? 'border-teal/40 bg-teal-soft text-teal-dark' : 'border-line bg-paper/60 text-ink-soft hover:text-ink',
+            'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold whitespace-nowrap transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40',
+            showGuide ? 'border-ink bg-ink text-butter shadow-xs' : 'border-line-strong bg-white text-ink hover:border-ink/50',
           )}
         >
           Guide {showGuide ? 'on' : 'off'}
@@ -346,11 +346,11 @@ export function SymmetryAndCrosshairPlayground() {
               onClick={() => setActiveColor(c.id)}
               aria-pressed={active}
               className={cn(
-                'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-semibold transition cursor-pointer',
-                active ? 'border-ink bg-white text-ink shadow-xs' : 'border-line bg-paper/50 text-ink-soft hover:text-ink',
+                'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-bold transition cursor-pointer',
+                active ? 'border-ink bg-ink text-cream shadow-xs' : 'border-line-strong bg-white text-ink hover:border-ink/45',
               )}
             >
-              <span className="h-3.5 w-3.5 rounded-[4px] border border-ink/20" style={{ backgroundColor: c.hex }} />
+              <span className="h-3.5 w-3.5 rounded-[4px] border border-white/40 ring-1 ring-ink/15" style={{ backgroundColor: c.hex }} />
               {c.name}
             </button>
           );
@@ -360,8 +360,8 @@ export function SymmetryAndCrosshairPlayground() {
           onClick={() => setActiveColor('erase')}
           aria-pressed={activeColor === 'erase'}
           className={cn(
-            'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-semibold transition cursor-pointer',
-            activeColor === 'erase' ? 'border-ink bg-ink text-cream' : 'border-line bg-paper/50 text-ink-soft hover:text-ink',
+            'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-bold transition cursor-pointer',
+            activeColor === 'erase' ? 'border-coral bg-coral text-white shadow-xs' : 'border-line-strong bg-white text-ink hover:border-coral/60',
           )}
         >
           <Eraser className="h-3.5 w-3.5" /> Erase
@@ -428,15 +428,15 @@ export function ContextMenuPlayground() {
 
   return (
     <div ref={boxRef} className="relative space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-soft">
-        <span className="inline-flex items-center gap-1.5 font-medium text-ink">
-          <MousePointerClick className="h-4 w-4 text-teal-dark" />
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="inline-flex items-center gap-1.5 font-bold text-coral-dark">
+          <MousePointerClick className="h-4 w-4 text-coral" />
           Right-click any square
         </span>
         <button
           type="button"
           onClick={() => openMenuAt(3, 3)}
-          className="btn btn-outline h-8 px-3 py-0 text-xs"
+          className="btn btn-primary h-8 px-3 py-0 text-xs shadow-[0_2px_0_#a53f23]"
         >
           Open menu preview
         </button>
@@ -740,17 +740,17 @@ export function PaletteCleanupPlayground() {
               className={cn(
                 'flex flex-col items-start rounded-xl border p-2 text-left transition cursor-pointer',
                 selected
-                  ? 'border-ink bg-white shadow-xs'
+                  ? 'border-ink bg-ink text-cream shadow-xs'
                   : willMerge
-                    ? 'border-dashed border-coral/60 bg-coral-soft/35'
+                    ? 'border-dashed border-coral bg-coral-soft/65 text-ink'
                     : sw.count === 0
-                      ? 'border-dashed border-line-strong bg-paper/45 opacity-80'
-                      : 'border-line bg-paper/55 hover:bg-white/70',
+                      ? 'border-dashed border-line-strong bg-paper/70 text-ink opacity-85'
+                      : 'border-line-strong/80 bg-white text-ink hover:border-ink/45',
               )}
             >
-              <span className="h-6 w-full rounded-md border border-ink/15" style={{ backgroundColor: sw.hex }} />
-              <span className="mt-1.5 w-full truncate text-[11px] font-semibold text-ink">{sw.name}</span>
-              <span className="text-[10px] text-ink-soft tabular-nums">
+              <span className="h-7 w-full rounded-md border border-black/15" style={{ backgroundColor: sw.hex }} />
+              <span className={cn('mt-1.5 w-full truncate text-[11px] font-bold', selected ? 'text-cream' : 'text-ink')}>{sw.name}</span>
+              <span className={cn('text-[10px] font-medium tabular-nums', selected ? 'text-butter' : willMerge ? 'text-coral-dark' : 'text-ink-soft')}>
                 {sw.count === 0 ? 'unused' : `${sw.count} st`}
                 {willMerge ? ' · merge' : ''}
               </span>
@@ -991,7 +991,7 @@ export function LayersStackPlayground() {
             return (
               <div
                 key={layer.id}
-                className="flex items-center gap-1 rounded-xl border border-line bg-paper/65 px-2 py-1.5 text-xs"
+                className="flex items-center gap-1 rounded-xl border border-line-strong/80 bg-[#f6f3fb] px-2 py-1.5 text-xs shadow-[0_1px_0_rgba(73,55,130,0.06)]"
               >
                 {layers.length > 1 && (
                   <div className="flex flex-col">

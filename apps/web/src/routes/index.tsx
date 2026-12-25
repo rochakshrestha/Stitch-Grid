@@ -39,42 +39,42 @@ function HomePage() {
   return (
     <div className="paper-dots min-h-screen overflow-x-clip">
       {/* Header */}
-      <header className="sticky top-0 z-30 border-b border-line/70 bg-paper/85 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3 sm:h-16 sm:gap-4 sm:px-5">
+      <header className="sticky top-0 z-30 border-b border-line-strong/80 bg-white/95 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:h-16 sm:gap-8 sm:px-5">
           <Brand hideWordmarkOnTiny />
-          <nav className="hidden items-center gap-1 text-sm font-medium text-ink-soft md:flex">
-            <a href="#new" className="rounded-lg px-3 py-2 transition hover:bg-ink/5 hover:text-ink">
-              New chart
-            </a>
-            <a href="#projects" className="rounded-lg px-3 py-2 transition hover:bg-ink/5 hover:text-ink">
+
+          <nav className="hidden items-center gap-6 text-sm font-semibold text-ink-soft md:flex" aria-label="Primary">
+            <a href="#projects" className="whitespace-nowrap shrink-0 transition hover:text-ink">
               Projects
             </a>
-            <a href="#charts" className="rounded-lg px-3 py-2 transition hover:bg-ink/5 hover:text-ink">
-              Your charts
-              {charts.length > 0 && <span className="ml-1.5 rounded-full bg-ink/8 px-1.5 py-0.5 text-[10px] font-semibold text-ink/70">{charts.length}</span>}
+            <a href="#charts" className="whitespace-nowrap shrink-0 transition hover:text-ink">
+              Charts{charts.length > 0 ? ` (${charts.length})` : ''}
             </a>
-            <a href="#agents" className="rounded-lg px-3 py-2 transition hover:bg-ink/5 hover:text-ink">
-              For agents
-            </a>
-            <Link to="/features" className="rounded-lg px-3 py-2 whitespace-nowrap transition hover:bg-ink/5 hover:text-ink">
+            <Link to="/features" className="whitespace-nowrap shrink-0 transition hover:text-teal-dark">
               Features
             </Link>
-            <a
-              href="/beanie-design"
-              className="inline-flex items-center gap-1 rounded-lg bg-butter-soft px-3 py-2 font-semibold text-[#8a6410] transition hover:bg-butter/60"
-            >
-              Beanie design
-              <span className="rounded-full bg-ink/10 px-1.5 py-0.5 text-[9px] tracking-wide uppercase">proto</span>
+            <a href="#agents" className="whitespace-nowrap shrink-0 transition hover:text-ink">
+              Agents
             </a>
-            <a href="/docs" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-lg px-3 py-2 transition hover:bg-ink/5 hover:text-ink">
-              API docs <ExternalLink className="h-3 w-3" />
+            <a
+              href="/docs"
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition hover:text-ink"
+            >
+              API docs <ExternalLink className="h-3 w-3 opacity-70" />
             </a>
           </nav>
-          <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-            <a href="#new" onClick={closeMobileNav} className="btn btn-dark px-3 py-2 text-[12.5px] sm:px-4 sm:text-[13px]">
+
+          <div className="flex shrink-0 items-center gap-2">
+            <a
+              href="#new"
+              onClick={closeMobileNav}
+              className="btn btn-dark px-3.5 py-2 text-[13px] whitespace-nowrap shrink-0"
+            >
               <span className="sm:hidden">New</span>
               <span className="hidden sm:inline">New chart</span>
-              <ArrowRight className="h-3.5 w-3.5" strokeWidth={2.6} />
+              <ArrowRight className="h-3.5 w-3.5" strokeWidth={2.5} />
             </a>
             <button
               type="button"
@@ -88,31 +88,29 @@ function HomePage() {
             </button>
           </div>
         </div>
+
         {mobileNavOpen && (
           <div
             id="home-mobile-nav"
-            className="animate-pop absolute inset-x-0 top-full z-40 border-b border-line bg-cream p-2 shadow-pop md:hidden"
+            className="animate-pop absolute inset-x-0 top-full z-40 border-b border-line-strong bg-white p-2 shadow-pop md:hidden"
           >
-            <nav className="grid grid-cols-2 gap-1 text-[13px] font-medium text-ink-soft">
-              <a href="#new" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper hover:text-ink">
-                New chart
-              </a>
-              <a href="#projects" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper hover:text-ink">
+            <nav className="grid grid-cols-2 gap-1 text-[13px] font-semibold text-ink">
+              <a href="#projects" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
                 Projects
               </a>
-              <a href="#charts" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper hover:text-ink">
-                Your charts{charts.length > 0 ? ` (${charts.length})` : ''}
+              <a href="#charts" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
+                Charts{charts.length > 0 ? ` (${charts.length})` : ''}
               </a>
-              <a href="#agents" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper hover:text-ink">
-                For agents
-              </a>
-              <Link to="/features" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper hover:text-ink">
+              <Link to="/features" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 text-teal-dark transition hover:bg-teal-soft">
                 Features
               </Link>
+              <a href="#agents" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
+                Agents
+              </a>
               <a
                 href="/beanie-design"
                 onClick={closeMobileNav}
-                className="rounded-xl bg-butter-soft px-3 py-2.5 font-semibold text-[#8a6410] transition hover:bg-butter/60"
+                className="rounded-xl px-3 py-2.5 text-[#7c5506] transition hover:bg-butter-soft"
               >
                 Beanie design
               </a>
@@ -121,7 +119,7 @@ function HomePage() {
                 target="_blank"
                 rel="noreferrer"
                 onClick={closeMobileNav}
-                className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2.5 transition hover:bg-paper hover:text-ink"
+                className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2.5 text-ink-soft transition hover:bg-paper"
               >
                 API docs <ExternalLink className="h-3 w-3" />
               </a>
@@ -450,10 +448,14 @@ function HomePage() {
       <footer className="border-t border-line/70">
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-2 px-4 py-6 text-center text-xs text-ink-soft sm:flex-row sm:px-5 sm:py-7 sm:text-left">
           <span>StitchGrid — local-first pattern studio.</span>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center justify-center gap-3">
             <Link to="/features" className="transition hover:text-ink">
               Features guide
             </Link>
+            <span aria-hidden="true">·</span>
+            <a href="/beanie-design" className="transition hover:text-ink">
+              Beanie design
+            </a>
             <span aria-hidden="true">·</span>
             <span>Bun · Elysia · Drizzle · SQLite · TanStack · MCP</span>
           </div>
