@@ -33,6 +33,7 @@ import {
 import { GarmentLeftRail } from '@/components/garment/GarmentLeftRail';
 import { GarmentGridCanvas } from '@/components/garment/GarmentGridCanvas';
 import { GarmentRightRail } from '@/components/garment/GarmentRightRail';
+import { QuickEditMotifModal } from '@/components/garment/QuickEditMotifModal';
 import { cn } from '@/lib/utils';
 
 export const Route = createFileRoute('/garment/$chartId')({
@@ -68,6 +69,7 @@ function GarmentStudioPage() {
   const [showRight, setShowRight] = useState<boolean>(() => (typeof window !== 'undefined' ? window.innerWidth >= 1200 : true));
   const [createdChart, setCreatedChart] = useState<ChartRecord | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
+  const [editingMotifId, setEditingMotifId] = useState<string | null>(null);
 
   const pastRef = useRef<GarmentLayoutState[]>([]);
   const futureRef = useRef<GarmentLayoutState[]>([]);
@@ -261,6 +263,7 @@ function GarmentStudioPage() {
         gridOverrides: { cols: null, rows: null },
         rib,
         wrapX: nextGarment === 'beanie',
+        borShiftCols: 0,
       });
       setHighlightedWarning(null);
     },
@@ -401,6 +404,35 @@ function GarmentStudioPage() {
       setHighlightedWarning(null);
     },
     [composed, commitLayout],
+  );
+
+  const handleSavedSource = useCallback(
+    (updated: ChartRecord) => {
+      setSourcesById((prev) => ({ ...prev, [updated.id]: updated }));
+      queryClient.setQueryData(['chart', updated.id], updated);
+      void queryClient.invalidateQueries({ queryKey: ['charts'] });
+      setEditingMotifId(null);
+    },
+    [queryClient],
+  );
+
+  const handleSavedCopy = useCallback(
+    (motifId: string, created: ChartRecord) => {
+      setSourcesById((prev) => ({ ...prev, [created.id]: created }));
+      queryClient.setQueryData(['chart', created.id], created);
+      void queryClient.invalidateQueries({ queryKey: ['charts'] });
+      const cur = latestLayoutRef.current;
+      if (cur) {
+        commitLayout({
+          ...cur,
+          motifs: cur.motifs.map((m) =>
+            m.id === motifId ? { ...m, sourceChartId: created.id, label: created.title } : m,
+          ),
+        });
+      }
+      setEditingMotifId(null);
+    },
+    [queryClient, commitLayout],
   );
 
   const saveAsChartMutation = useMutation({
@@ -594,6 +626,7 @@ function GarmentStudioPage() {
             onDuplicateMotif={handleDuplicateMotif}
             onDeleteMotif={handleDeleteMotif}
             onReorderMotif={handleReorderMotif}
+            onEditMotif={(id) => setEditingMotifId(id)}
           />
         )}
 
@@ -606,6 +639,7 @@ function GarmentStudioPage() {
           highlightedWarning={highlightedWarning}
           onSelectMotif={(id) => handlePatchLayout({ selectedMotifId: id })}
           onUpdateMotif={handleUpdateMotif}
+          onPatchLayout={handlePatchLayout}
           onBeginDrag={handleBeginDrag}
           onClearHighlight={() => setHighlightedWarning(null)}
         />
@@ -659,6 +693,26 @@ function GarmentStudioPage() {
           </button>
         </div>
       )}
+      {/* Quick-Edit Motif Pixel Modal */}
+      {(() => {
+        if (!editingMotifId) return null;
+        const editingMotif = layout.motifs.find((m) => m.id === editingMotifId);
+        if (!editingMotif) return null;
+        const editingSource =
+          sourcesById[editingMotif.sourceChartId] ?? (editingMotif.sourceChartId === primaryDoc.id ? primaryDoc : null);
+        if (!editingSource) return null;
+        const sharedCount = layout.motifs.filter((m) => m.sourceChartId === editingSource.id).length;
+        return (
+          <QuickEditMotifModal
+            motif={editingMotif}
+            source={editingSource}
+            sharedCount={sharedCount}
+            onClose={() => setEditingMotifId(null)}
+            onSavedSource={handleSavedSource}
+            onSavedCopy={handleSavedCopy}
+          />
+        );
+      })()}
     </div>
   );
 }

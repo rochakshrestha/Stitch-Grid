@@ -6,6 +6,7 @@ import type { RibType } from './beanie.ts';
 export type GarmentType = 'beanie' | 'sweater';
 export type GarmentYarnStyle = 'merino' | 'chunky' | 'mohair';
 export type GarmentPresetZone = 'custom' | 'center' | 'yoke' | 'hem' | 'band' | 'pocket';
+export type SweaterConstruction = 'drop' | 'raglan' | 'set-in' | 'yoke';
 
 export interface GarmentMotifItem {
   id: string;
@@ -56,12 +57,15 @@ export interface GarmentLayoutState {
     showCrownZone: boolean;
   };
   sweater: {
+    construction: SweaterConstruction;
     showSeamGuides: boolean;
     neckWidthRatio: number;
     armholeDropRatio: number;
   };
   floatThreshold: number;
   wrapX: boolean;
+  /** Non-destructive horizontal view shift for Beginning of Round / seam inspection (columns). */
+  borShiftCols: number;
   motifs: GarmentMotifItem[];
   selectedMotifId: string | null;
 }
@@ -69,6 +73,7 @@ export interface GarmentLayoutState {
 const VALID_YARN_STYLES: GarmentYarnStyle[] = ['merino', 'chunky', 'mohair'];
 const VALID_ZONES: GarmentPresetZone[] = ['custom', 'center', 'yoke', 'hem', 'band', 'pocket'];
 const VALID_RIBS: RibType[] = ['1x1', '2x2', '3x2'];
+const VALID_CONSTRUCTIONS: SweaterConstruction[] = ['drop', 'raglan', 'set-in', 'yoke'];
 
 export const DEFAULT_GARMENT_GAUGE: GaugeSpec = {
   swatchWidthCm: 10,
@@ -109,9 +114,10 @@ export function defaultGarmentLayout(opts?: {
     gridOverrides: { cols: null, rows: null },
     rib: { type: garment === 'beanie' ? '2x2' : '1x1', rows: garment === 'beanie' ? 10 : 12 },
     beanie: { crownWedges: 8, showCrownZone: true },
-    sweater: { showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
+    sweater: { construction: 'drop', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
     floatThreshold: 5,
     wrapX: garment === 'beanie',
+    borShiftCols: 0,
     motifs: [],
     selectedMotifId: null,
   };
@@ -196,7 +202,11 @@ export function normalizeGarmentLayout(input: unknown): GarmentLayoutState {
   };
 
   const sweaterRaw = (raw.sweater && typeof raw.sweater === 'object' ? raw.sweater : {}) as Record<string, unknown>;
+  const construction: SweaterConstruction = (VALID_CONSTRUCTIONS as string[]).includes(String(sweaterRaw.construction))
+    ? (sweaterRaw.construction as SweaterConstruction)
+    : base.sweater.construction;
   const sweater = {
+    construction,
     showSeamGuides: sweaterRaw.showSeamGuides !== false,
     neckWidthRatio: Math.round(clampNumber(sweaterRaw.neckWidthRatio, base.sweater.neckWidthRatio, 0.15, 0.6) * 100) / 100,
     armholeDropRatio: Math.round(clampNumber(sweaterRaw.armholeDropRatio, base.sweater.armholeDropRatio, 0.15, 0.55) * 100) / 100,
@@ -233,6 +243,7 @@ export function normalizeGarmentLayout(input: unknown): GarmentLayoutState {
     sweater,
     floatThreshold: clampInt(raw.floatThreshold, base.floatThreshold, 3, 15),
     wrapX: typeof raw.wrapX === 'boolean' ? raw.wrapX : garment === 'beanie',
+    borShiftCols: clampInt(raw.borShiftCols, 0, -300, 300),
     motifs,
     selectedMotifId,
   };
