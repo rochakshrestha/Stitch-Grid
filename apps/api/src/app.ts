@@ -81,6 +81,14 @@ function parseBool(value: string | undefined, fallback: boolean): boolean {
   return fallback;
 }
 
+function parseOptionalBool(value: string | undefined): boolean | undefined {
+  if (value === undefined || value === '') return undefined;
+  const trimmed = value.trim();
+  if (/^(1|true|yes|on)$/i.test(trimmed)) return true;
+  if (/^(0|false|no|off)$/i.test(trimmed)) return false;
+  return undefined;
+}
+
 function parseCellSize(value: string | undefined, fallback = 28): number {
   const n = Number.parseInt(value ?? '', 10);
   if (!Number.isFinite(n)) return fallback;
@@ -228,11 +236,7 @@ export function createApi(opts: ApiOptions = {}) {
     backupTimer.unref?.();
   }
   const explicitCookieSecure =
-    opts.cookieSecure !== undefined
-      ? opts.cookieSecure
-      : process.env.STITCHGRID_COOKIE_SECURE !== undefined && process.env.STITCHGRID_COOKIE_SECURE !== ''
-        ? parseBool(process.env.STITCHGRID_COOKIE_SECURE, process.env.NODE_ENV === 'production')
-        : undefined;
+    opts.cookieSecure !== undefined ? opts.cookieSecure : parseOptionalBool(process.env.STITCHGRID_COOKIE_SECURE);
   const cookieOptsFor = (request: Request) => {
     const firstProto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
     const isHttps = firstProto === 'https' || request.url.startsWith('https://');

@@ -3302,6 +3302,18 @@ function EditorPage() {
             </div>
 
             <Link
+              to="/garment/$chartId"
+              params={{ chartId: doc.id }}
+              className="btn inline-flex h-9 shrink-0 border border-coral/40 bg-coral-soft px-2.5 py-0 text-[12px] text-coral-dark shadow-[0_2px_0_rgba(229,98,74,0.2)] transition hover:border-coral hover:bg-coral hover:text-white sm:px-3"
+              title="Open Garment Studio — set size & gauge, place & adjust on sweater or beanie"
+              aria-label="Open Garment Studio"
+            >
+              <Shirt className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden md:inline">Garment Studio</span>
+              <span className="hidden sm:inline md:hidden">Studio</span>
+            </Link>
+
+            <Link
               to="/make/$chartId"
               params={{ chartId: doc.id }}
               className="btn btn-outline hidden h-9 shrink-0 px-3 py-0 text-[12px] md:inline-flex"

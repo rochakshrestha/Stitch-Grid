@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { Loader2, Trash2 } from 'lucide-react';
+import { Loader2, Pencil, Shirt, Trash2 } from 'lucide-react';
 import { api, renderUrl, type ChartSummary } from '@/lib/api';
 import { formatFinishedSize } from '@/lib/gauge';
 import { CRAFT_META, cn, relativeTime } from '@/lib/utils';
@@ -53,6 +53,25 @@ export function ChartCard({ chart }: { chart: ChartSummary }) {
           </div>
         </div>
       </Link>
+
+      <div className="flex items-center gap-2 border-t border-line bg-paper/40 px-3 py-2">
+        <Link
+          to="/charts/$chartId"
+          params={{ chartId: chart.id }}
+          className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-line-strong bg-white px-2.5 py-1.5 text-[11.5px] font-semibold text-ink transition hover:border-teal/50 hover:text-teal-dark"
+        >
+          <Pencil className="h-3 w-3" />
+          Edit
+        </Link>
+        <Link
+          to="/garment/$chartId"
+          params={{ chartId: chart.id }}
+          className="inline-flex flex-[1.35] items-center justify-center gap-1.5 rounded-lg border border-coral/35 bg-coral-soft/75 px-2.5 py-1.5 text-[11.5px] font-semibold text-coral-dark transition hover:border-coral hover:bg-coral hover:text-white"
+        >
+          <Shirt className="h-3.5 w-3.5" />
+          Garment Studio
+        </Link>
+      </div>
 
       {/* Delete control */}
       <div className="absolute top-2.5 right-2.5">

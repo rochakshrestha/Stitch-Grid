@@ -13,6 +13,7 @@ import {
   Menu,
   Search,
   Settings,
+  Shirt,
   Sparkles,
   Wand2,
   X,
@@ -59,6 +60,11 @@ function HomePage() {
     return Array.from(counts.entries());
   }, [charts]);
 
+  const recentCharts = useMemo(
+    () => [...charts].sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()),
+    [charts],
+  );
+
   const filteredCharts = useMemo(() => {
     const q = chartSearch.trim().toLowerCase();
     const list = charts.filter((c) => {
@@ -85,6 +91,9 @@ function HomePage() {
           <Brand hideWordmarkOnTiny />
 
           <nav className="hidden items-center gap-6 text-sm font-semibold text-ink-soft md:flex" aria-label="Primary">
+            <a href="#garment-studio" className="whitespace-nowrap shrink-0 transition hover:text-coral-dark">
+              Garment Studio
+            </a>
             <a href="#projects" className="whitespace-nowrap shrink-0 transition hover:text-ink">
               Projects
             </a>
@@ -160,6 +169,9 @@ function HomePage() {
             className="animate-pop absolute inset-x-0 top-full z-40 border-b border-line-strong bg-white p-2 shadow-pop md:hidden"
           >
             <nav className="grid grid-cols-2 gap-1 text-[13px] font-semibold text-ink">
+              <a href="#garment-studio" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 text-coral-dark transition hover:bg-coral-soft">
+                Garment Studio
+              </a>
               <a href="#projects" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
                 Projects
               </a>
@@ -248,6 +260,13 @@ function HomePage() {
                 Start a new chart
                 <ArrowRight className="h-4 w-4" strokeWidth={2.5} />
               </a>
+              <a
+                href="#garment-studio"
+                className="btn border border-coral/40 bg-coral-soft px-4 py-2.5 text-[14px] text-coral-dark shadow-[0_3px_0_rgba(229,98,74,0.18)] transition hover:border-coral hover:bg-coral hover:text-white sm:px-5 sm:py-3 sm:text-[15px]"
+              >
+                <Shirt className="h-4 w-4" />
+                Garment Studio
+              </a>
               <a href="#agents" className="btn btn-outline px-4 py-2.5 text-[14px] sm:px-5 sm:py-3 sm:text-[15px]">
                 <Bot className="h-4 w-4" />
                 Connect an agent
@@ -323,6 +342,78 @@ function HomePage() {
           ) : (
             <div className="card h-72 animate-pulse bg-cream/60" />
           )}
+        </section>
+
+        {/* Garment Studio */}
+        <section id="garment-studio" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-14 sm:scroll-mt-20 sm:px-5 sm:pb-16">
+          <div className="card overflow-hidden border-coral/25 bg-gradient-to-br from-cream via-white to-coral-soft/45 p-5 sm:p-7">
+            <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+              <div className="min-w-0 max-w-xl">
+                <span className="pill bg-coral-soft text-coral-dark">
+                  <Shirt className="h-3.5 w-3.5" />
+                  Sweater &amp; Beanie Fitting
+                </span>
+                <h2 className="mt-3 font-display text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
+                  Garment Studio
+                </h2>
+                <p className="mt-2 text-sm leading-relaxed text-ink-soft sm:text-[15px]">
+                  Set your yarn gauge and target sweater or beanie size, move, resize, flip, tile, and layer motifs on an aspect-true
+                  stitch grid with non-blocking fit &amp; float warnings — saved to your account so you can pick up right where you left off.
+                </p>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+                {recentCharts[0] ? (
+                  <Link
+                    to="/garment/$chartId"
+                    params={{ chartId: recentCharts[0].id }}
+                    className="btn btn-primary px-4 py-2.5 text-[13.5px] sm:px-5 sm:py-3"
+                  >
+                    <Shirt className="h-4 w-4" />
+                    Open latest in Studio
+                    <ArrowRight className="h-4 w-4" strokeWidth={2.5} />
+                  </Link>
+                ) : (
+                  <a href="#new" className="btn btn-primary px-4 py-2.5 text-[13.5px] sm:px-5 sm:py-3">
+                    Create a chart first
+                    <ArrowRight className="h-4 w-4" strokeWidth={2.5} />
+                  </a>
+                )}
+                {recentCharts.length > 0 && (
+                  <a href="#charts" className="btn btn-outline px-4 py-2.5 text-[13.5px] sm:py-3">
+                    Browse all charts
+                  </a>
+                )}
+              </div>
+            </div>
+
+            {recentCharts.length > 0 && (
+              <div className="mt-5 border-t border-line/80 pt-4">
+                <div className="mb-2.5 text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">
+                  Pick a chart to fit on a garment
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {recentCharts.slice(0, 6).map((chart) => (
+                    <Link
+                      key={chart.id}
+                      to="/garment/$chartId"
+                      params={{ chartId: chart.id }}
+                      className="group flex items-center justify-between gap-3 rounded-xl border border-line-strong/80 bg-white/90 px-3.5 py-2.5 transition hover:-translate-y-0.5 hover:border-coral/50 hover:bg-white hover:shadow-soft"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-semibold text-ink group-hover:text-coral-dark">{chart.title}</div>
+                        <div className="mt-0.5 text-[11.5px] text-ink-soft">
+                          {chart.width}×{chart.height} · {CRAFT_META[chart.craft]?.short ?? chart.craft}
+                        </div>
+                      </div>
+                      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-coral-soft text-coral-dark transition group-hover:bg-coral group-hover:text-white">
+                        <Shirt className="h-4 w-4" />
+                      </span>
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </section>
 
         {/* Projects */}
