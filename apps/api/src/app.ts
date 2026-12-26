@@ -205,6 +205,17 @@ export function createApi(opts: ApiOptions = {}) {
   const emailConfig = loadEmailConfig();
   const passwordResetEmailEnabled = emailConfig.provider !== 'none';
   let lastEmailError: string | null = null;
+  // Optional env-driven bootstrap user (no-op unless STITCHGRID_SEED_EMAIL & STITCHGRID_SEED_PASSWORD are set).
+  void auth
+    .ensureSeedUser(db)
+    .then((result) => {
+      if (result === 'created') {
+        console.log('[stitchgrid-api] Seed user created from STITCHGRID_SEED_EMAIL.');
+      }
+    })
+    .catch((err) => {
+      console.error('[stitchgrid-api] Failed to seed user:', err instanceof Error ? err.message : 'unknown error');
+    });
   // Keep sessions & reset tokens lean with an hourly sweep that does not hold the process open.
   const cleanupTimer = setInterval(() => {
     try {

@@ -31,9 +31,11 @@ import {
   type GarmentMotifItem,
   type GarmentPresetZone,
   type RibType,
+  type SweaterConstruction,
 } from '@stitchgrid/core';
 import {
   BEANIE_SIZE_PRESETS,
+  SWEATER_CONSTRUCTION_OPTIONS,
   SWEATER_SIZE_PRESETS,
   computePresetZone,
   type ResolvedGarmentGrid,
@@ -62,6 +64,7 @@ interface GarmentLeftRailProps {
   onDuplicateMotif: (id: string) => void;
   onDeleteMotif: (id: string) => void;
   onReorderMotif: (id: string, dir: 'up' | 'down') => void;
+  onEditMotif: (id: string) => void;
 }
 
 const PRESET_ZONES: Array<{ id: GarmentPresetZone; label: string }> = [
@@ -162,6 +165,7 @@ export function GarmentLeftRail({
   onDuplicateMotif,
   onDeleteMotif,
   onReorderMotif,
+  onEditMotif,
 }: GarmentLeftRailProps) {
   const queryClient = useQueryClient();
   const [openSize, setOpenSize] = useState(true);
@@ -375,7 +379,7 @@ export function GarmentLeftRail({
   const hasGridOverride = layout.gridOverrides.cols !== null || layout.gridOverrides.rows !== null;
 
   return (
-    <aside className="thin-scroll flex h-full w-full shrink-0 flex-col overflow-y-auto border-r border-line bg-cream lg:w-[320px]" aria-label="Garment setup and motifs">
+    <aside className="thin-scroll flex h-full w-full shrink-0 flex-col overflow-y-auto border-r border-line bg-cream lg:w-[336px]" aria-label="Garment setup and motifs">
       {/* 1. Garment & Size */}
       <section className="border-b border-line">
         <SectionHeading
@@ -410,6 +414,44 @@ export function GarmentLeftRail({
                 );
               })}
             </div>
+
+            {layout.garment === 'sweater' && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10.5px] font-medium text-ink-soft">
+                  <span>Construction</span>
+                  <span className="truncate pl-2 text-ink">
+                    {SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.label ?? 'Drop shoulder'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-1" role="group" aria-label="Sweater construction">
+                  {SWEATER_CONSTRUCTION_OPTIONS.map((opt) => {
+                    const active = (layout.sweater.construction ?? 'drop') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          onPatchLayout({
+                            sweater: { ...layout.sweater, construction: opt.id as SweaterConstruction },
+                            wrapX: opt.id === 'yoke' ? true : layout.wrapX,
+                          })
+                        }
+                        title={opt.description}
+                        aria-pressed={active}
+                        className={cn(
+                          'rounded-lg border px-1 py-1.5 text-[10.5px] font-semibold transition whitespace-nowrap',
+                          active
+                            ? 'border-teal bg-teal text-white'
+                            : 'border-line bg-white text-ink-soft hover:border-ink/30 hover:text-ink',
+                        )}
+                      >
+                        {opt.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2">
               <NumberInput
@@ -564,6 +606,49 @@ export function GarmentLeftRail({
                       className="accent-[#22736c]"
                     />
                   </label>
+                  {layout.wrapX && (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-line bg-white px-2.5 py-1.5">
+                      <span className="text-[11px] font-medium text-ink-soft">Shift BOR view</span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onPatchLayout({
+                              borShiftCols: ((layout.borShiftCols - 1) % grid.cols + grid.cols) % grid.cols,
+                            })
+                          }
+                          className="icon-btn h-6 w-6 sm:h-6 sm:w-6"
+                          aria-label="Shift BOR left 1 stitch"
+                        >
+                          <Minus className="h-3 w-3" />
+                        </button>
+                        <span className="min-w-[34px] text-center text-[11px] font-semibold text-ink tabular-nums">
+                          {((layout.borShiftCols % grid.cols) + grid.cols) % grid.cols} st
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onPatchLayout({
+                              borShiftCols: ((layout.borShiftCols + 1) % grid.cols + grid.cols) % grid.cols,
+                            })
+                          }
+                          className="icon-btn h-6 w-6 sm:h-6 sm:w-6"
+                          aria-label="Shift BOR right 1 stitch"
+                        >
+                          <Plus className="h-3 w-3" />
+                        </button>
+                        {layout.borShiftCols !== 0 && (
+                          <button
+                            type="button"
+                            onClick={() => onPatchLayout({ borShiftCols: 0 })}
+                            className="ml-0.5 text-[10px] font-semibold text-teal-dark hover:underline"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -895,9 +980,18 @@ export function GarmentLeftRail({
                       <div className="flex shrink-0 items-center">
                         <button
                           type="button"
+                          onClick={() => onEditMotif(m.id)}
+                          className="icon-btn h-[22px] w-[22px] text-teal-dark hover:bg-teal-soft sm:h-[22px] sm:w-[22px]"
+                          title="Quick-edit motif pixels"
+                          aria-label={`Quick edit ${m.label}`}
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => onReorderMotif(m.id, 'up')}
                           disabled={!canMoveUp}
-                          className="icon-btn h-6 w-6 sm:h-6 sm:w-6"
+                          className="icon-btn h-[22px] w-[22px] sm:h-[22px] sm:w-[22px]"
                           title="Bring forward"
                           aria-label="Bring motif forward"
                         >
@@ -907,7 +1001,7 @@ export function GarmentLeftRail({
                           type="button"
                           onClick={() => onReorderMotif(m.id, 'down')}
                           disabled={!canMoveDown}
-                          className="icon-btn h-6 w-6 sm:h-6 sm:w-6"
+                          className="icon-btn h-[22px] w-[22px] sm:h-[22px] sm:w-[22px]"
                           title="Send backward"
                           aria-label="Send motif backward"
                         >
@@ -916,7 +1010,7 @@ export function GarmentLeftRail({
                         <button
                           type="button"
                           onClick={() => onDuplicateMotif(m.id)}
-                          className="icon-btn h-6 w-6 sm:h-6 sm:w-6"
+                          className="icon-btn h-[22px] w-[22px] sm:h-[22px] sm:w-[22px]"
                           title="Duplicate motif"
                           aria-label="Duplicate motif"
                         >
@@ -925,7 +1019,7 @@ export function GarmentLeftRail({
                         <button
                           type="button"
                           onClick={() => onUpdateMotif(m.id, { visible: !m.visible })}
-                          className="icon-btn h-6 w-6 sm:h-6 sm:w-6"
+                          className="icon-btn h-[22px] w-[22px] sm:h-[22px] sm:w-[22px]"
                           title={m.visible ? 'Hide motif' : 'Show motif'}
                           aria-label={m.visible ? 'Hide motif' : 'Show motif'}
                         >
@@ -934,7 +1028,7 @@ export function GarmentLeftRail({
                         <button
                           type="button"
                           onClick={() => onUpdateMotif(m.id, { locked: !m.locked })}
-                          className="icon-btn h-6 w-6 sm:h-6 sm:w-6"
+                          className="icon-btn h-[22px] w-[22px] sm:h-[22px] sm:w-[22px]"
                           title={m.locked ? 'Unlock motif' : 'Lock motif'}
                           aria-label={m.locked ? 'Unlock motif' : 'Lock motif'}
                         >
@@ -943,7 +1037,7 @@ export function GarmentLeftRail({
                         <button
                           type="button"
                           onClick={() => onDeleteMotif(m.id)}
-                          className="icon-btn h-6 w-6 text-ink-soft hover:bg-coral-soft hover:text-coral-dark sm:h-6 sm:w-6"
+                          className="icon-btn h-[22px] w-[22px] text-ink-soft hover:bg-coral-soft hover:text-coral-dark sm:h-[22px] sm:w-[22px]"
                           title="Delete motif"
                           aria-label={`Delete ${m.label}`}
                         >
@@ -970,19 +1064,29 @@ export function GarmentLeftRail({
           />
           {openTransform && (
             <div className="space-y-3 px-4 pb-6">
-              {/* Inline motif nickname */}
-              <label className="block">
-                <span className="mb-1 block text-[10.5px] font-medium text-ink-soft">Motif label</span>
-                <input
-                  type="text"
-                  value={selected.label}
-                  onChange={(e) => onUpdateMotif(selected.id, { label: e.target.value.slice(0, 60) }, false)}
-                  onBlur={() => onUpdateMotif(selected.id, { label: selected.label.trim() || 'Motif' }, true)}
-                  className="input px-2.5 py-1.5 text-xs font-semibold"
-                  maxLength={60}
-                  placeholder="Motif name"
-                />
-              </label>
+              {/* Inline motif nickname + Quick-edit trigger */}
+              <div className="flex items-end gap-1.5">
+                <label className="min-w-0 flex-1">
+                  <span className="mb-1 block text-[10.5px] font-medium text-ink-soft">Motif label</span>
+                  <input
+                    type="text"
+                    value={selected.label}
+                    onChange={(e) => onUpdateMotif(selected.id, { label: e.target.value.slice(0, 60) }, false)}
+                    onBlur={() => onUpdateMotif(selected.id, { label: selected.label.trim() || 'Motif' }, true)}
+                    className="input px-2.5 py-1.5 text-xs font-semibold"
+                    maxLength={60}
+                    placeholder="Motif name"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => onEditMotif(selected.id)}
+                  className="btn btn-outline shrink-0 px-2.5 py-1.5 text-[11px]"
+                  title="Edit source motif pixels in a popup"
+                >
+                  <Pencil className="h-3 w-3 text-teal-dark" /> Edit pixels
+                </button>
+              </div>
 
               {/* Quick Preset Zones */}
               <div className="grid grid-cols-5 gap-1">

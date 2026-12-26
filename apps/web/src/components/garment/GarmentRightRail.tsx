@@ -2,7 +2,12 @@ import { AlertTriangle, CheckCircle2, Info, Sparkles } from 'lucide-react';
 import type { GarmentLayoutState, GarmentYarnStyle } from '@stitchgrid/core';
 import { YARN_STYLE_LABELS, YARN_SWATCHES } from '@/lib/knitTile';
 import { KnitwearStage } from '@/components/editor/KnitwearStage';
-import type { ComposedGarmentResult, GarmentWarning, GarmentWarningFix } from '@/lib/garmentStudio';
+import {
+  SWEATER_CONSTRUCTION_OPTIONS,
+  type ComposedGarmentResult,
+  type GarmentWarning,
+  type GarmentWarningFix,
+} from '@/lib/garmentStudio';
 import { cn } from '@/lib/utils';
 
 interface GarmentRightRailProps {
@@ -31,7 +36,11 @@ export function GarmentRightRail({
       <section className="border-b border-line p-4">
         <div className="mb-2.5 flex items-baseline justify-between gap-2">
           <h2 className="font-display text-sm font-semibold text-ink">Live knit preview</h2>
-          <span className="text-[11px] text-ink-soft capitalize">{layout.garment}</span>
+          <span className="text-[11px] text-ink-soft capitalize">
+            {layout.garment === 'sweater'
+              ? `Sweater · ${SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop'}`
+              : layout.garment}
+          </span>
         </div>
 
         <KnitwearStage

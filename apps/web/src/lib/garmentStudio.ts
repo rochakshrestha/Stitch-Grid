@@ -17,7 +17,20 @@ import {
   type GarmentType,
   type MotifPlacementInput,
   type PaletteColor,
+  type SweaterConstruction,
 } from '@stitchgrid/core';
+
+export const SWEATER_CONSTRUCTION_OPTIONS: Array<{
+  id: SweaterConstruction;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  { id: 'drop', label: 'Drop shoulder', shortLabel: 'Drop', description: 'Straight boxy sides & flat shoulder seam' },
+  { id: 'raglan', label: 'Raglan sleeve', shortLabel: 'Raglan', description: 'Diagonal decrease lines from underarm to neck' },
+  { id: 'set-in', label: 'Set-in sleeve', shortLabel: 'Set-in', description: 'Curved armhole scoop & sloped shoulder caps' },
+  { id: 'yoke', label: 'Circular yoke', shortLabel: 'Yoke', description: 'Banded decrease rounds across upper chest' },
+];
 
 export interface GarmentSizePreset {
   id: string;
@@ -45,11 +58,98 @@ export const SWEATER_SIZE_PRESETS: GarmentSizePreset[] = [
 ];
 
 export interface SweaterSeamGuide {
+  construction: SweaterConstruction;
   neckLeftCol: number;
   neckRightCol: number;
   neckDepthRows: number;
   armholeInsetCols: number;
   armholeBottomRow: number;
+  /** Row index (exclusive) where circular yoke decrease shaping ends. */
+  yokeBottomRow: number;
+  /** Horizontal decrease-round marker row indexes inside the circular yoke. */
+  yokeDecreaseRows: number[];
+  /** Number of rows over which set-in shoulder caps slope downward. */
+  shoulderSlopeRows: number;
+  /** Max scoop inset columns for curved set-in armhole. */
+  armholeCurveCols: number;
+}
+
+export type SweaterShapingZoneKind = 'neck' | 'armhole' | 'raglan' | 'shoulder' | 'yoke';
+
+/** Left raglan diagonal X boundary (in column units, 0..cols) at a given row. */
+export function raglanLeftColAtRow(row: number, sg: SweaterSeamGuide): number {
+  const denom = Math.max(1, sg.armholeBottomRow);
+  const t = Math.max(0, Math.min(1, row / denom));
+  // Starts at neckLeftCol at row 0 and slopes out to armholeInsetCols at armholeBottomRow
+  return sg.neckLeftCol * (1 - t) + sg.armholeInsetCols * t;
+}
+
+/** Right raglan diagonal X boundary (in column units, 0..cols) at a given row. */
+export function raglanRightColAtRow(row: number, cols: number, sg: SweaterSeamGuide): number {
+  const denom = Math.max(1, sg.armholeBottomRow);
+  const t = Math.max(0, Math.min(1, row / denom));
+  const rightUnderarm = cols - sg.armholeInsetCols;
+  return (sg.neckRightCol + 1) * (1 - t) + rightUnderarm * t;
+}
+
+/** Curved set-in armhole left inset width (in columns) at a given row. */
+export function setInArmholeInsetAtRow(row: number, sg: SweaterSeamGuide): number {
+  const denom = Math.max(1, sg.armholeBottomRow);
+  const t = Math.max(0, Math.min(1, row / denom));
+  // Straight upper edge, scooping gently inward near the underarm base
+  const curve = Math.pow(t, 2.2);
+  return Math.max(1, sg.armholeInsetCols * (0.42 + 0.58 * curve));
+}
+
+/**
+ * Shared hit-test for sweater shaping zones so visual guides and warnings stay 100% aligned.
+ */
+export function isCellInSweaterShapingZone(
+  row: number,
+  col: number,
+  cols: number,
+  sg: SweaterSeamGuide,
+): SweaterShapingZoneKind | null {
+  if (row < 0) return null;
+  // Neckline cutout applies to all constructions
+  if (row < sg.neckDepthRows && col >= sg.neckLeftCol && col <= sg.neckRightCol) {
+    return 'neck';
+  }
+  if (sg.construction === 'raglan') {
+    if (row < sg.armholeBottomRow) {
+      const leftBound = raglanLeftColAtRow(row + 0.5, sg);
+      const rightBound = raglanRightColAtRow(row + 0.5, cols, sg);
+      if (col < leftBound || col >= rightBound) return 'raglan';
+    }
+    return null;
+  }
+  if (sg.construction === 'set-in') {
+    if (row < sg.armholeBottomRow) {
+      const inset = setInArmholeInsetAtRow(row + 0.5, sg);
+      if (col < inset || col >= cols - inset) return 'armhole';
+    }
+    if (row < sg.shoulderSlopeRows) {
+      const shoulderFrac = 1 - row / Math.max(1, sg.shoulderSlopeRows);
+      const leftEnd = sg.neckLeftCol;
+      const rightStart = sg.neckRightCol + 1;
+      if (col < sg.armholeInsetCols + (leftEnd - sg.armholeInsetCols) * shoulderFrac * 0.4) return 'shoulder';
+      if (col >= cols - sg.armholeInsetCols - (cols - sg.armholeInsetCols - rightStart) * shoulderFrac * 0.4) return 'shoulder';
+    }
+    return null;
+  }
+  if (sg.construction === 'yoke') {
+    if (row < sg.yokeBottomRow) {
+      // Flag decrease-round marker bands specifically so knitters see shaping placement
+      if (sg.yokeDecreaseRows.includes(row)) return 'yoke';
+    }
+    return null;
+  }
+  // Drop shoulder: shallow straight side-armhole notch near shoulder seam
+  const dropNotchRows = Math.max(2, Math.round(sg.armholeBottomRow * 0.35));
+  if (row < dropNotchRows && (col < Math.max(2, Math.round(sg.armholeInsetCols * 0.65)) || col >= cols - Math.max(2, Math.round(sg.armholeInsetCols * 0.65)))) {
+    return 'armhole';
+  }
+  return null;
 }
 
 export interface ResolvedGarmentGrid {
@@ -175,13 +275,34 @@ export function resolveGarmentGrid(layout: GarmentLayoutState): ResolvedGarmentG
 
   const sweaterGuides: SweaterSeamGuide | null =
     layout.garment === 'sweater'
-      ? {
-          neckLeftCol: Math.round((cols * (1 - layout.sweater.neckWidthRatio)) / 2),
-          neckRightCol: Math.round((cols * (1 + layout.sweater.neckWidthRatio)) / 2) - 1,
-          neckDepthRows: Math.max(2, Math.round(rows * 0.11)),
-          armholeInsetCols: Math.max(2, Math.round(cols * 0.08)),
-          armholeBottomRow: Math.max(4, Math.round(rows * layout.sweater.armholeDropRatio)),
-        }
+      ? (() => {
+          const construction = layout.sweater.construction ?? 'drop';
+          const armholeBottomRow = Math.max(5, Math.round(rows * layout.sweater.armholeDropRatio));
+          const yokeBottomRow = Math.max(6, Math.round(rows * Math.min(0.45, Math.max(0.24, layout.sweater.armholeDropRatio))));
+          const yokeDecreaseRows = [
+            Math.max(1, Math.round(yokeBottomRow * 0.25)),
+            Math.max(2, Math.round(yokeBottomRow * 0.52)),
+            Math.max(3, Math.round(yokeBottomRow * 0.78)),
+          ].filter((v, idx, arr) => v < yokeBottomRow && arr.indexOf(v) === idx);
+          const armholeInsetCols =
+            construction === 'raglan'
+              ? Math.max(2, Math.round(cols * 0.06))
+              : construction === 'set-in'
+                ? Math.max(3, Math.round(cols * 0.11))
+                : Math.max(2, Math.round(cols * 0.07));
+          return {
+            construction,
+            neckLeftCol: Math.round((cols * (1 - layout.sweater.neckWidthRatio)) / 2),
+            neckRightCol: Math.round((cols * (1 + layout.sweater.neckWidthRatio)) / 2) - 1,
+            neckDepthRows: Math.max(2, Math.round(rows * 0.11)),
+            armholeInsetCols,
+            armholeBottomRow,
+            yokeBottomRow,
+            yokeDecreaseRows,
+            shoulderSlopeRows: Math.max(2, Math.round(rows * 0.05)),
+            armholeCurveCols: armholeInsetCols,
+          };
+        })()
       : null;
 
   return {
@@ -483,8 +604,15 @@ export function composeGarmentStudio(
   // Prepare placements in source-expanded order
   const placements: MotifPlacementInput[] = [];
   const clippedCounts: Record<string, number> = {};
-  const seamCrossings: Array<{ motifId: string; label: string; count: number; cells: Array<[number, number]> }> = [];
+  const seamCrossings: Array<{
+    motifId: string;
+    label: string;
+    count: number;
+    cells: Array<[number, number]>;
+    zones: Set<SweaterShapingZoneKind>;
+  }> = [];
   const crownOverlaps: Array<{ motifId: string; label: string; count: number; cells: Array<[number, number]> }> = [];
+  const borWraps: Array<{ motifId: string; label: string }> = [];
 
   const ribStartRow = Math.max(0, rows - layout.rib.rows);
 
@@ -498,12 +626,20 @@ export function composeGarmentStudio(
     const remapped = rawScaled.map((r) => r.map((v) => (v >= 0 && v < remap.length ? remap[v]! : -1)));
 
     let clipped = 0;
+    let crossesBor = false;
     const seamCells: Array<[number, number]> = [];
+    const seamZones = new Set<SweaterShapingZoneKind>();
     const crownCells: Array<[number, number]> = [];
     const step = motif.widthStitches + motif.gapCols;
 
     for (let rep = 0; rep < Math.max(1, motif.repeatX); rep++) {
       const startCol = motif.col + rep * step;
+      if (layout.wrapX) {
+        const normStart = ((Math.round(startCol) % cols) + cols) % cols;
+        if (normStart > 0 && normStart + motif.widthStitches > cols) {
+          crossesBor = true;
+        }
+      }
       placements.push({
         id: motif.id,
         col: startCol,
@@ -534,14 +670,12 @@ export function composeGarmentStudio(
               if (layout.garment === 'beanie' && grid.crownRounds > 0 && targetR < grid.crownRounds) {
                 crownCells.push([targetR, cIn]);
               }
-              // Sweater neckline / armhole seam guide overlap check
+              // Sweater neckline / armhole / raglan / set-in / yoke shaping overlap check
               if (layout.garment === 'sweater' && grid.sweaterGuides) {
-                const sg = grid.sweaterGuides;
-                const inNeck = targetR < sg.neckDepthRows && cIn >= sg.neckLeftCol && cIn <= sg.neckRightCol;
-                const inLeftArm = targetR < sg.armholeBottomRow && cIn < sg.armholeInsetCols;
-                const inRightArm = targetR < sg.armholeBottomRow && cIn >= cols - sg.armholeInsetCols;
-                if (inNeck || inLeftArm || inRightArm) {
+                const zone = isCellInSweaterShapingZone(targetR, cIn, cols, grid.sweaterGuides);
+                if (zone) {
                   seamCells.push([targetR, cIn]);
+                  seamZones.add(zone);
                 }
               }
             }
@@ -551,8 +685,11 @@ export function composeGarmentStudio(
     }
 
     clippedCounts[motif.id] = clipped;
+    if (crossesBor) {
+      borWraps.push({ motifId: motif.id, label: motif.label });
+    }
     if (seamCells.length > 0) {
-      seamCrossings.push({ motifId: motif.id, label: motif.label, count: seamCells.length, cells: seamCells.slice(0, 60) });
+      seamCrossings.push({ motifId: motif.id, label: motif.label, count: seamCells.length, cells: seamCells.slice(0, 80), zones: seamZones });
     }
     if (crownCells.length > 0) {
       crownOverlaps.push({ motifId: motif.id, label: motif.label, count: crownCells.length, cells: crownCells.slice(0, 60) });
@@ -621,17 +758,49 @@ export function composeGarmentStudio(
     }
   }
 
-  // 4. Sweater neckline / armhole seam crossings
+  // 4. Sweater construction-specific shaping zone crossings
   for (const sc of seamCrossings) {
+    const zones = sc.zones;
+    let title = `“${sc.label}” enters shaping zone (${sc.count} st)`;
+    let detail = 'Stitches cross the shaping guide zone — double-check if shaping will trim part of the motif.';
+    if (zones.has('raglan')) {
+      title = `“${sc.label}” crosses raglan sleeve line (${sc.count} st)`;
+      detail = 'Part of this motif runs outside the diagonal raglan decreases into the sleeve cap.';
+    } else if (zones.has('yoke')) {
+      title = `“${sc.label}” sits in yoke decrease band (${sc.count} st)`;
+      detail = 'Colorwork spanning circular yoke decrease rounds can distort unless spaced between decrease rounds.';
+    } else if (zones.has('armhole') && layout.sweater.construction === 'set-in') {
+      title = `“${sc.label}” crosses set-in armhole curve (${sc.count} st)`;
+      detail = 'Stitches extend past the curved set-in armhole shaping.';
+    } else if (zones.has('shoulder')) {
+      title = `“${sc.label}” reaches shoulder slope (${sc.count} st)`;
+      detail = 'Motif touches the sloped shoulder seam shaping.';
+    } else if (zones.has('neck')) {
+      title = `“${sc.label}” enters neckline cutout (${sc.count} st)`;
+      detail = 'Stitches sit inside the neckline bind-off zone.';
+    }
     warnings.push({
       id: `seam-${sc.motifId}`,
       kind: 'seam',
-      severity: 'info',
-      title: `“${sc.label}” enters neckline/armhole (${sc.count} st)`,
-      detail: 'Stitches cross the shaping guide zone — double-check if shaping will trim part of the motif.',
+      severity: zones.has('raglan') || zones.has('neck') ? 'warn' : 'info',
+      title,
+      detail,
       motifId: sc.motifId,
       cells: sc.cells,
       fixes: [{ label: 'Center motif', action: { type: 'center-motif', motifId: sc.motifId } }],
+    });
+  }
+
+  // 4b. Beginning-of-Round (BOR) seam wrap notice (non-blocking orientation hint)
+  for (const bw of borWraps) {
+    warnings.push({
+      id: `bor-${bw.motifId}`,
+      kind: 'seam',
+      severity: 'info',
+      title: `“${bw.label}” wraps across BOR seam`,
+      detail: 'This motif splits between the last column and column 1 (back seam / jog line). Use Shift BOR to inspect the seam in the center.',
+      motifId: bw.motifId,
+      fixes: [{ label: 'Center motif', action: { type: 'center-motif', motifId: bw.motifId } }],
     });
   }
 

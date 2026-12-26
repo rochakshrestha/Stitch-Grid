@@ -140,6 +140,42 @@ export async function registerUser(
   return publicUser(row);
 }
 
+/**
+ * Optionally ensures a single bootstrap user exists from environment variables.
+ * Never overwrites an existing account's password and silently skips invalid/placeholder values.
+ */
+export async function ensureSeedUser(
+  db: AppDb,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<'created' | 'exists' | 'skipped'> {
+  const rawEmail = (env.STITCHGRID_SEED_EMAIL ?? '').trim();
+  const password = env.STITCHGRID_SEED_PASSWORD ?? '';
+  const rawName = (env.STITCHGRID_SEED_NAME ?? '').trim();
+  if (!rawEmail || !password) return 'skipped';
+  if (rawEmail === 'STITCHGRID_SEED_EMAIL' || password === 'STITCHGRID_SEED_PASSWORD') return 'skipped';
+  if (password.length < 8) {
+    console.warn('[stitchgrid-api] STITCHGRID_SEED_PASSWORD must be at least 8 characters; skipping seed user.');
+    return 'skipped';
+  }
+  let email: string;
+  try {
+    email = normalizeEmail(rawEmail);
+  } catch {
+    console.warn('[stitchgrid-api] STITCHGRID_SEED_EMAIL is not a valid email address; skipping seed user.');
+    return 'skipped';
+  }
+  const existing = db.select({ id: users.id }).from(users).where(eq(users.email, email)).get();
+  if (existing) return 'exists';
+  const name = rawName && rawName !== 'STITCHGRID_SEED_NAME' ? rawName.slice(0, 80) : undefined;
+  try {
+    await registerUser(db, { email, password, name });
+    return 'created';
+  } catch (err) {
+    if (err instanceof AuthError && err.status === 409) return 'exists';
+    throw err;
+  }
+}
+
 export async function loginUser(db: AppDb, input: { email: string; password: string }): Promise<AuthUser> {
   const email = normalizeEmail(input.email);
   const password = String(input.password ?? '');
