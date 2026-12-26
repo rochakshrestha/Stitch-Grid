@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router';
 import { Maximize2, Shirt, X } from 'lucide-react';
 import type { ChartRecord } from '@stitchgrid/core';
 import { cn } from '@/lib/utils';
@@ -79,6 +80,15 @@ export function LivePreviewPane({ doc, garment, onGarmentChange, onExpand, onHid
           </span>
           {live ? 'Painting live…' : `Live on your knitted ${garment}`}
         </div>
+
+        <Link
+          to="/garment/$chartId"
+          params={{ chartId: doc.id }}
+          className="btn btn-outline mt-2.5 w-full px-2.5 py-1.5 text-[11.5px]"
+        >
+          <Shirt className="h-3.5 w-3.5 text-teal" />
+          Fit &amp; place in Garment Studio
+        </Link>
 
         {/* Yarn Texture */}
         <div className="mt-3 space-y-2.5 rounded-xl border border-line bg-white/65 p-2.5">

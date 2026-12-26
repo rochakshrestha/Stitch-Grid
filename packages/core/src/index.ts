@@ -5,6 +5,7 @@ export * from './chart.ts';
 export * from './pattern.ts';
 export * from './qr.ts';
 export * from './progress.ts';
+export * from './garment.ts';
 export * from './instructions.ts';
 export * from './numbering.ts';
 export * from './pages.ts';

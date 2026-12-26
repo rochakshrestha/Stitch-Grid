@@ -63,7 +63,6 @@ export function AccountSettingsDialog({ open, onClose }: { open: boolean; onClos
       queryClient.setQueryData<AuthMe>(['auth', 'me'], (prev) => ({
         authEnabled: prev?.authEnabled ?? true,
         allowSignup: prev?.allowSignup,
-        inviteRequired: prev?.inviteRequired,
         passwordResetEmailEnabled: prev?.passwordResetEmailEnabled,
         user: res.user,
       }));

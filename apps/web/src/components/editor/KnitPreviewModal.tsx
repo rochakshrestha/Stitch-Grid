@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { Link } from '@tanstack/react-router';
 import { Download, Shirt, X } from 'lucide-react';
 import type { ChartRecord } from '@stitchgrid/core';
 import { cn } from '@/lib/utils';
@@ -177,7 +178,15 @@ export function KnitPreviewModal({ open, onClose, doc, garment, onGarmentChange 
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-paper/50 px-5 py-3">
           <span className="text-[11px] text-ink-soft">Visual wool mockup — switch yarn textures, layouts or base wool above.</span>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            <Link
+              to="/garment/$chartId"
+              params={{ chartId: doc.id }}
+              onClick={onClose}
+              className="btn btn-primary px-3.5 py-2 text-xs"
+            >
+              <Shirt className="h-3.5 w-3.5" /> Open Garment Studio
+            </Link>
             <button type="button" onClick={downloadSvg} className="btn btn-outline px-3.5 py-2 text-xs">
               <Download className="h-3.5 w-3.5" /> Download mockup SVG
             </button>
