@@ -12,12 +12,14 @@ import {
   LogOut,
   Menu,
   Search,
+  Settings,
   Sparkles,
   Wand2,
   X,
 } from 'lucide-react';
 import type { CraftId } from '@stitchgrid/core';
 import { Brand } from '@/components/Brand';
+import { AccountSettingsDialog } from '@/components/AccountSettingsDialog';
 import { PixelBirdArt } from '@/components/PixelBirdArt';
 import { CreateChartPanel } from '@/components/CreateChartPanel';
 import { McpSetup, ToolChips } from '@/components/McpSetup';
@@ -34,6 +36,7 @@ export const Route = createFileRoute('/')({
 function HomePage() {
   const { user, authEnabled, logout } = useAuth();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [chartSearch, setChartSearch] = useState('');
   const [chartCraft, setChartCraft] = useState<'all' | CraftId>('all');
@@ -106,22 +109,26 @@ function HomePage() {
 
           <div className="flex shrink-0 items-center gap-2">
             {authEnabled && (
-              <div className="hidden items-center gap-2 md:flex">
-                <span
-                  className="hidden max-w-[140px] truncate text-xs font-medium text-ink-soft lg:inline"
-                  title={user.email}
+              <div className="hidden items-center gap-1.5 md:flex">
+                <button
+                  type="button"
+                  onClick={() => setAccountOpen(true)}
+                  className="btn btn-outline max-w-[170px] px-3 py-2 text-[13px] whitespace-nowrap shrink-0"
+                  title={`Account settings (${user.email})`}
                 >
-                  {user.name || user.email}
-                </span>
+                  <Settings className="h-3.5 w-3.5 shrink-0" />
+                  <span className="hidden truncate lg:inline">{user.name || 'Account'}</span>
+                  <span className="lg:hidden">Account</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => void handleSignOut()}
                   disabled={signingOut}
-                  className="btn btn-outline px-3 py-2 text-[13px] whitespace-nowrap shrink-0"
+                  className="icon-btn"
+                  aria-label="Sign out"
                   title={`Sign out (${user.email})`}
                 >
-                  <LogOut className="h-3.5 w-3.5" />
-                  Sign out
+                  <LogOut className="h-4 w-4" />
                 </button>
               </div>
             )}
@@ -183,8 +190,18 @@ function HomePage() {
               </a>
             </nav>
             {authEnabled && (
-              <div className="mt-2 flex items-center justify-between gap-2 border-t border-line pt-2 px-1">
-                <span className="truncate text-xs font-medium text-ink-soft">{user.name || user.email}</span>
+              <div className="mt-2 flex items-center justify-between gap-2 border-t border-line px-1 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    closeMobileNav();
+                    setAccountOpen(true);
+                  }}
+                  className="btn btn-outline min-w-0 flex-1 justify-start truncate px-3 py-1.5 text-xs"
+                >
+                  <Settings className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">{user.name || user.email}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => void handleSignOut()}
@@ -199,6 +216,7 @@ function HomePage() {
           </div>
         )}
       </header>
+      {authEnabled && <AccountSettingsDialog open={accountOpen} onClose={() => setAccountOpen(false)} />}
 
       <main>
         {/* Hero */}

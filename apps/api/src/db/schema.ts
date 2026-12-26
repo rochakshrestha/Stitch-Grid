@@ -23,6 +23,18 @@ export const sessions = sqliteTable('sessions', {
 
 export type SessionRow = typeof sessions.$inferSelect;
 
+export const passwordResets = sqliteTable('password_resets', {
+  id: text('id').primaryKey(),
+  userId: text('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  createdAt: text('created_at').notNull(),
+  expiresAt: text('expires_at').notNull(),
+  usedAt: text('used_at'),
+});
+
+export type PasswordResetRow = typeof passwordResets.$inferSelect;
+
 export const apiKeys = sqliteTable('api_keys', {
   id: text('id').primaryKey(),
   userId: text('user_id')

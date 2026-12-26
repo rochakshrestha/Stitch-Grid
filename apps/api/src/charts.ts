@@ -1,4 +1,4 @@
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import {
   BASE_LAYER_ID,
   ChartError,
@@ -38,6 +38,33 @@ export class NotFoundError extends Error {
     super(message);
     this.name = 'NotFoundError';
   }
+}
+
+const DEFAULT_MAX_CHART_VERSIONS = 100;
+
+function maxChartVersions(): number {
+  const raw = process.env.STITCHGRID_MAX_VERSIONS;
+  if (raw === undefined || raw === '') return DEFAULT_MAX_CHART_VERSIONS;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return DEFAULT_MAX_CHART_VERSIONS;
+  if (parsed <= 0) return 0; // 0 disables pruning
+  return Math.max(10, parsed);
+}
+
+function pruneChartVersions(tx: { select: AppDb['select']; delete: AppDb['delete'] }, chartId: string) {
+  const limit = maxChartVersions();
+  if (limit <= 0) return;
+  const stale = tx
+    .select({ id: chartVersions.id })
+    .from(chartVersions)
+    .where(eq(chartVersions.chartId, chartId))
+    .orderBy(desc(chartVersions.version))
+    .all()
+    .slice(limit);
+  if (stale.length === 0) return;
+  tx.delete(chartVersions)
+    .where(inArray(chartVersions.id, stale.map((r) => r.id)))
+    .run();
 }
 
 export interface ChartSummary {
@@ -260,6 +287,7 @@ export function applyChartOps(
     tx.insert(chartVersions)
       .values({ chartId: id, version, note: note?.slice(0, 200) || null, snapshot, createdAt: now })
       .run();
+    pruneChartVersions(tx, id);
   });
   return {
     chart: toRecord({
@@ -385,6 +413,7 @@ export function replaceChartState(db: AppDb, id: string, input: ReplaceStateRequ
     tx.insert(chartVersions)
       .values({ chartId: id, version, note: input.note?.slice(0, 200) || 'State replaced', snapshot, createdAt: now })
       .run();
+    pruneChartVersions(tx, id);
   });
   return toRecord({
     ...row,
@@ -469,6 +498,7 @@ export function restoreVersion(db: AppDb, id: string, version: number, ownerId?:
     tx.insert(chartVersions)
       .values({ chartId: id, version: newVersion, note: `Restored v${version}`, snapshot, createdAt: now })
       .run();
+    pruneChartVersions(tx, id);
   });
   return toRecord({
     ...row,

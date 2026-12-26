@@ -35,6 +35,20 @@ It is automatically built and pushed by `.github/workflows/docker-publish.yml` w
 | `STITCHGRID_DB` | `/app/data/stitchgrid.sqlite` | SQLite path inside the `stitchgrid-data` volume |
 | `STITCHGRID_COOKIE_SECURE` | `true` | Keep `true` for HTTPS on xCloud; set `false` for plain HTTP localhost |
 | `STITCHGRID_SESSION_DAYS` | `30` | Session cookie lifetime in days |
+| `STITCHGRID_AUTH_ENABLED` | `true` | Require sign-in for private studio access |
+| `STITCHGRID_ALLOW_SIGNUP` | `true` | Set `false` after creating your private account(s) |
+| `STITCHGRID_INVITE_CODE` | *(empty)* | Optional invite code required to register |
+| `STITCHGRID_MAX_VERSIONS` | `100` | Version history snapshots kept per chart (`0` disables pruning) |
+| `STITCHGRID_FROM_EMAIL` | *(empty)* | Sender address for password reset emails (e.g., `StitchGrid <noreply@yourdomain.com>`) |
+| `STITCHGRID_PUBLIC_URL` | *(empty)* | Public site URL used in reset links (e.g., `https://stitchgrid.rochakhandknit.com`) |
+| `BREVO_API_KEY` | *(empty)* | Optional (1st priority): Brevo HTTP API key for password reset emails |
+| `SMTP_HOST` | *(empty)* | Optional (2nd priority): generic SMTP server (`SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`) |
+| `RESEND_API_KEY` | *(empty)* | Optional (3rd fallback): Resend API key for password reset emails |
+| `S3_BUCKET` | *(empty)* | Optional: S3-compatible bucket for automatic SQLite backups (with `S3_ACCESS_KEY_ID` & `S3_SECRET_ACCESS_KEY`) |
+| `S3_ENDPOINT` | *(empty)* | Optional: custom S3 endpoint (R2, B2, Spaces, MinIO); leave blank for AWS S3 |
+| `S3_REGION` | `auto` / `us-east-1` | Bucket region (`auto` for custom endpoint, `us-east-1` for AWS) |
+| `S3_PREFIX` | `stitchgrid-backups/` | Folder prefix inside the bucket |
+| `S3_BACKUP_INTERVAL_HOURS` | `24` | Auto-backup interval in hours (`0` disables timer; run manually or via cron) |
 
 5. Click **Deploy**. Verify `https://<your-domain>/api/health` returns `{ "ok": true, ... }`.
 
@@ -53,14 +67,26 @@ Open `http://localhost:3000` (studio), `http://localhost:3000/api/health`, and `
 
 ---
 
-## 4. Backups & MCP agents
+## 4. Backups, Password Reset & MCP agents
 
 ```bash
 # Logs
 docker compose logs -f stitchgrid
 
-# Back up SQLite database
-docker compose cp stitchgrid:/app/data/stitchgrid.sqlite ./stitchgrid-backup.sqlite
+# Safe online SQLite backup (merges WAL changes without stopping the app)
+./scripts/backup-sqlite.sh
+
+# Trigger an immediate S3-compatible backup (uses S3_* env vars inside container)
+docker exec stitchgrid bun scripts/backup-s3.ts
+
+# Optional off-site backup via rclone (S3, Cloudflare R2, Backblaze B2, Google Drive)
+RCLONE_REMOTE=r2:stitchgrid-backups ./scripts/backup-sqlite.sh
+
+# Daily cron example (3:00 AM daily, keeps 14 days locally)
+# 0 3 * * * RCLONE_REMOTE=r2:stitchgrid-backups /var/www/stitchgrid.rochakhandknit.com/scripts/backup-sqlite.sh
+
+# Direct admin password reset (revokes all existing sessions for that user)
+docker exec stitchgrid bun scripts/reset-password.ts you@example.com "new-strong-password"
 ```
 
 To connect a local MCP agent to your hosted StitchGrid instance:

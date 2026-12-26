@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNotNull, isNull, lte, or } from 'drizzle-orm';
 import type { AppDb } from './db/client.ts';
-import { apiKeys, sessions, users } from './db/schema.ts';
+import { apiKeys, passwordResets, sessions, users } from './db/schema.ts';
 
 export const DEFAULT_SESSION_TTL_DAYS = 30;
 export const SESSION_COOKIE_NAME = 'sg_session';
@@ -64,8 +64,8 @@ export class RateLimiter {
     this.windowMs = opts.windowMs;
   }
 
-  check(bucket: 'login' | 'register', key: string): boolean {
-    const max = bucket === 'login' ? this.loginMax : this.registerMax;
+  check(bucket: 'login' | 'register' | 'password', key: string): boolean {
+    const max = bucket === 'login' ? this.loginMax : bucket === 'password' ? this.loginMax : this.registerMax;
     const now = Date.now();
     const cutoff = now - this.windowMs;
     const k = `${bucket}:${key}`;
@@ -148,6 +148,121 @@ export async function loginUser(db: AppDb, input: { email: string; password: str
   const ok = await Bun.password.verify(password, row.passwordHash);
   if (!ok) throw new AuthError('Invalid email or password.', 401);
   return publicUser(row);
+}
+
+export function verifyInviteCode(provided: string | undefined, expected: string): boolean {
+  const actual = String(provided ?? '').trim();
+  if (!actual || !expected) return false;
+  return safeEqualHex(sha256(actual), sha256(expected));
+}
+
+export function updateUserProfile(db: AppDb, userId: string, input: { name?: string | null }): AuthUser {
+  const existing = db.select().from(users).where(eq(users.id, userId)).get();
+  if (!existing) throw new AuthError('Account not found.', 404);
+  const name = input.name === undefined ? existing.name : input.name?.trim().slice(0, 80) || null;
+  const now = new Date().toISOString();
+  db.update(users).set({ name, updatedAt: now }).where(eq(users.id, userId)).run();
+  return publicUser({ ...existing, name });
+}
+
+export async function changePassword(
+  db: AppDb,
+  userId: string,
+  input: { currentPassword: string; newPassword: string },
+): Promise<AuthUser> {
+  const row = db.select().from(users).where(eq(users.id, userId)).get();
+  if (!row) throw new AuthError('Account not found.', 404);
+  const currentPassword = String(input.currentPassword ?? '');
+  const newPassword = String(input.newPassword ?? '');
+  if (newPassword.length < 8) {
+    throw new AuthError('New password must be at least 8 characters long.', 400);
+  }
+  const ok = await Bun.password.verify(currentPassword, row.passwordHash);
+  if (!ok) throw new AuthError('Current password is incorrect.', 401);
+  const passwordHash = await Bun.password.hash(newPassword, { algorithm: 'bcrypt', cost: 10 });
+  const now = new Date().toISOString();
+  db.transaction((tx) => {
+    tx.update(users).set({ passwordHash, updatedAt: now }).where(eq(users.id, userId)).run();
+    tx.delete(sessions).where(eq(sessions.userId, userId)).run();
+    tx.delete(passwordResets).where(eq(passwordResets.userId, userId)).run();
+  });
+  return publicUser(row);
+}
+
+export async function resetUserPasswordDirect(db: AppDb, emailInput: string, newPassword: string): Promise<AuthUser> {
+  const email = normalizeEmail(emailInput);
+  if (newPassword.length < 8) {
+    throw new AuthError('Password must be at least 8 characters long.', 400);
+  }
+  const row = db.select().from(users).where(eq(users.email, email)).get();
+  if (!row) throw new AuthError(`No account found for ${email}.`, 404);
+  const passwordHash = await Bun.password.hash(newPassword, { algorithm: 'bcrypt', cost: 10 });
+  const now = new Date().toISOString();
+  db.transaction((tx) => {
+    tx.update(users).set({ passwordHash, updatedAt: now }).where(eq(users.id, row.id)).run();
+    tx.delete(sessions).where(eq(sessions.userId, row.id)).run();
+    tx.delete(passwordResets).where(eq(passwordResets.userId, row.id)).run();
+  });
+  return publicUser(row);
+}
+
+export const RESET_TOKEN_TTL_MINUTES = 60;
+
+export function createPasswordReset(
+  db: AppDb,
+  emailInput: string,
+): { token: string; expiresAt: string; user: AuthUser } | null {
+  const email = String(emailInput ?? '').trim().toLowerCase();
+  if (!email) return null;
+  const row = db.select().from(users).where(eq(users.email, email)).get();
+  if (!row || row.id === LOCAL_USER_ID) return null;
+  const token = randomBytes(32).toString('base64url');
+  const id = sha256(token);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + RESET_TOKEN_TTL_MINUTES * 60 * 1000).toISOString();
+  db.transaction((tx) => {
+    tx.delete(passwordResets).where(eq(passwordResets.userId, row.id)).run();
+    tx.insert(passwordResets)
+      .values({ id, userId: row.id, createdAt: now.toISOString(), expiresAt, usedAt: null })
+      .run();
+  });
+  return { token, expiresAt, user: publicUser(row) };
+}
+
+export async function consumePasswordReset(db: AppDb, rawToken: string, newPassword: string): Promise<AuthUser> {
+  const token = String(rawToken ?? '').trim();
+  if (!token) throw new AuthError('Invalid or expired reset link.', 400);
+  if (String(newPassword ?? '').length < 8) {
+    throw new AuthError('Password must be at least 8 characters long.', 400);
+  }
+  const id = sha256(token);
+  const nowIso = new Date().toISOString();
+  const resetRow = db
+    .select()
+    .from(passwordResets)
+    .where(and(eq(passwordResets.id, id), isNull(passwordResets.usedAt)))
+    .get();
+  if (!resetRow || Date.parse(resetRow.expiresAt) <= Date.now()) {
+    if (resetRow) db.delete(passwordResets).where(eq(passwordResets.id, id)).run();
+    throw new AuthError('Invalid or expired reset link.', 400);
+  }
+  const userRow = db.select().from(users).where(eq(users.id, resetRow.userId)).get();
+  if (!userRow) throw new AuthError('Invalid or expired reset link.', 400);
+  const passwordHash = await Bun.password.hash(String(newPassword), { algorithm: 'bcrypt', cost: 10 });
+  db.transaction((tx) => {
+    tx.update(users).set({ passwordHash, updatedAt: nowIso }).where(eq(users.id, userRow.id)).run();
+    tx.update(passwordResets).set({ usedAt: nowIso }).where(eq(passwordResets.id, id)).run();
+    tx.delete(sessions).where(eq(sessions.userId, userRow.id)).run();
+  });
+  return publicUser(userRow);
+}
+
+export function pruneExpiredAuthRows(db: AppDb) {
+  const nowIso = new Date().toISOString();
+  db.delete(sessions).where(lte(sessions.expiresAt, nowIso)).run();
+  db.delete(passwordResets)
+    .where(or(lte(passwordResets.expiresAt, nowIso), isNotNull(passwordResets.usedAt)))
+    .run();
 }
 
 export function createSession(db: AppDb, userId: string, opts: { ttlDays?: number } = {}) {

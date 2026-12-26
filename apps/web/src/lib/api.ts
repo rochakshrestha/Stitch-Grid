@@ -149,6 +149,8 @@ export interface AuthUser {
 export interface AuthMe {
   authEnabled: boolean;
   allowSignup?: boolean;
+  inviteRequired?: boolean;
+  passwordResetEmailEnabled?: boolean;
   user: AuthUser | null;
 }
 
@@ -242,9 +244,17 @@ export const api = {
   me: () => request<AuthMe>('/auth/me'),
   login: (input: { email: string; password: string }) =>
     request<{ user: AuthUser; expiresAt: string }>('/auth/login', withJson('POST', input)),
-  register: (input: { email: string; password: string; name?: string }) =>
+  register: (input: { email: string; password: string; name?: string; inviteCode?: string }) =>
     request<{ user: AuthUser; expiresAt: string }>('/auth/register', withJson('POST', input)),
   logout: () => request<{ ok: true }>('/auth/logout', { method: 'POST' }),
+  updateProfile: (input: { name?: string | null }) =>
+    request<{ user: AuthUser }>('/auth/me', withJson('PATCH', input)),
+  changePassword: (input: { currentPassword: string; newPassword: string }) =>
+    request<{ ok: true; user: AuthUser }>('/auth/change-password', withJson('POST', input)),
+  forgotPassword: (email: string) =>
+    request<{ ok: true; mode: 'email' | 'manual'; message: string }>('/auth/forgot-password', withJson('POST', { email })),
+  resetPassword: (input: { token: string; password: string }) =>
+    request<{ ok: true; user: AuthUser; expiresAt: string }>('/auth/reset-password', withJson('POST', input)),
   listApiKeys: () => request<{ apiKeys: ApiKeySummary[] }>('/auth/api-keys'),
   createApiKey: (name?: string) => request<{ key: string; apiKey: ApiKeySummary }>('/auth/api-keys', withJson('POST', { name })),
   revokeApiKey: (id: string) => request<{ ok: true; id: string }>(`/auth/api-keys/${id}`, { method: 'DELETE' }),
