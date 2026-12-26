@@ -6,6 +6,7 @@ import type {
   ChartSummary,
   CraftDef,
   FinishedSize,
+  GarmentLayoutState,
   GaugeSpec,
   Instructions,
   PaletteInputColor,
@@ -22,6 +23,7 @@ export type {
   ChartSummary,
   CraftDef,
   FinishedSize,
+  GarmentLayoutState,
   GaugeSpec,
   Instructions,
   PaletteInputColor,
@@ -149,7 +151,6 @@ export interface AuthUser {
 export interface AuthMe {
   authEnabled: boolean;
   allowSignup?: boolean;
-  inviteRequired?: boolean;
   passwordResetEmailEnabled?: boolean;
   user: AuthUser | null;
 }
@@ -244,7 +245,7 @@ export const api = {
   me: () => request<AuthMe>('/auth/me'),
   login: (input: { email: string; password: string }) =>
     request<{ user: AuthUser; expiresAt: string }>('/auth/login', withJson('POST', input)),
-  register: (input: { email: string; password: string; name?: string; inviteCode?: string }) =>
+  register: (input: { email: string; password: string; name?: string }) =>
     request<{ user: AuthUser; expiresAt: string }>('/auth/register', withJson('POST', input)),
   logout: () => request<{ ok: true }>('/auth/logout', { method: 'POST' }),
   updateProfile: (input: { name?: string | null }) =>
@@ -304,6 +305,10 @@ export const api = {
     request<{ chartId: string; state: ChartProgress; updatedAt: string | null }>(`/charts/${id}/progress`),
   saveProgress: (id: string, state: ChartProgress) =>
     request<{ chartId: string; state: ChartProgress; updatedAt: string }>(`/charts/${id}/progress`, withJson('PUT', state)),
+  getGarmentLayout: (id: string) =>
+    request<{ chartId: string; state: GarmentLayoutState | null; updatedAt: string | null }>(`/charts/${id}/garment`),
+  saveGarmentLayout: (id: string, state: GarmentLayoutState) =>
+    request<{ chartId: string; state: GarmentLayoutState; updatedAt: string }>(`/charts/${id}/garment`, withJson('PUT', state)),
   versions: (id: string) => request<{ versions: VersionSummary[] }>(`/charts/${id}/versions`),
   restore: (id: string, version: number) => request<ChartRecord>(`/charts/${id}/restore/${version}`, { method: 'POST' }),
 

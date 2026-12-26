@@ -3113,6 +3113,15 @@ function EditorPage() {
                       <Hand className="h-4 w-4 shrink-0 text-teal" strokeWidth={2.1} />
                       Make mode (row by row)
                     </Link>
+                    <Link
+                      to="/garment/$chartId"
+                      params={{ chartId: doc.id }}
+                      onClick={() => setMoreOpen(false)}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-semibold text-ink transition hover:bg-paper"
+                    >
+                      <Shirt className="h-4 w-4 shrink-0 text-coral" strokeWidth={2.1} />
+                      Garment Studio (fit &amp; place)
+                    </Link>
                     <ArrangeItem
                       icon={FileText}
                       label="Written instructions"
@@ -4254,6 +4263,15 @@ function EditorPage() {
               icon: Shirt,
               keywords: 'sweater beanie hem yoke pocket',
               onSelect: () => setKnitOpen(true),
+            },
+            {
+              id: 'nav-garment-studio',
+              group: 'Studio & previews',
+              label: 'Open Garment Studio',
+              description: 'Size with yarn gauge, move/resize motifs & check fit',
+              icon: Shirt,
+              keywords: 'garment sweater beanie gauge fit place repeat rib float',
+              onSelect: () => void navigate({ to: '/garment/$chartId', params: { chartId: doc.id } }),
             },
             {
               id: 'toggle-live-knit',

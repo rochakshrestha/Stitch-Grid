@@ -6,11 +6,13 @@ import {
   baseLayer,
   computeStats,
   createChartDoc,
+  defaultGarmentLayout,
   defaultProgress,
   finalizePalette,
   finishedSizeForGrid,
   flattenLayers,
   maxCursorForGrid,
+  normalizeGarmentLayout,
   normalizeGauge,
   normalizePattern,
   normalizeProgress,
@@ -25,12 +27,13 @@ import {
   type ChartRecord,
   type CraftId,
   type FinishedSize,
+  type GarmentLayoutState,
   type GaugeSpec,
   type PaletteColor,
   type PaletteInputColor,
   type PatternSettings,
 } from '@stitchgrid/core';
-import { chartProgress, chartVersions, charts, type ChartRow } from './db/schema.ts';
+import { chartProgress, chartVersions, charts, garmentLayouts, type ChartRow } from './db/schema.ts';
 import type { AppDb } from './db/client.ts';
 
 export class NotFoundError extends Error {
@@ -546,3 +549,46 @@ export function saveChartProgress(db: AppDb, id: string, input: unknown, ownerId
     .run();
   return { chartId: id, state, updatedAt: now };
 }
+
+/* ------------------------------------------------------------------ */
+/* Garment Studio layouts                                              */
+/* ------------------------------------------------------------------ */
+
+export interface GarmentLayoutResponse {
+  chartId: string;
+  state: GarmentLayoutState | null;
+  updatedAt: string | null;
+}
+
+export function getGarmentLayout(db: AppDb, id: string, ownerId?: string): GarmentLayoutResponse {
+  const row = requireRow(db, id, ownerId);
+  const stored = db.select().from(garmentLayouts).where(eq(garmentLayouts.chartId, id)).get();
+  if (!stored) {
+    return {
+      chartId: id,
+      state: null,
+      updatedAt: null,
+    };
+  }
+  const normalized = normalizeGarmentLayout(stored.state);
+  // Keep gauge synced fallback only if missing; preserve user's studio gauge edits.
+  if (!normalized.gauge && row.gauge) normalized.gauge = row.gauge;
+  return {
+    chartId: id,
+    state: normalized,
+    updatedAt: stored.updatedAt,
+  };
+}
+
+export function saveGarmentLayout(db: AppDb, id: string, input: unknown, ownerId?: string): GarmentLayoutResponse {
+  requireRow(db, id, ownerId);
+  const state = normalizeGarmentLayout(input);
+  const now = new Date().toISOString();
+  db.insert(garmentLayouts)
+    .values({ chartId: id, state, updatedAt: now })
+    .onConflictDoUpdate({ target: garmentLayouts.chartId, set: { state, updatedAt: now } })
+    .run();
+  return { chartId: id, state, updatedAt: now };
+}
+
+export { defaultGarmentLayout };

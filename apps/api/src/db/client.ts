@@ -71,6 +71,11 @@ CREATE TABLE IF NOT EXISTS chart_progress (
   state TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS garment_layouts (
+  chart_id TEXT PRIMARY KEY REFERENCES charts(id) ON DELETE CASCADE,
+  state TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
   owner_id TEXT REFERENCES users(id) ON DELETE CASCADE,

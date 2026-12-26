@@ -25,7 +25,6 @@ function RootLayout() {
       queryClient.setQueryData<AuthMe>(['auth', 'me'], (prev) => ({
         authEnabled: true,
         allowSignup: prev?.allowSignup ?? true,
-        inviteRequired: prev?.inviteRequired ?? false,
         passwordResetEmailEnabled: prev?.passwordResetEmailEnabled ?? false,
         user: null,
       }));
@@ -46,7 +45,6 @@ function RootLayout() {
     queryClient.setQueryData<AuthMe>(['auth', 'me'], (prev) => ({
       authEnabled: prev?.authEnabled ?? true,
       allowSignup: prev?.allowSignup ?? true,
-      inviteRequired: prev?.inviteRequired ?? false,
       passwordResetEmailEnabled: prev?.passwordResetEmailEnabled ?? false,
       user: null,
     }));
@@ -86,20 +84,17 @@ function RootLayout() {
 
   const authEnabled = meQuery.data?.authEnabled ?? true;
   const allowSignup = meQuery.data?.allowSignup ?? true;
-  const inviteRequired = meQuery.data?.inviteRequired ?? false;
   const passwordResetEmailEnabled = meQuery.data?.passwordResetEmailEnabled ?? false;
 
   if (authEnabled && !meQuery.data?.user) {
     return (
       <AuthGate
         allowSignup={allowSignup}
-        inviteRequired={inviteRequired}
         passwordResetEmailEnabled={passwordResetEmailEnabled}
         onAuthenticated={(authenticatedUser) => {
           queryClient.setQueryData<AuthMe>(['auth', 'me'], {
             authEnabled: true,
             allowSignup,
-            inviteRequired,
             passwordResetEmailEnabled,
             user: authenticatedUser,
           });

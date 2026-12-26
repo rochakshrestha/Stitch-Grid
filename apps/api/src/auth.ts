@@ -150,12 +150,6 @@ export async function loginUser(db: AppDb, input: { email: string; password: str
   return publicUser(row);
 }
 
-export function verifyInviteCode(provided: string | undefined, expected: string): boolean {
-  const actual = String(provided ?? '').trim();
-  if (!actual || !expected) return false;
-  return safeEqualHex(sha256(actual), sha256(expected));
-}
-
 export function updateUserProfile(db: AppDb, userId: string, input: { name?: string | null }): AuthUser {
   const existing = db.select().from(users).where(eq(users.id, userId)).get();
   if (!existing) throw new AuthError('Account not found.', 404);

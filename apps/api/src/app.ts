@@ -56,8 +56,6 @@ export interface ApiOptions {
   authEnabled?: boolean;
   /** Allow new users to register accounts. Defaults to STITCHGRID_ALLOW_SIGNUP or true. */
   allowSignup?: boolean;
-  /** Optional invite code required during registration. Defaults to STITCHGRID_INVITE_CODE. */
-  inviteCode?: string;
   /** Override auth rate limits (mainly useful for tests). */
   authLimits?: { loginMax?: number; registerMax?: number; windowMs?: number };
 }
@@ -193,8 +191,6 @@ export function createApi(opts: ApiOptions = {}) {
     opts.sessionTtlDays ?? (Number.parseInt(process.env.STITCHGRID_SESSION_DAYS ?? '', 10) || auth.DEFAULT_SESSION_TTL_DAYS);
   const authEnabled = opts.authEnabled ?? parseBool(process.env.STITCHGRID_AUTH_ENABLED, true);
   const allowSignup = opts.allowSignup ?? parseBool(process.env.STITCHGRID_ALLOW_SIGNUP, true);
-  const inviteCode = (opts.inviteCode ?? process.env.STITCHGRID_INVITE_CODE ?? '').trim();
-  const inviteRequired = inviteCode.length > 0;
   const emailConfig = loadEmailConfig();
   const passwordResetEmailEnabled = emailConfig.provider !== 'none';
   // Keep sessions & reset tokens lean with an hourly sweep that does not hold the process open.
@@ -397,10 +393,6 @@ export function createApi(opts: ApiOptions = {}) {
             set.status = 403;
             return { error: 'Registration is currently closed.' };
           }
-          if (inviteRequired && !auth.verifyInviteCode(body.inviteCode, inviteCode)) {
-            set.status = 403;
-            return { error: 'A valid invite code is required to register.' };
-          }
           if (!limiter.check('register', auth.clientIp(request))) {
             set.status = 429;
             return { error: 'Too many registration attempts. Try again later.' };
@@ -419,7 +411,6 @@ export function createApi(opts: ApiOptions = {}) {
           email: t.String({ description: 'Account email address' }),
           password: t.String({ description: 'Password (minimum 8 characters)' }),
           name: t.Optional(t.String({ description: 'Optional display name' })),
-          inviteCode: t.Optional(t.String({ description: 'Optional invite code when STITCHGRID_INVITE_CODE is configured' })),
         }),
         detail: { tags: ['Auth'], summary: 'Create a local account and start a session' },
       },
@@ -463,7 +454,6 @@ export function createApi(opts: ApiOptions = {}) {
       ({ authCtx }) => ({
         authEnabled,
         allowSignup,
-        inviteRequired,
         passwordResetEmailEnabled,
         user: authCtx?.user ?? (authEnabled ? null : auth.getOrCreateLocalUser(db)),
       }),
@@ -1401,6 +1391,45 @@ export function createApi(opts: ApiOptions = {}) {
           tags: ['Charts'],
           summary: 'Save personal make-mode progress (cursor, direction, dimming and marked cells)',
           description: 'Upserts the progress state for this chart. Invalid values are normalized/clamped to the chart grid; a malformed body (non-object) is rejected.',
+        },
+      },
+    )
+    .get(
+      '/api/charts/:id/garment',
+      ({ params, set, authCtx }) => {
+        try {
+          return charts.getGarmentLayout(db, params.id, ownerOf(authCtx));
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        detail: {
+          tags: ['Charts'],
+          summary: 'Get saved Garment Studio layout for a chart',
+          description: 'Returns the saved sweater/beanie sizing, gauge, and motif placement layout for this chart, or state: null when none exists yet.',
+        },
+      },
+    )
+    .put(
+      '/api/charts/:id/garment',
+      ({ params, body, set, authCtx }) => {
+        try {
+          return charts.saveGarmentLayout(db, params.id, body, ownerOf(authCtx));
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        body: t.Any({
+          description: 'GarmentLayoutState object containing garment type, gauge, target size, ribbing, guides, wrap settings, and motif placements.',
+        }),
+        detail: {
+          tags: ['Charts'],
+          summary: 'Save Garment Studio layout for a chart',
+          description: 'Upserts the garment sizing and motif placement state so the user can resume from where they left off.',
         },
       },
     )

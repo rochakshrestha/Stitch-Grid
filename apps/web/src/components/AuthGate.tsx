@@ -14,12 +14,10 @@ function readInitialResetToken(): string | null {
 
 export function AuthGate({
   allowSignup = true,
-  inviteRequired = false,
   passwordResetEmailEnabled = false,
   onAuthenticated,
 }: {
   allowSignup?: boolean;
-  inviteRequired?: boolean;
   passwordResetEmailEnabled?: boolean;
   onAuthenticated: (user: AuthUser) => void;
 }) {
@@ -27,7 +25,6 @@ export function AuthGate({
   const [mode, setMode] = useState<AuthMode>(() => (readInitialResetToken() ? 'reset' : 'login'));
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [inviteCode, setInviteCode] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -112,10 +109,6 @@ export function AuthGate({
       return;
     }
     if (activeMode === 'register') {
-      if (inviteRequired && !inviteCode.trim()) {
-        setError('Please enter your invite code.');
-        return;
-      }
       if (password.length < 8) {
         setError('Password must be at least 8 characters long.');
         return;
@@ -137,7 +130,6 @@ export function AuthGate({
               email: trimmedEmail,
               password,
               name: name.trim() || undefined,
-              inviteCode: inviteRequired ? inviteCode.trim() : undefined,
             })
           : await api.login({ email: trimmedEmail, password });
       onAuthenticated(res.user);
@@ -233,25 +225,6 @@ export function AuthGate({
                   placeholder="Rochak"
                   className="input"
                   maxLength={80}
-                  disabled={submitting}
-                />
-              </div>
-            )}
-
-            {activeMode === 'register' && inviteRequired && (
-              <div>
-                <label htmlFor="auth-invite" className="label">
-                  Invite code
-                </label>
-                <input
-                  id="auth-invite"
-                  type="text"
-                  autoComplete="off"
-                  value={inviteCode}
-                  onChange={(e) => setInviteCode(e.target.value)}
-                  placeholder="Enter your invite code"
-                  className="input"
-                  required
                   disabled={submitting}
                 />
               </div>
@@ -393,9 +366,7 @@ export function AuthGate({
 
           <p className="mt-5 text-center text-xs leading-relaxed text-ink-soft">
             {allowSignup
-              ? inviteRequired
-                ? 'Private studio — an invite code is required to create an account.'
-                : 'Each account keeps its own private charts, progress, and API keys.'
+              ? 'Each account keeps its own private charts, progress, and API keys.'
               : 'New registrations are closed. Sign in with an existing account.'}
           </p>
         </div>
