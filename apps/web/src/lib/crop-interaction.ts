@@ -1,96 +1,120 @@
 import type { ImageCrop } from '@stitchgrid/core';
 
-export type CropHandle = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
-export type CropHit = CropHandle | 'move' | null;
+export type CropHandle = 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
+export type CropHit = 'move' | CropHandle;
 
 export interface CropBounds {
   width: number;
   height: number;
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, value));
+function clamp(n: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, n));
 }
 
-/**
- * Find which part of a crop rectangle is under a pointer, in image pixels.
- * `tolerance` should be roughly 7–9 CSS pixels converted to image pixels so handles stay easy to grab.
- */
-export function cropHandleAt(rect: ImageCrop, x: number, y: number, tolerance: number): CropHit {
-  const right = rect.x + rect.width;
-  const bottom = rect.y + rect.height;
-  if (x < rect.x - tolerance || x > right + tolerance || y < rect.y - tolerance || y > bottom + tolerance) return null;
-  const nearL = Math.abs(x - rect.x) <= tolerance;
-  const nearR = Math.abs(x - right) <= tolerance;
-  const nearT = Math.abs(y - rect.y) <= tolerance;
-  const nearB = Math.abs(y - bottom) <= tolerance;
-  if (nearT && nearL) return 'nw';
-  if (nearT && nearR) return 'ne';
-  if (nearB && nearL) return 'sw';
-  if (nearB && nearR) return 'se';
-  if (nearT) return 'n';
-  if (nearB) return 's';
-  if (nearL) return 'w';
-  if (nearR) return 'e';
-  if (x >= rect.x && x <= right && y >= rect.y && y <= bottom) return 'move';
+export function cropHandleAt(crop: ImageCrop, x: number, y: number, tolerance = 8): CropHit | null {
+  const left = crop.x;
+  const right = crop.x + crop.width;
+  const top = crop.y;
+  const bottom = crop.y + crop.height;
+  const midX = (left + right) / 2;
+  const midY = (top + bottom) / 2;
+  const t = Math.max(1, tolerance);
+
+  const corners: Array<[CropHandle, number, number]> = [
+    ['nw', left, top],
+    ['ne', right, top],
+    ['sw', left, bottom],
+    ['se', right, bottom],
+  ];
+  for (const [handle, hx, hy] of corners) {
+    if (Math.abs(x - hx) <= t && Math.abs(y - hy) <= t) return handle;
+  }
+
+  const edges: Array<[CropHandle, number, number]> = [
+    ['n', midX, top],
+    ['s', midX, bottom],
+    ['w', left, midY],
+    ['e', right, midY],
+  ];
+  for (const [handle, hx, hy] of edges) {
+    if (Math.abs(x - hx) <= t && Math.abs(y - hy) <= t) return handle;
+  }
+
+  if (y >= top - t && y <= bottom + t) {
+    if (Math.abs(x - left) <= t) return 'w';
+    if (Math.abs(x - right) <= t) return 'e';
+  }
+  if (x >= left - t && x <= right + t) {
+    if (Math.abs(y - top) <= t) return 'n';
+    if (Math.abs(y - bottom) <= t) return 's';
+  }
+
+  if (x >= left && x <= right && y >= top && y <= bottom) return 'move';
   return null;
 }
 
-/** Resize a crop rectangle by dragging one of its edges/corners, clamped inside the image. */
-export function resizeCrop(
-  rect: ImageCrop,
-  handle: CropHandle,
-  px: number,
-  py: number,
-  bounds: CropBounds,
-  minSize = 4,
-): ImageCrop {
-  const min = Math.max(1, Math.min(minSize, bounds.width, bounds.height));
-  let left = rect.x;
-  let top = rect.y;
-  let right = rect.x + rect.width;
-  let bottom = rect.y + rect.height;
-  const x = clamp(px, 0, bounds.width);
-  const y = clamp(py, 0, bounds.height);
-  if (handle.includes('w')) left = clamp(x, 0, Math.max(0, right - min));
-  if (handle.includes('e')) right = clamp(x, Math.min(bounds.width, left + min), bounds.width);
-  if (handle.includes('n')) top = clamp(y, 0, Math.max(0, bottom - min));
-  if (handle.includes('s')) bottom = clamp(y, Math.min(bounds.height, top + min), bounds.height);
-  return { x: left, y: top, width: Math.max(min, right - left), height: Math.max(min, bottom - top) };
-}
-
-/** Move a crop rectangle while keeping it fully inside the image. */
-export function moveCrop(rect: ImageCrop, dx: number, dy: number, bounds: CropBounds): ImageCrop {
-  return {
-    x: clamp(rect.x + dx, 0, Math.max(0, bounds.width - rect.width)),
-    y: clamp(rect.y + dy, 0, Math.max(0, bounds.height - rect.height)),
-    width: rect.width,
-    height: rect.height,
-  };
-}
-
-export function cursorForCropHit(hit: CropHit): string {
+export function cursorForCropHit(hit: CropHit | null): string {
   switch (hit) {
-    case 'move':
-      return 'move';
-    case 'n':
-    case 's':
-      return 'ns-resize';
-    case 'e':
-    case 'w':
-      return 'ew-resize';
     case 'nw':
     case 'se':
       return 'nwse-resize';
     case 'ne':
     case 'sw':
       return 'nesw-resize';
+    case 'n':
+    case 's':
+      return 'ns-resize';
+    case 'e':
+    case 'w':
+      return 'ew-resize';
+    case 'move':
+      return 'move';
     default:
       return 'crosshair';
   }
 }
 
-/** Draw eight square resize handles around a crop rectangle (canvas backing coordinates). */
+export function moveCrop(original: ImageCrop, dx: number, dy: number, bounds: CropBounds): ImageCrop {
+  const width = clamp(Math.round(original.width), 1, Math.max(1, bounds.width));
+  const height = clamp(Math.round(original.height), 1, Math.max(1, bounds.height));
+  const x = clamp(Math.round(original.x + dx), 0, Math.max(0, bounds.width - width));
+  const y = clamp(Math.round(original.y + dy), 0, Math.max(0, bounds.height - height));
+  return { x, y, width, height };
+}
+
+export function resizeCrop(
+  original: ImageCrop,
+  handle: CropHandle,
+  x: number,
+  y: number,
+  bounds: CropBounds,
+  minSize = 4,
+): ImageCrop {
+  const minW = Math.min(Math.max(1, minSize), Math.max(1, bounds.width));
+  const minH = Math.min(Math.max(1, minSize), Math.max(1, bounds.height));
+
+  let left = original.x;
+  let right = original.x + original.width;
+  let top = original.y;
+  let bottom = original.y + original.height;
+
+  const px = clamp(Math.round(x), 0, bounds.width);
+  const py = clamp(Math.round(y), 0, bounds.height);
+
+  if (handle.includes('w')) left = Math.min(px, right - minW);
+  if (handle.includes('e')) right = Math.max(px, left + minW);
+  if (handle.includes('n')) top = Math.min(py, bottom - minH);
+  if (handle.includes('s')) bottom = Math.max(py, top + minH);
+
+  left = clamp(left, 0, Math.max(0, bounds.width - minW));
+  top = clamp(top, 0, Math.max(0, bounds.height - minH));
+  right = clamp(right, left + minW, bounds.width);
+  bottom = clamp(bottom, top + minH, bounds.height);
+
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
 export function drawCropHandles(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -98,30 +122,35 @@ export function drawCropHandles(
   width: number,
   height: number,
   size: number,
-  stroke: string,
-  fill = '#fffdf7',
+  color: string,
 ): void {
-  const half = size / 2;
-  const xs = [x, x + width / 2, x + width];
-  const ys = [y, y + height / 2, y + height];
-  const maxX = ctx.canvas?.width ?? Number.POSITIVE_INFINITY;
-  const maxY = ctx.canvas?.height ?? Number.POSITIVE_INFINITY;
+  const s = Math.max(4, size);
+  const half = s / 2;
+  const right = x + width;
+  const bottom = y + height;
+  const midX = x + width / 2;
+  const midY = y + height / 2;
+
+  const points: Array<[number, number]> = [
+    [x, y],
+    [midX, y],
+    [right, y],
+    [right, midY],
+    [right, bottom],
+    [midX, bottom],
+    [x, bottom],
+    [x, midY],
+  ];
+
   ctx.save();
-  ctx.fillStyle = fill;
-  ctx.strokeStyle = stroke;
-  ctx.lineWidth = Math.max(1, size * 0.16);
-  for (let iy = 0; iy < ys.length; iy++) {
-    for (let ix = 0; ix < xs.length; ix++) {
-      // Only the 8 perimeter handles (skip the centre).
-      if (ix === 1 && iy === 1) continue;
-      // Keep the full handle visible inside the canvas even when a crop touches the image edge.
-      const hx = clamp(xs[ix]! - half, 0, Math.max(0, maxX - size));
-      const hy = clamp(ys[iy]! - half, 0, Math.max(0, maxY - size));
-      ctx.beginPath();
-      ctx.rect(hx, hy, size, size);
-      ctx.fill();
-      ctx.stroke();
-    }
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = color;
+  ctx.lineWidth = Math.max(1.25, s * 0.22);
+  for (const [px, py] of points) {
+    ctx.beginPath();
+    ctx.rect(px - half, py - half, s, s);
+    ctx.fill();
+    ctx.stroke();
   }
   ctx.restore();
 }

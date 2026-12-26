@@ -3,7 +3,8 @@ import { Outlet, createRootRoute } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { AuthContext } from '@/lib/auth';
-import { api, type AuthUser } from '@/lib/api';
+import { AuthGate } from '@/components/AuthGate';
+import { api, type AuthMe, type AuthUser } from '@/lib/api';
 
 export const Route = createRootRoute({
   component: RootLayout,
@@ -21,7 +22,11 @@ function RootLayout() {
 
   useEffect(() => {
     const onUnauthorized = () => {
-      queryClient.setQueryData(['auth', 'me'], { authEnabled: true, user: null });
+      queryClient.setQueryData<AuthMe>(['auth', 'me'], (prev) => ({
+        authEnabled: true,
+        allowSignup: prev?.allowSignup ?? true,
+        user: null,
+      }));
       queryClient.removeQueries({
         predicate: (query) => !(query.queryKey[0] === 'auth' && query.queryKey[1] === 'me'),
       });
@@ -36,7 +41,11 @@ function RootLayout() {
     } catch {
       /* clear local state even if the request failed */
     }
-    queryClient.setQueryData(['auth', 'me'], { authEnabled: true, user: null });
+    queryClient.setQueryData<AuthMe>(['auth', 'me'], (prev) => ({
+      authEnabled: prev?.authEnabled ?? true,
+      allowSignup: prev?.allowSignup ?? true,
+      user: null,
+    }));
     queryClient.removeQueries({
       predicate: (query) => !(query.queryKey[0] === 'auth' && query.queryKey[1] === 'me'),
     });
@@ -71,6 +80,27 @@ function RootLayout() {
     );
   }
 
+  const authEnabled = meQuery.data?.authEnabled ?? true;
+  const allowSignup = meQuery.data?.allowSignup ?? true;
+
+  if (authEnabled && !meQuery.data?.user) {
+    return (
+      <AuthGate
+        allowSignup={allowSignup}
+        onAuthenticated={(authenticatedUser) => {
+          queryClient.setQueryData<AuthMe>(['auth', 'me'], {
+            authEnabled: true,
+            allowSignup,
+            user: authenticatedUser,
+          });
+          queryClient.removeQueries({
+            predicate: (query) => !(query.queryKey[0] === 'auth' && query.queryKey[1] === 'me'),
+          });
+        }}
+      />
+    );
+  }
+
   const user: AuthUser = meQuery.data?.user ?? {
     id: 'usr_local',
     email: 'local@stitchgrid.local',
@@ -79,7 +109,7 @@ function RootLayout() {
   };
 
   return (
-    <AuthContext.Provider value={{ user, logout }}>
+    <AuthContext.Provider value={{ user, authEnabled, logout }}>
       <Outlet />
     </AuthContext.Provider>
   );

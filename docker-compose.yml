@@ -13,6 +13,8 @@ services:
       - STITCHGRID_DB=/app/data/stitchgrid.sqlite
       - STITCHGRID_COOKIE_SECURE=true
       - STITCHGRID_SESSION_DAYS=30
+      - STITCHGRID_AUTH_ENABLED=true
+      - STITCHGRID_ALLOW_SIGNUP=true
     volumes:
       - stitchgrid-data:/app/data
 
