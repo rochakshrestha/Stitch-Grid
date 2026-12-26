@@ -88,18 +88,15 @@ export function GarmentRightRail({
 
       {/* Fit & Knit Practical Warnings (never blocking) */}
       <section className="flex-1 p-4">
-        <div className="mb-1 flex items-baseline justify-between gap-2">
+        <div className="mb-2.5 flex items-baseline justify-between gap-2">
           <h2 className="font-display text-sm font-semibold text-ink">Fit &amp; knit check</h2>
           <span className="text-[11px] text-ink-soft tabular-nums">
             {warnings.length === 0 ? 'All clear' : `${warnCount} warn · ${warnings.length - warnCount} note`}
           </span>
         </div>
-        <p className="mb-3 text-[11px] leading-relaxed text-ink-soft">
-          Advisory only — a few stitches off won’t block saving. Click any note to highlight it on the grid.
-        </p>
 
         {/* Quick stats strip */}
-        <div className="mb-3.5 grid grid-cols-3 gap-2 border-y border-line py-2.5 text-[11px] tabular-nums">
+        <div className="mb-3 grid grid-cols-3 gap-2 border-y border-line py-2 text-[11px] tabular-nums">
           <div>
             <div className="text-ink-soft">Size</div>
             <div className="font-semibold text-ink">
@@ -119,14 +116,9 @@ export function GarmentRightRail({
         </div>
 
         {warnings.length === 0 ? (
-          <div className="rounded-xl border border-teal/25 bg-teal-soft/45 p-3 text-xs text-teal-dark">
-            <div className="flex items-center gap-1.5 font-semibold">
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
-              Looking practical and balanced
-            </div>
-            <p className="mt-1 text-[11px] leading-relaxed text-teal-dark/90">
-              No clipping, ribbing mismatch, long floats, or crown overlap detected for your current settings.
-            </p>
+          <div className="flex items-center gap-2 rounded-xl border border-teal/25 bg-teal-soft/45 px-3 py-2.5 text-xs font-semibold text-teal-dark">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            Ready to knit
           </div>
         ) : (
           <div className="space-y-2">

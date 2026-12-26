@@ -8,6 +8,8 @@ export interface EmailConfig {
   provider: EmailProvider;
   from: string;
   publicUrl: string;
+  fromValid: boolean;
+  publicUrlValid: boolean;
   brevoApiKey: string;
   resendApiKey: string;
   smtp: {
@@ -89,8 +91,19 @@ export function loadEmailConfig(env: NodeJS.ProcessEnv = process.env): EmailConf
   const smtpUser = (env.SMTP_USER ?? '').trim();
   const smtpPass = env.SMTP_PASS ?? '';
 
+  let fromValid = false;
+  if (from) {
+    try {
+      parseEmailAddress(from);
+      fromValid = true;
+    } catch {
+      fromValid = false;
+    }
+  }
+  const publicUrlValid = /^https?:\/\/[^\s/]+/i.test(publicUrl);
+
   let provider: EmailProvider = 'none';
-  if (from && publicUrl) {
+  if (fromValid && publicUrlValid) {
     // Priority: Brevo API -> generic SMTP -> Resend API (legacy fallback).
     if (brevoApiKey) {
       provider = 'brevo';
@@ -105,6 +118,8 @@ export function loadEmailConfig(env: NodeJS.ProcessEnv = process.env): EmailConf
     provider,
     from,
     publicUrl,
+    fromValid,
+    publicUrlValid,
     brevoApiKey,
     resendApiKey,
     smtp: {
@@ -133,6 +148,22 @@ export async function sendEmail(config: EmailConfig, message: EmailMessage): Pro
   throw new Error('No email provider is configured.');
 }
 
+async function readProviderErrorDetail(res: Response): Promise<string> {
+  try {
+    const raw = (await res.text()).trim();
+    if (!raw) return '';
+    try {
+      const parsed = JSON.parse(raw) as { message?: unknown; error?: unknown };
+      const msg = typeof parsed.message === 'string' ? parsed.message : typeof parsed.error === 'string' ? parsed.error : '';
+      return msg ? msg.slice(0, 180) : raw.slice(0, 180);
+    } catch {
+      return raw.slice(0, 180);
+    }
+  } catch {
+    return '';
+  }
+}
+
 async function sendViaBrevo(config: EmailConfig, message: EmailMessage): Promise<void> {
   const sender = parseEmailAddress(config.from);
   const recipient = parseEmailAddress(message.to);
@@ -152,7 +183,8 @@ async function sendViaBrevo(config: EmailConfig, message: EmailMessage): Promise
     }),
   });
   if (!res.ok) {
-    throw new Error(`Brevo API returned HTTP ${res.status}.`);
+    const detail = await readProviderErrorDetail(res);
+    throw new Error(detail ? `Brevo API returned HTTP ${res.status}: ${detail}` : `Brevo API returned HTTP ${res.status}.`);
   }
 }
 
@@ -173,7 +205,8 @@ async function sendViaResend(config: EmailConfig, message: EmailMessage): Promis
     }),
   });
   if (!res.ok) {
-    throw new Error(`Resend API returned HTTP ${res.status}.`);
+    const detail = await readProviderErrorDetail(res);
+    throw new Error(detail ? `Resend API returned HTTP ${res.status}: ${detail}` : `Resend API returned HTTP ${res.status}.`);
   }
 }
 

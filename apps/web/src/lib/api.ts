@@ -163,6 +163,35 @@ export interface ApiKeySummary {
   lastUsedAt: string | null;
 }
 
+export interface GaugePresetRecord {
+  id: string;
+  ownerId: string;
+  name: string;
+  swatchWidthCm: number;
+  swatchHeightCm: number;
+  stitches: number;
+  rows: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SystemStatus {
+  emailReset: {
+    enabled: boolean;
+    provider: 'brevo' | 'smtp' | 'resend' | 'none';
+    fromValid: boolean;
+    publicUrlValid: boolean;
+    lastError: string | null;
+  };
+  s3Backup: {
+    enabled: boolean;
+    intervalHours: number;
+    configError: string | null;
+    lastRunAt: string | null;
+    lastError: string | null;
+  };
+}
+
 export interface CreateChartRequest {
   title?: string;
   craft: string;
@@ -309,6 +338,15 @@ export const api = {
     request<{ chartId: string; state: GarmentLayoutState | null; updatedAt: string | null }>(`/charts/${id}/garment`),
   saveGarmentLayout: (id: string, state: GarmentLayoutState) =>
     request<{ chartId: string; state: GarmentLayoutState; updatedAt: string }>(`/charts/${id}/garment`, withJson('PUT', state)),
+  systemStatus: () => request<SystemStatus>('/system/status'),
+  listGaugePresets: () => request<{ presets: GaugePresetRecord[] }>('/gauge-presets'),
+  createGaugePreset: (input: { name: string; swatchWidthCm: number; swatchHeightCm: number; stitches: number; rows: number }) =>
+    request<GaugePresetRecord>('/gauge-presets', withJson('POST', input)),
+  updateGaugePreset: (
+    id: string,
+    patch: { name?: string; swatchWidthCm?: number; swatchHeightCm?: number; stitches?: number; rows?: number },
+  ) => request<GaugePresetRecord>(`/gauge-presets/${id}`, withJson('PATCH', patch)),
+  deleteGaugePreset: (id: string) => request<{ ok: true; id: string }>(`/gauge-presets/${id}`, { method: 'DELETE' }),
   versions: (id: string) => request<{ versions: VersionSummary[] }>(`/charts/${id}/versions`),
   restore: (id: string, version: number) => request<ChartRecord>(`/charts/${id}/restore/${version}`, { method: 'POST' }),
 
