@@ -51,6 +51,7 @@ export function GarmentGridCanvas({
   const [showGuides, setShowGuides] = useState(true);
   const [showSymbols, setShowSymbols] = useState(false);
   const [hoverInfo, setHoverInfo] = useState<{ row: number; col: number; motifLabel?: string } | null>(null);
+  const [snappedCenter, setSnappedCenter] = useState(false);
 
   const dragRef = useRef<{
     mode: 'move' | 'resize';
@@ -368,6 +369,26 @@ export function GarmentGridCanvas({
       ctx.restore();
     }
 
+    // Center alignment snap guide (shown only while dragging near center)
+    if (snappedCenter) {
+      const centerX = ox + (grid.cols * cellW) / 2;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(24, 128, 118, 0.85)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(centerX, oy);
+      ctx.lineTo(centerX, oy + gridH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#185853';
+      ctx.font = '700 9.5px "DM Sans Variable", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText('Centered', centerX, oy + 4);
+      ctx.restore();
+    }
+
     // 7. Numbered gutters (clear white/cream strip covering edges)
     ctx.fillStyle = '#fffcf5';
     ctx.fillRect(0, 0, ox, boardH);
@@ -417,6 +438,7 @@ export function GarmentGridCanvas({
     showSymbols,
     highlightRowSet,
     highlightCellSet,
+    snappedCenter,
   ]);
 
   const pointToCell = useCallback(
@@ -538,12 +560,25 @@ export function GarmentGridCanvas({
 
     if (drag.mode === 'move') {
       let nextCol = drag.origCol + dxCols;
+      // Snap gently to garment horizontal center when within ±1 stitch
+      const movingMotif = layout.motifs.find((m) => m.id === drag.motifId);
+      const span = movingMotif
+        ? movingMotif.repeatX * movingMotif.widthStitches + Math.max(0, movingMotif.repeatX - 1) * movingMotif.gapCols
+        : drag.origW;
+      const centeredCol = Math.round((grid.cols - span) / 2);
+      if (Math.abs(nextCol - centeredCol) <= 1) {
+        nextCol = centeredCol;
+        setSnappedCenter(true);
+      } else {
+        setSnappedCenter(false);
+      }
       if (layout.wrapX) {
         nextCol = ((nextCol % grid.cols) + grid.cols) % grid.cols;
       }
       const nextRow = drag.origRow + dyRows;
       onUpdateMotif(drag.motifId, { col: nextCol, row: nextRow, presetZone: 'custom' }, false);
     } else {
+      setSnappedCenter(false);
       const nextW = clamp(drag.origW + dxCols, 2, Math.max(grid.cols, 200));
       const nextH = drag.lockAspect
         ? clamp(motifHeightForWidth(nextW, drag.srcAspect, grid.cellAspect), 2, Math.max(grid.rows, 200))
@@ -554,6 +589,7 @@ export function GarmentGridCanvas({
 
   const handlePointerUp = () => {
     const drag = dragRef.current;
+    setSnappedCenter(false);
     if (!drag) return;
     dragRef.current = null;
     if (drag.moved) {

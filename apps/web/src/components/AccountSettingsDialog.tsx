@@ -1,11 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, CheckCircle2, Copy, KeyRound, Loader2, Lock, Plus, Trash2, User, X } from 'lucide-react';
+import { Activity, Check, CheckCircle2, Copy, KeyRound, Loader2, Lock, Plus, RefreshCw, Trash2, User, X } from 'lucide-react';
 import { api, type AuthMe } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { cn, relativeTime } from '@/lib/utils';
 
-type Tab = 'profile' | 'password' | 'keys';
+type Tab = 'profile' | 'password' | 'keys' | 'status';
 
 export function AccountSettingsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { user } = useAuth();
@@ -55,6 +55,12 @@ export function AccountSettingsDialog({ open, onClose }: { open: boolean; onClos
     queryKey: ['auth', 'api-keys'],
     queryFn: api.listApiKeys,
     enabled: open && tab === 'keys',
+  });
+
+  const statusQuery = useQuery({
+    queryKey: ['system', 'status'],
+    queryFn: api.systemStatus,
+    enabled: open && tab === 'status',
   });
 
   const profileMut = useMutation({
@@ -180,12 +186,13 @@ export function AccountSettingsDialog({ open, onClose }: { open: boolean; onClos
         </div>
 
         <div className="border-b border-line bg-paper/55 px-4 py-2">
-          <div className="grid grid-cols-3 gap-1" role="tablist" aria-label="Account sections">
+          <div className="grid grid-cols-4 gap-1" role="tablist" aria-label="Account sections">
             {(
               [
                 ['profile', 'Profile', User],
                 ['password', 'Password', Lock],
                 ['keys', 'API keys', KeyRound],
+                ['status', 'Status', Activity],
               ] as const
             ).map(([id, label, Icon]) => (
               <button
@@ -394,6 +401,97 @@ export function AccountSettingsDialog({ open, onClose }: { open: boolean; onClos
                     </li>
                   ))}
                 </ul>
+              )}
+            </div>
+          )}
+
+          {tab === 'status' && (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <p className="text-xs text-ink-soft">Server configuration health (no secret values shown).</p>
+                <button
+                  type="button"
+                  onClick={() => void statusQuery.refetch()}
+                  disabled={statusQuery.isFetching}
+                  className="inline-flex items-center gap-1 rounded-lg border border-line-strong bg-white px-2.5 py-1 text-[11px] font-semibold text-ink transition hover:border-teal/50 hover:text-teal-dark disabled:opacity-50"
+                >
+                  <RefreshCw className={cn('h-3 w-3', statusQuery.isFetching && 'animate-spin')} />
+                  Refresh
+                </button>
+              </div>
+
+              {statusQuery.isPending ? (
+                <div className="flex items-center gap-2 py-4 text-xs text-ink-soft">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Checking server status…
+                </div>
+              ) : statusQuery.isError || !statusQuery.data ? (
+                <p role="alert" className="rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
+                  Could not load server status.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="rounded-xl border border-line bg-white p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-ink">Password reset email</span>
+                      <span
+                        className={cn(
+                          'rounded-full px-2 py-0.5 text-[10.5px] font-semibold',
+                          statusQuery.data.emailReset.enabled ? 'bg-teal-soft text-teal-dark' : 'bg-coral-soft text-coral-dark',
+                        )}
+                      >
+                        {statusQuery.data.emailReset.enabled ? `Ready (${statusQuery.data.emailReset.provider})` : 'Not configured'}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 space-y-0.5 text-[11.5px] text-ink-soft">
+                      <div>
+                        Sender email valid: <strong className="text-ink">{statusQuery.data.emailReset.fromValid ? 'Yes' : 'No'}</strong> · Public URL valid:{' '}
+                        <strong className="text-ink">{statusQuery.data.emailReset.publicUrlValid ? 'Yes' : 'No'}</strong>
+                      </div>
+                      {statusQuery.data.emailReset.lastError && (
+                        <div className="mt-1 rounded-lg bg-coral-soft/70 px-2.5 py-1.5 text-[11px] font-medium text-coral-dark">
+                          Last error: {statusQuery.data.emailReset.lastError}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-line bg-white p-3.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-semibold text-ink">S3 automatic backup</span>
+                      <span
+                        className={cn(
+                          'rounded-full px-2 py-0.5 text-[10.5px] font-semibold',
+                          statusQuery.data.s3Backup.enabled ? 'bg-teal-soft text-teal-dark' : 'bg-paper text-ink-soft',
+                        )}
+                      >
+                        {statusQuery.data.s3Backup.enabled
+                          ? statusQuery.data.s3Backup.intervalHours > 0
+                            ? `Every ${statusQuery.data.s3Backup.intervalHours}h`
+                            : 'Manual only'
+                          : 'Off'}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 space-y-0.5 text-[11.5px] text-ink-soft">
+                      <div>
+                        Last scheduled run:{' '}
+                        <strong className="text-ink">
+                          {statusQuery.data.s3Backup.lastRunAt ? relativeTime(statusQuery.data.s3Backup.lastRunAt) : 'Not yet this uptime'}
+                        </strong>
+                      </div>
+                      {statusQuery.data.s3Backup.configError && (
+                        <div className="mt-1 rounded-lg bg-coral-soft/70 px-2.5 py-1.5 text-[11px] font-medium text-coral-dark">
+                          Config error: {statusQuery.data.s3Backup.configError}
+                        </div>
+                      )}
+                      {statusQuery.data.s3Backup.lastError && (
+                        <div className="mt-1 rounded-lg bg-coral-soft/70 px-2.5 py-1.5 text-[11px] font-medium text-coral-dark">
+                          Last error: {statusQuery.data.s3Backup.lastError}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
               )}
             </div>
           )}

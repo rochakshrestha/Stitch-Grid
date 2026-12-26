@@ -1,8 +1,10 @@
 import { Elysia, t } from 'elysia';
 import { cors } from '@elysiajs/cors';
 import { swagger } from '@elysiajs/swagger';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
+import { and, asc, eq } from 'drizzle-orm';
 import {
   CRAFT_LIST,
   CRAFTS,
@@ -34,6 +36,7 @@ import { renderChartPNG, renderChartSVG, renderProjectPNG, type RenderOptions } 
 import { renderChartDOCX, renderChartXLSX } from '@stitchgrid/core/office';
 import { renderProjectSVG } from '@stitchgrid/core';
 import { createDb } from './db/client.ts';
+import { gaugePresets } from './db/schema.ts';
 import * as auth from './auth.ts';
 import * as charts from './charts.ts';
 import * as projects from './projects.ts';
@@ -201,6 +204,7 @@ export function createApi(opts: ApiOptions = {}) {
   const allowSignup = opts.allowSignup ?? parseBool(process.env.STITCHGRID_ALLOW_SIGNUP, true);
   const emailConfig = loadEmailConfig();
   const passwordResetEmailEnabled = emailConfig.provider !== 'none';
+  let lastEmailError: string | null = null;
   // Keep sessions & reset tokens lean with an hourly sweep that does not hold the process open.
   const cleanupTimer = setInterval(() => {
     try {
@@ -213,10 +217,14 @@ export function createApi(opts: ApiOptions = {}) {
   // Optional scheduled S3-compatible off-site backups when S3 env vars are configured.
   const resolvedDbPath = opts.dbPath ?? process.env.STITCHGRID_DB ?? DEFAULT_DB;
   let s3BackupConfig: ReturnType<typeof loadS3BackupConfig> | null = null;
+  let s3ConfigError: string | null = null;
+  let lastS3BackupAt: string | null = null;
+  let lastS3BackupError: string | null = null;
   try {
     s3BackupConfig = loadS3BackupConfig();
   } catch (err) {
-    console.error('[stitchgrid-api] S3 backup disabled due to invalid config:', err instanceof Error ? err.message : 'unknown error');
+    s3ConfigError = err instanceof Error ? err.message : 'Invalid S3 backup configuration.';
+    console.error('[stitchgrid-api] S3 backup disabled due to invalid config:', s3ConfigError);
   }
   if (s3BackupConfig?.enabled && s3BackupConfig.intervalHours > 0 && resolvedDbPath !== ':memory:') {
     const activeS3Config = s3BackupConfig;
@@ -227,8 +235,11 @@ export function createApi(opts: ApiOptions = {}) {
       backupInFlight = true;
       try {
         await runS3Backup(sqlite, activeS3Config);
+        lastS3BackupAt = new Date().toISOString();
+        lastS3BackupError = null;
       } catch (err) {
-        console.error('[stitchgrid-api] S3 backup failed:', err instanceof Error ? err.message : 'unknown error');
+        lastS3BackupError = err instanceof Error ? err.message : 'Backup failed.';
+        console.error('[stitchgrid-api] S3 backup failed:', lastS3BackupError);
       } finally {
         backupInFlight = false;
       }
@@ -534,11 +545,10 @@ export function createApi(opts: ApiOptions = {}) {
                 text: `Reset your StitchGrid password using this link (expires in ${auth.RESET_TOKEN_TTL_MINUTES} minutes):\n\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`,
                 html: `<p>Reset your StitchGrid password (expires in ${auth.RESET_TOKEN_TTL_MINUTES} minutes):</p><p><a href="${safeUrl}">Reset password</a></p><p>If you did not request this, you can ignore this email.</p>`,
               });
+              lastEmailError = null;
             } catch (err) {
-              console.error(
-                `[stitchgrid-api] password reset email failed via ${emailConfig.provider}:`,
-                err instanceof Error ? err.message : 'unknown error',
-              );
+              lastEmailError = err instanceof Error ? err.message : 'Email delivery failed.';
+              console.error(`[stitchgrid-api] password reset email failed via ${emailConfig.provider}:`, lastEmailError);
             }
           }
           return {
@@ -1435,6 +1445,162 @@ export function createApi(opts: ApiOptions = {}) {
           summary: 'Save Garment Studio layout for a chart',
           description: 'Upserts the garment sizing and motif placement state so the user can resume from where they left off.',
         },
+      },
+    )
+    .get(
+      '/api/system/status',
+      ({ authCtx, set }) => {
+        try {
+          requireAuthCtx(authCtx);
+          return {
+            emailReset: {
+              enabled: passwordResetEmailEnabled,
+              provider: emailConfig.provider,
+              fromValid: emailConfig.fromValid,
+              publicUrlValid: emailConfig.publicUrlValid,
+              lastError: lastEmailError,
+            },
+            s3Backup: {
+              enabled: Boolean(s3BackupConfig?.enabled),
+              intervalHours: s3BackupConfig?.intervalHours ?? 0,
+              configError: s3ConfigError,
+              lastRunAt: lastS3BackupAt,
+              lastError: lastS3BackupError,
+            },
+          };
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      { detail: { tags: ['Meta'], summary: 'Safe email reset and S3 backup configuration status (no secrets)' } },
+    )
+    .get(
+      '/api/gauge-presets',
+      ({ authCtx, set }) => {
+        try {
+          const ownerId = ownerOf(authCtx);
+          const rows = db
+            .select()
+            .from(gaugePresets)
+            .where(eq(gaugePresets.ownerId, ownerId))
+            .orderBy(asc(gaugePresets.createdAt))
+            .all();
+          return { presets: rows };
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      { detail: { tags: ['Charts'], summary: 'List saved nicknamed yarn gauge presets for the current user' } },
+    )
+    .post(
+      '/api/gauge-presets',
+      ({ authCtx, body, set }) => {
+        try {
+          const ownerId = ownerOf(authCtx);
+          const name = body.name.trim().slice(0, 40);
+          if (!name) throw new ChartError('Preset nickname is required.');
+          const now = new Date().toISOString();
+          const row = {
+            id: `gp_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
+            ownerId,
+            name,
+            swatchWidthCm: Math.max(1, Math.min(50, Number(body.swatchWidthCm))),
+            swatchHeightCm: Math.max(1, Math.min(50, Number(body.swatchHeightCm))),
+            stitches: Math.max(1, Math.min(200, Math.round(Number(body.stitches)))),
+            rows: Math.max(1, Math.min(250, Math.round(Number(body.rows)))),
+            createdAt: now,
+            updatedAt: now,
+          };
+          db.insert(gaugePresets).values(row).run();
+          set.status = 201;
+          return row;
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        body: t.Object({
+          name: t.String({ minLength: 1, maxLength: 40 }),
+          swatchWidthCm: t.Number({ minimum: 1, maximum: 50 }),
+          swatchHeightCm: t.Number({ minimum: 1, maximum: 50 }),
+          stitches: t.Number({ minimum: 1, maximum: 200 }),
+          rows: t.Number({ minimum: 1, maximum: 250 }),
+        }),
+        detail: { tags: ['Charts'], summary: 'Create a nicknamed yarn gauge preset' },
+      },
+    )
+    .patch(
+      '/api/gauge-presets/:id',
+      ({ authCtx, params, body, set }) => {
+        try {
+          const ownerId = ownerOf(authCtx);
+          const existing = db
+            .select()
+            .from(gaugePresets)
+            .where(and(eq(gaugePresets.id, params.id), eq(gaugePresets.ownerId, ownerId)))
+            .get();
+          if (!existing) throw new charts.NotFoundError('Gauge preset not found.');
+          const nextName = body.name !== undefined ? body.name.trim().slice(0, 40) : existing.name;
+          if (!nextName) throw new ChartError('Preset nickname is required.');
+          const updated = {
+            ...existing,
+            name: nextName,
+            swatchWidthCm:
+              body.swatchWidthCm !== undefined ? Math.max(1, Math.min(50, Number(body.swatchWidthCm))) : existing.swatchWidthCm,
+            swatchHeightCm:
+              body.swatchHeightCm !== undefined ? Math.max(1, Math.min(50, Number(body.swatchHeightCm))) : existing.swatchHeightCm,
+            stitches: body.stitches !== undefined ? Math.max(1, Math.min(200, Math.round(Number(body.stitches)))) : existing.stitches,
+            rows: body.rows !== undefined ? Math.max(1, Math.min(250, Math.round(Number(body.rows)))) : existing.rows,
+            updatedAt: new Date().toISOString(),
+          };
+          db.update(gaugePresets)
+            .set({
+              name: updated.name,
+              swatchWidthCm: updated.swatchWidthCm,
+              swatchHeightCm: updated.swatchHeightCm,
+              stitches: updated.stitches,
+              rows: updated.rows,
+              updatedAt: updated.updatedAt,
+            })
+            .where(and(eq(gaugePresets.id, params.id), eq(gaugePresets.ownerId, ownerId)))
+            .run();
+          return updated;
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        body: t.Object({
+          name: t.Optional(t.String({ minLength: 1, maxLength: 40 })),
+          swatchWidthCm: t.Optional(t.Number({ minimum: 1, maximum: 50 })),
+          swatchHeightCm: t.Optional(t.Number({ minimum: 1, maximum: 50 })),
+          stitches: t.Optional(t.Number({ minimum: 1, maximum: 200 })),
+          rows: t.Optional(t.Number({ minimum: 1, maximum: 250 })),
+        }),
+        detail: { tags: ['Charts'], summary: 'Update a nicknamed yarn gauge preset' },
+      },
+    )
+    .delete(
+      '/api/gauge-presets/:id',
+      ({ authCtx, params, set }) => {
+        try {
+          const ownerId = ownerOf(authCtx);
+          const existing = db
+            .select()
+            .from(gaugePresets)
+            .where(and(eq(gaugePresets.id, params.id), eq(gaugePresets.ownerId, ownerId)))
+            .get();
+          if (!existing) throw new charts.NotFoundError('Gauge preset not found.');
+          db.delete(gaugePresets).where(and(eq(gaugePresets.id, params.id), eq(gaugePresets.ownerId, ownerId))).run();
+          return { ok: true, id: params.id };
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        detail: { tags: ['Charts'], summary: 'Delete a nicknamed yarn gauge preset' },
       },
     )
 

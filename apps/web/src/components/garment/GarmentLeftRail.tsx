@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowDown,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Check,
   ChevronDown,
   ChevronUp,
   Copy,
@@ -13,6 +15,7 @@ import {
   FlipVertical2,
   Lock,
   Minus,
+  Pencil,
   Plus,
   RotateCcw,
   Trash2,
@@ -35,6 +38,13 @@ import {
   computePresetZone,
   type ResolvedGarmentGrid,
 } from '@/lib/garmentStudio';
+import { api, renderUrl, type GaugePresetRecord } from '@/lib/api';
+import {
+  DEFAULT_GAUGE_PRESETS,
+  loadGaugePresets,
+  matchesGaugePreset,
+  type SavedGaugePreset,
+} from '@/lib/gaugePresets';
 import { cn } from '@/lib/utils';
 
 interface GarmentLeftRailProps {
@@ -77,7 +87,7 @@ function SectionHeading({
     <button
       type="button"
       onClick={onToggle}
-      className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition hover:bg-paper/40"
+      className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition hover:bg-paper/45"
       aria-expanded={open}
     >
       <span className="flex min-w-0 items-baseline gap-2">
@@ -129,6 +139,14 @@ function NumberInput({
   );
 }
 
+interface PresetDraft {
+  name: string;
+  swatchWidthCm: number;
+  swatchHeightCm: number;
+  stitches: number;
+  rows: number;
+}
+
 export function GarmentLeftRail({
   layout,
   grid,
@@ -145,13 +163,95 @@ export function GarmentLeftRail({
   onDeleteMotif,
   onReorderMotif,
 }: GarmentLeftRailProps) {
+  const queryClient = useQueryClient();
   const [openSize, setOpenSize] = useState(true);
+  const [openDetails, setOpenDetails] = useState(false);
+  const [openGauge, setOpenGauge] = useState(true);
   const [openMotifs, setOpenMotifs] = useState(true);
   const [openTransform, setOpenTransform] = useState(true);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState('');
 
-  const presets = layout.garment === 'beanie' ? BEANIE_SIZE_PRESETS : SWEATER_SIZE_PRESETS;
+  // Saved nicknamed gauge presets synced with SQLite via API
+  const presetsQuery = useQuery({
+    queryKey: ['gauge-presets'],
+    queryFn: api.listGaugePresets,
+  });
+  const gaugePresets: GaugePresetRecord[] = presetsQuery.data?.presets ?? [];
+  const [presetError, setPresetError] = useState<string | null>(null);
+  const [addingPreset, setAddingPreset] = useState(false);
+  const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
+  const [importingLocal, setImportingLocal] = useState(false);
+  const [draft, setDraft] = useState<PresetDraft>({
+    name: '',
+    swatchWidthCm: layout.gauge.swatchWidthCm,
+    swatchHeightCm: layout.gauge.swatchHeightCm,
+    stitches: layout.gauge.stitches,
+    rows: layout.gauge.rows,
+  });
+
+  // One-time browser preset import helper if user already saved custom presets locally
+  const localOnlyPresets = useMemo(() => {
+    const local = loadGaugePresets();
+    const defaultIds = new Set(DEFAULT_GAUGE_PRESETS.map((p) => p.id));
+    return local.filter((p) => !defaultIds.has(p.id) && !gaugePresets.some((dbP) => dbP.name.toLowerCase() === p.name.toLowerCase()));
+  }, [gaugePresets]);
+
+  const createPresetMut = useMutation({
+    mutationFn: api.createGaugePreset,
+    onSuccess: (created) => {
+      setPresetError(null);
+      void queryClient.invalidateQueries({ queryKey: ['gauge-presets'] });
+      onPatchLayout({
+        gauge: {
+          ...layout.gauge,
+          swatchWidthCm: created.swatchWidthCm,
+          swatchHeightCm: created.swatchHeightCm,
+          stitches: created.stitches,
+          rows: created.rows,
+          yarn: created.name,
+        },
+      });
+      setAddingPreset(false);
+      setDraft((d) => ({ ...d, name: '' }));
+    },
+    onError: (err) => setPresetError((err as Error)?.message || 'Could not save preset.'),
+  });
+
+  const updatePresetMut = useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: PresetDraft }) => api.updateGaugePreset(id, patch),
+    onSuccess: (updated) => {
+      setPresetError(null);
+      void queryClient.invalidateQueries({ queryKey: ['gauge-presets'] });
+      if (activeGaugePreset?.id === updated.id) {
+        onPatchLayout({
+          gauge: {
+            ...layout.gauge,
+            swatchWidthCm: updated.swatchWidthCm,
+            swatchHeightCm: updated.swatchHeightCm,
+            stitches: updated.stitches,
+            rows: updated.rows,
+            yarn: updated.name,
+          },
+        });
+      }
+      setEditingPresetId(null);
+    },
+    onError: (err) => setPresetError((err as Error)?.message || 'Could not update preset.'),
+  });
+
+  const deletePresetMut = useMutation({
+    mutationFn: api.deleteGaugePreset,
+    onSuccess: (_res, id) => {
+      setPresetError(null);
+      if (editingPresetId === id) setEditingPresetId(null);
+      void queryClient.invalidateQueries({ queryKey: ['gauge-presets'] });
+    },
+    onError: (err) => setPresetError((err as Error)?.message || 'Could not delete preset.'),
+  });
+
+  const sizePresets = layout.garment === 'beanie' ? BEANIE_SIZE_PRESETS : SWEATER_SIZE_PRESETS;
+  const activeGaugePreset = gaugePresets.find((p) => matchesGaugePreset(layout.gauge, p)) ?? null;
   const selected = layout.motifs.find((m) => m.id === layout.selectedMotifId) ?? null;
   const selectedSource = selected ? (sourcesById[selected.sourceChartId] ?? (selected.sourceChartId === primaryDoc.id ? primaryDoc : null)) : null;
   const selectedAspect = selectedSource
@@ -181,55 +281,136 @@ export function GarmentLeftRail({
     onUpdateMotif(selected.id, { row: selected.row + dRow, col: nextCol, presetZone: 'custom' });
   };
 
+  const startAddPreset = () => {
+    setEditingPresetId(null);
+    setDraft({
+      name: '',
+      swatchWidthCm: layout.gauge.swatchWidthCm,
+      swatchHeightCm: layout.gauge.swatchHeightCm,
+      stitches: layout.gauge.stitches,
+      rows: layout.gauge.rows,
+    });
+    setAddingPreset(true);
+  };
+
+  const startEditPreset = (preset: SavedGaugePreset) => {
+    setAddingPreset(false);
+    setEditingPresetId(preset.id);
+    setDraft({
+      name: preset.name,
+      swatchWidthCm: preset.swatchWidthCm,
+      swatchHeightCm: preset.swatchHeightCm,
+      stitches: preset.stitches,
+      rows: preset.rows,
+    });
+  };
+
+  const commitNewPreset = () => {
+    const name = draft.name.trim().slice(0, 40);
+    if (!name) return;
+    createPresetMut.mutate({
+      name,
+      swatchWidthCm: Math.max(1, Math.min(50, draft.swatchWidthCm)),
+      swatchHeightCm: Math.max(1, Math.min(50, draft.swatchHeightCm)),
+      stitches: Math.max(1, Math.min(200, Math.round(draft.stitches))),
+      rows: Math.max(1, Math.min(250, Math.round(draft.rows))),
+    });
+  };
+
+  const commitEditPreset = () => {
+    if (!editingPresetId) return;
+    const name = draft.name.trim().slice(0, 40);
+    if (!name) return;
+    updatePresetMut.mutate({
+      id: editingPresetId,
+      patch: {
+        name,
+        swatchWidthCm: Math.max(1, Math.min(50, draft.swatchWidthCm)),
+        swatchHeightCm: Math.max(1, Math.min(50, draft.swatchHeightCm)),
+        stitches: Math.max(1, Math.min(200, Math.round(draft.stitches))),
+        rows: Math.max(1, Math.min(250, Math.round(draft.rows))),
+      },
+    });
+  };
+
+  const seedPresets = async (items: SavedGaugePreset[]) => {
+    if (importingLocal || items.length === 0) return;
+    setImportingLocal(true);
+    setPresetError(null);
+    try {
+      for (const item of items) {
+        await api.createGaugePreset({
+          name: item.name,
+          swatchWidthCm: item.swatchWidthCm,
+          swatchHeightCm: item.swatchHeightCm,
+          stitches: item.stitches,
+          rows: item.rows,
+        });
+      }
+      await queryClient.invalidateQueries({ queryKey: ['gauge-presets'] });
+    } catch (err) {
+      setPresetError((err as Error)?.message || 'Could not import presets.');
+    } finally {
+      setImportingLocal(false);
+    }
+  };
+
+  const applyPreset = (preset: SavedGaugePreset) => {
+    onPatchLayout({
+      gauge: {
+        ...layout.gauge,
+        swatchWidthCm: preset.swatchWidthCm,
+        swatchHeightCm: preset.swatchHeightCm,
+        stitches: preset.stitches,
+        rows: preset.rows,
+        yarn: preset.name,
+      },
+    });
+  };
+
+  const deletePreset = (id: string) => {
+    deletePresetMut.mutate(id);
+  };
+
+  const hasGridOverride = layout.gridOverrides.cols !== null || layout.gridOverrides.rows !== null;
+
   return (
-    <aside className="thin-scroll flex h-full w-full shrink-0 flex-col overflow-y-auto border-r border-line bg-cream lg:w-[304px]" aria-label="Garment setup and motifs">
-      {/* 1. Size & Gauge */}
+    <aside className="thin-scroll flex h-full w-full shrink-0 flex-col overflow-y-auto border-r border-line bg-cream lg:w-[320px]" aria-label="Garment setup and motifs">
+      {/* 1. Garment & Size */}
       <section className="border-b border-line">
         <SectionHeading
-          title="Size & gauge"
+          title="Garment & size"
           open={openSize}
           onToggle={() => setOpenSize((v) => !v)}
-          meta={`${grid.cols} × ${grid.rows} st`}
+          meta={`${grid.cols}×${grid.rows} st`}
         />
         {openSize && (
-          <div className="space-y-3.5 px-4 pb-4">
-            {/* Presets */}
-            <div>
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-[11px] font-medium text-ink-soft">
-                  {layout.garment === 'beanie' ? 'Head size presets' : 'Panel size presets'}
-                </span>
-                <span className="text-[10.5px] text-ink-soft tabular-nums">
-                  {layout.targetSize.widthCm} × {layout.targetSize.heightCm} cm
-                </span>
-              </div>
-              <div className="flex flex-wrap gap-1">
-                {presets.map((p) => {
-                  const active = layout.targetSize.widthCm === p.widthCm && layout.targetSize.heightCm === p.heightCm;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() =>
-                        onPatchLayout({
-                          targetSize: { widthCm: p.widthCm, heightCm: p.heightCm },
-                          gridOverrides: { cols: null, rows: null },
-                        })
-                      }
-                      className={cn(
-                        'rounded-lg border px-2 py-1 text-[11px] font-semibold transition whitespace-nowrap',
-                        active ? 'border-ink bg-ink text-cream' : 'border-line bg-white text-ink-soft hover:border-ink/30 hover:text-ink',
-                      )}
-                      title={p.note}
-                    >
-                      {p.label}
-                    </button>
-                  );
-                })}
-              </div>
+          <div className="space-y-3 px-4 pb-3.5">
+            <div className="flex flex-wrap gap-1">
+              {sizePresets.map((p) => {
+                const active = layout.targetSize.widthCm === p.widthCm && layout.targetSize.heightCm === p.heightCm;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() =>
+                      onPatchLayout({
+                        targetSize: { widthCm: p.widthCm, heightCm: p.heightCm },
+                        gridOverrides: { cols: null, rows: null },
+                      })
+                    }
+                    className={cn(
+                      'rounded-lg border px-2 py-1 text-[11px] font-semibold transition whitespace-nowrap',
+                      active ? 'border-ink bg-ink text-cream' : 'border-line bg-white text-ink-soft hover:border-ink/30 hover:text-ink',
+                    )}
+                    title={p.note}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Target dimensions */}
             <div className="grid grid-cols-2 gap-2">
               <NumberInput
                 label={layout.garment === 'beanie' ? 'Circumference' : 'Panel width'}
@@ -251,66 +432,8 @@ export function GarmentLeftRail({
               />
             </div>
 
-            {/* Yarn swatch gauge */}
-            <div>
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-[11px] font-medium text-ink-soft">Yarn gauge swatch</span>
-                <span className="text-[10.5px] text-teal-dark tabular-nums">
-                  {grid.stitchesPerCm.toFixed(1)} st/cm · {grid.rowsPerCm.toFixed(1)} r/cm
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <NumberInput
-                  label="Swatch W"
-                  value={layout.gauge.swatchWidthCm}
-                  min={1}
-                  max={50}
-                  step={0.5}
-                  suffix="cm"
-                  onChange={(v) => onPatchLayout({ gauge: { ...layout.gauge, swatchWidthCm: v } })}
-                />
-                <NumberInput
-                  label="Swatch H"
-                  value={layout.gauge.swatchHeightCm}
-                  min={1}
-                  max={50}
-                  step={0.5}
-                  suffix="cm"
-                  onChange={(v) => onPatchLayout({ gauge: { ...layout.gauge, swatchHeightCm: v } })}
-                />
-                <NumberInput
-                  label="Stitches"
-                  value={layout.gauge.stitches}
-                  min={1}
-                  max={200}
-                  suffix="st"
-                  onChange={(v) => onPatchLayout({ gauge: { ...layout.gauge, stitches: Math.round(v) } })}
-                />
-                <NumberInput
-                  label="Rows"
-                  value={layout.gauge.rows}
-                  min={1}
-                  max={250}
-                  suffix="rnd"
-                  onChange={(v) => onPatchLayout({ gauge: { ...layout.gauge, rows: Math.round(v) } })}
-                />
-              </div>
-            </div>
-
-            {/* Direct stitch / row fine-tuning */}
-            <div>
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-[11px] font-medium text-ink-soft">Fine-tune stitch grid</span>
-                {(layout.gridOverrides.cols !== null || layout.gridOverrides.rows !== null) && (
-                  <button
-                    type="button"
-                    onClick={() => onPatchLayout({ gridOverrides: { cols: null, rows: null } })}
-                    className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-teal-dark hover:underline"
-                  >
-                    <RotateCcw className="h-3 w-3" /> Reset
-                  </button>
-                )}
-              </div>
+            {/* Compact grid nudge */}
+            <div className="space-y-1.5">
               <div className="grid grid-cols-2 gap-2">
                 <div className="flex items-center justify-between rounded-xl border border-line bg-white px-1.5 py-1">
                   <button
@@ -321,7 +444,7 @@ export function GarmentLeftRail({
                   >
                     <Minus className="h-3 w-3" />
                   </button>
-                  <span className="text-[11.5px] font-semibold text-ink tabular-nums">{grid.cols} st</span>
+                  <span className="text-[11px] font-semibold text-ink tabular-nums">{grid.cols} st</span>
                   <button
                     type="button"
                     onClick={() => onPatchLayout({ gridOverrides: { ...layout.gridOverrides, cols: Math.min(200, grid.cols + 1) } })}
@@ -340,7 +463,7 @@ export function GarmentLeftRail({
                   >
                     <Minus className="h-3 w-3" />
                   </button>
-                  <span className="text-[11.5px] font-semibold text-ink tabular-nums">{grid.rows} r</span>
+                  <span className="text-[11px] font-semibold text-ink tabular-nums">{grid.rows} r</span>
                   <button
                     type="button"
                     onClick={() => onPatchLayout({ gridOverrides: { ...layout.gridOverrides, rows: Math.min(200, grid.rows + 1) } })}
@@ -351,89 +474,367 @@ export function GarmentLeftRail({
                   </button>
                 </div>
               </div>
-              <p className="mt-1.5 text-[11px] text-ink-soft tabular-nums">
-                Finished: <span className="font-semibold text-ink">{grid.actualWidthCm} × {grid.actualHeightCm} cm</span>
-                {(grid.deltaWidthCm !== 0 || grid.deltaHeightCm !== 0) && (
-                  <span>
-                    {' '}
-                    ({grid.deltaWidthCm >= 0 ? '+' : ''}
-                    {grid.deltaWidthCm} / {grid.deltaHeightCm >= 0 ? '+' : ''}
-                    {grid.deltaHeightCm} cm)
-                  </span>
+              <div className="flex items-center justify-between text-[10.5px] text-ink-soft tabular-nums">
+                <span>
+                  Actual: <strong className="text-ink">{grid.actualWidthCm}×{grid.actualHeightCm} cm</strong>
+                </span>
+                {hasGridOverride && (
+                  <button
+                    type="button"
+                    onClick={() => onPatchLayout({ gridOverrides: { cols: null, rows: null } })}
+                    className="inline-flex items-center gap-1 font-semibold text-teal-dark hover:underline"
+                  >
+                    <RotateCcw className="h-3 w-3" /> Auto
+                  </button>
                 )}
-              </p>
+              </div>
             </div>
 
-            {/* Ribbing & practical checks */}
-            <div className="grid grid-cols-2 gap-2">
-              <label className="block">
-                <span className="mb-1 block text-[10.5px] font-medium text-ink-soft">Ribbing</span>
-                <select
-                  value={layout.rib.type}
-                  onChange={(e) => onPatchLayout({ rib: { ...layout.rib, type: e.target.value as RibType } })}
-                  className="input px-2 py-1.5 text-xs font-semibold"
-                >
-                  {RIB_OPTIONS.map((r) => (
-                    <option key={r.type} value={r.type}>
-                      {r.label} (×{r.multiple})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <NumberInput
-                label="Rib rounds"
-                value={layout.rib.rows}
-                min={0}
-                max={40}
-                onChange={(v) => onPatchLayout({ rib: { ...layout.rib, rows: Math.round(v) } })}
-              />
-            </div>
-
-            {/* Garment-specific shaping & float threshold */}
-            <div className="grid grid-cols-2 gap-2">
-              {layout.garment === 'beanie' ? (
-                <NumberInput
-                  label="Crown wedges"
-                  value={layout.beanie.crownWedges}
-                  min={4}
-                  max={16}
-                  onChange={(v) => onPatchLayout({ beanie: { ...layout.beanie, crownWedges: Math.round(v) } })}
-                />
-              ) : (
-                <label className="flex items-center gap-2 pt-5 text-[11.5px] font-medium text-ink">
-                  <input
-                    type="checkbox"
-                    checked={layout.sweater.showSeamGuides}
-                    onChange={(e) => onPatchLayout({ sweater: { ...layout.sweater, showSeamGuides: e.target.checked } })}
-                    className="accent-[#22736c]"
-                  />
-                  Seam guides
-                </label>
+            {/* Collapsible secondary shaping & checks */}
+            <div className="border-t border-line/80 pt-2">
+              <button
+                type="button"
+                onClick={() => setOpenDetails((v) => !v)}
+                className="flex w-full items-center justify-between text-[11px] font-semibold text-ink-soft transition hover:text-ink"
+                aria-expanded={openDetails}
+              >
+                <span>Rib, guides &amp; checks</span>
+                {openDetails ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+              </button>
+              {openDetails && (
+                <div className="mt-2.5 space-y-2.5">
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block">
+                      <span className="mb-1 block text-[10.5px] font-medium text-ink-soft">Ribbing</span>
+                      <select
+                        value={layout.rib.type}
+                        onChange={(e) => onPatchLayout({ rib: { ...layout.rib, type: e.target.value as RibType } })}
+                        className="input px-2 py-1.5 text-xs font-semibold"
+                      >
+                        {RIB_OPTIONS.map((r) => (
+                          <option key={r.type} value={r.type}>
+                            {r.label} (×{r.multiple})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <NumberInput
+                      label="Rib rounds"
+                      value={layout.rib.rows}
+                      min={0}
+                      max={40}
+                      onChange={(v) => onPatchLayout({ rib: { ...layout.rib, rows: Math.round(v) } })}
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {layout.garment === 'beanie' ? (
+                      <NumberInput
+                        label="Crown wedges"
+                        value={layout.beanie.crownWedges}
+                        min={4}
+                        max={16}
+                        onChange={(v) => onPatchLayout({ beanie: { ...layout.beanie, crownWedges: Math.round(v) } })}
+                      />
+                    ) : (
+                      <label className="flex items-center gap-2 pt-5 text-[11.5px] font-medium text-ink">
+                        <input
+                          type="checkbox"
+                          checked={layout.sweater.showSeamGuides}
+                          onChange={(e) => onPatchLayout({ sweater: { ...layout.sweater, showSeamGuides: e.target.checked } })}
+                          className="accent-[#22736c]"
+                        />
+                        Seam guides
+                      </label>
+                    )}
+                    <NumberInput
+                      label="Float warn >"
+                      value={layout.floatThreshold}
+                      min={3}
+                      max={15}
+                      suffix="st"
+                      onChange={(v) => onPatchLayout({ floatThreshold: Math.round(v) })}
+                    />
+                  </div>
+                  <label className="flex cursor-pointer items-center justify-between gap-2 text-[11.5px] font-medium text-ink">
+                    <span>Wrap horizontally around tube</span>
+                    <input
+                      type="checkbox"
+                      checked={layout.wrapX}
+                      onChange={(e) => onPatchLayout({ wrapX: e.target.checked })}
+                      className="accent-[#22736c]"
+                    />
+                  </label>
+                </div>
               )}
-              <NumberInput
-                label="Float warn >"
-                value={layout.floatThreshold}
-                min={3}
-                max={15}
-                suffix="st"
-                onChange={(v) => onPatchLayout({ floatThreshold: Math.round(v) })}
-              />
             </div>
-
-            <label className="flex cursor-pointer items-center justify-between gap-2 text-[11.5px] font-medium text-ink">
-              <span>Wrap horizontally around tube</span>
-              <input
-                type="checkbox"
-                checked={layout.wrapX}
-                onChange={(e) => onPatchLayout({ wrapX: e.target.checked })}
-                className="accent-[#22736c]"
-              />
-            </label>
           </div>
         )}
       </section>
 
-      {/* 2. Motif Stack */}
+      {/* 2. Separate Yarn Gauge Section with Saved Nicknamed Presets */}
+      <section className="border-b border-line">
+        <SectionHeading
+          title="Yarn gauge"
+          open={openGauge}
+          onToggle={() => setOpenGauge((v) => !v)}
+          meta={activeGaugePreset ? activeGaugePreset.name : `${layout.gauge.stitches}×${layout.gauge.rows}`}
+        />
+        {openGauge && (
+          <div className="space-y-3 px-4 pb-3.5">
+            {/* Active swatch inputs */}
+            <div className="grid grid-cols-2 gap-2">
+              <NumberInput
+                label="Swatch W"
+                value={layout.gauge.swatchWidthCm}
+                min={1}
+                max={50}
+                step={0.5}
+                suffix="cm"
+                onChange={(v) => onPatchLayout({ gauge: { ...layout.gauge, swatchWidthCm: v } })}
+              />
+              <NumberInput
+                label="Swatch H"
+                value={layout.gauge.swatchHeightCm}
+                min={1}
+                max={50}
+                step={0.5}
+                suffix="cm"
+                onChange={(v) => onPatchLayout({ gauge: { ...layout.gauge, swatchHeightCm: v } })}
+              />
+              <NumberInput
+                label="Stitches"
+                value={layout.gauge.stitches}
+                min={1}
+                max={200}
+                suffix="st"
+                onChange={(v) => onPatchLayout({ gauge: { ...layout.gauge, stitches: Math.round(v) } })}
+              />
+              <NumberInput
+                label="Rows"
+                value={layout.gauge.rows}
+                min={1}
+                max={250}
+                suffix="rnd"
+                onChange={(v) => onPatchLayout({ gauge: { ...layout.gauge, rows: Math.round(v) } })}
+              />
+            </div>
+
+            {/* Saved presets header */}
+            <div className="space-y-1.5 border-t border-line/80 pt-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-ink-soft">Saved presets</span>
+                <div className="flex items-center gap-2">
+                  {gaugePresets.length === 0 && !presetsQuery.isPending && (
+                    <button
+                      type="button"
+                      disabled={importingLocal}
+                      onClick={() => void seedPresets(DEFAULT_GAUGE_PRESETS)}
+                      className="text-[10.5px] font-semibold text-ink-soft hover:text-ink hover:underline disabled:opacity-50"
+                    >
+                      {importingLocal ? 'Adding…' : 'Load starters'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={addingPreset ? () => setAddingPreset(false) : startAddPreset}
+                    className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-teal-dark hover:underline"
+                  >
+                    {addingPreset ? (
+                      <>
+                        <X className="h-3 w-3" /> Cancel
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="h-3 w-3" /> Save preset
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {presetError && (
+                <p className="rounded-lg border border-coral/30 bg-coral-soft px-2 py-1 text-[10.5px] font-medium text-coral-dark">
+                  {presetError}
+                </p>
+              )}
+
+              {localOnlyPresets.length > 0 && (
+                <button
+                  type="button"
+                  disabled={importingLocal}
+                  onClick={() => void seedPresets(localOnlyPresets)}
+                  className="w-full rounded-lg border border-dashed border-teal/40 bg-teal-soft/35 px-2.5 py-1.5 text-[10.5px] font-semibold text-teal-dark transition hover:bg-teal-soft/60 disabled:opacity-50"
+                >
+                  {importingLocal ? 'Syncing…' : `Import ${localOnlyPresets.length} browser preset${localOnlyPresets.length > 1 ? 's' : ''} to account`}
+                </button>
+              )}
+
+              {presetsQuery.isPending && <p className="text-[10.5px] text-ink-soft">Loading saved presets…</p>}
+
+              {/* Inline add preset form */}
+              {addingPreset && (
+                <div className="space-y-2 rounded-xl border border-teal/35 bg-white p-2.5">
+                  <input
+                    type="text"
+                    value={draft.name}
+                    onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') commitNewPreset();
+                      if (e.key === 'Escape') setAddingPreset(false);
+                    }}
+                    placeholder="Nickname (e.g. Malabrigo Rios)"
+                    maxLength={40}
+                    autoFocus
+                    className="input px-2.5 py-1.5 text-xs font-medium"
+                  />
+                  <div className="flex items-center justify-between gap-2 text-[10.5px] text-ink-soft tabular-nums">
+                    <span>
+                      {draft.stitches} st × {draft.rows} r / {draft.swatchWidthCm}×{draft.swatchHeightCm} cm
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!draft.name.trim()}
+                      onClick={commitNewPreset}
+                      className="inline-flex items-center gap-1 rounded-lg bg-teal px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-teal-dark disabled:opacity-40"
+                    >
+                      <Check className="h-3 w-3" /> Save
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Preset rows */}
+              {gaugePresets.length > 0 && (
+                <div className="divide-y divide-line rounded-xl border border-line bg-white/75">
+                  {gaugePresets.map((preset) => {
+                    const isActive = activeGaugePreset?.id === preset.id;
+                    const isEditing = editingPresetId === preset.id;
+
+                    if (isEditing) {
+                      return (
+                        <div key={preset.id} className="space-y-2 p-2.5">
+                          <input
+                            type="text"
+                            value={draft.name}
+                            onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') commitEditPreset();
+                              if (e.key === 'Escape') setEditingPresetId(null);
+                            }}
+                            placeholder="Preset nickname"
+                            maxLength={40}
+                            autoFocus
+                            className="input px-2 py-1 text-xs font-semibold"
+                          />
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <NumberInput
+                              label="Stitches"
+                              value={draft.stitches}
+                              min={1}
+                              max={200}
+                              suffix="st"
+                              onChange={(v) => setDraft((d) => ({ ...d, stitches: Math.round(v) }))}
+                            />
+                            <NumberInput
+                              label="Rows"
+                              value={draft.rows}
+                              min={1}
+                              max={250}
+                              suffix="rnd"
+                              onChange={(v) => setDraft((d) => ({ ...d, rows: Math.round(v) }))}
+                            />
+                            <NumberInput
+                              label="Swatch W"
+                              value={draft.swatchWidthCm}
+                              min={1}
+                              max={50}
+                              step={0.5}
+                              suffix="cm"
+                              onChange={(v) => setDraft((d) => ({ ...d, swatchWidthCm: v }))}
+                            />
+                            <NumberInput
+                              label="Swatch H"
+                              value={draft.swatchHeightCm}
+                              min={1}
+                              max={50}
+                              step={0.5}
+                              suffix="cm"
+                              onChange={(v) => setDraft((d) => ({ ...d, swatchHeightCm: v }))}
+                            />
+                          </div>
+                          <div className="flex justify-end gap-1.5 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditingPresetId(null)}
+                              className="rounded-lg px-2 py-1 text-[11px] font-semibold text-ink-soft hover:bg-paper hover:text-ink"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              disabled={!draft.name.trim()}
+                              onClick={commitEditPreset}
+                              className="inline-flex items-center gap-1 rounded-lg bg-teal px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-teal-dark disabled:opacity-40"
+                            >
+                              <Check className="h-3 w-3" /> Update
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    return (
+                      <div
+                        key={preset.id}
+                        className={cn(
+                          'flex items-center gap-1.5 px-2.5 py-1.5 transition first:rounded-t-xl last:rounded-b-xl',
+                          isActive ? 'bg-teal-soft/55' : 'hover:bg-paper/50',
+                        )}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => applyPreset(preset)}
+                          className="min-w-0 flex-1 text-left"
+                          title={`Apply ${preset.name}`}
+                        >
+                          <div className={cn('truncate text-[11.5px] font-semibold', isActive ? 'text-teal-dark' : 'text-ink')}>
+                            {preset.name}
+                          </div>
+                          <div className="text-[10px] text-ink-soft tabular-nums">
+                            {preset.stitches}×{preset.rows} / {preset.swatchWidthCm}×{preset.swatchHeightCm} cm
+                          </div>
+                        </button>
+                        <div className="flex shrink-0 items-center">
+                          <button
+                            type="button"
+                            onClick={() => startEditPreset(preset)}
+                            className="icon-btn h-6 w-6 sm:h-6 sm:w-6"
+                            title="Edit preset"
+                            aria-label={`Edit ${preset.name}`}
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deletePreset(preset.id)}
+                            className="icon-btn h-6 w-6 hover:text-coral-dark sm:h-6 sm:w-6"
+                            title="Delete preset"
+                            aria-label={`Delete ${preset.name}`}
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* 3. Motif Stack (with inline Copy & Delete icon buttons) */}
       <section className="border-b border-line">
         <SectionHeading
           title="Motifs"
@@ -442,7 +843,7 @@ export function GarmentLeftRail({
           meta={`${layout.motifs.length}`}
         />
         {openMotifs && (
-          <div className="space-y-2.5 px-4 pb-4">
+          <div className="space-y-2 px-4 pb-3.5">
             <div className="flex gap-1.5">
               <button
                 type="button"
@@ -461,7 +862,7 @@ export function GarmentLeftRail({
             </div>
 
             {layout.motifs.length === 0 ? (
-              <p className="py-2 text-[11.5px] text-ink-soft">No motifs placed yet. Add a copy of your chart or pick one from your library.</p>
+              <p className="py-1.5 text-[11px] text-ink-soft">No motifs placed yet.</p>
             ) : (
               <div className="divide-y divide-line border-y border-line">
                 {/* Display top-most layer first so ordering matches visual stacking */}
@@ -473,8 +874,8 @@ export function GarmentLeftRail({
                     <div
                       key={m.id}
                       className={cn(
-                        'flex items-center gap-1.5 py-2 transition',
-                        isSelected ? 'bg-teal-soft/50 -mx-2 px-2 rounded-lg' : 'hover:bg-paper/40',
+                        'flex items-center gap-1 py-1.5 transition',
+                        isSelected ? '-mx-2 rounded-lg bg-teal-soft/50 px-2' : 'hover:bg-paper/40',
                       )}
                     >
                       <button
@@ -485,7 +886,7 @@ export function GarmentLeftRail({
                         <div className={cn('truncate text-xs font-semibold', m.visible ? 'text-ink' : 'text-ink-soft line-through')}>
                           {m.label}
                         </div>
-                        <div className="text-[10.5px] text-ink-soft tabular-nums">
+                        <div className="text-[10px] text-ink-soft tabular-nums">
                           {m.widthStitches}×{m.heightRounds} · c{m.col + 1}, r{grid.rows - m.row}
                           {m.repeatX > 1 ? ` · ×${m.repeatX}` : ''}
                         </div>
@@ -514,6 +915,15 @@ export function GarmentLeftRail({
                         </button>
                         <button
                           type="button"
+                          onClick={() => onDuplicateMotif(m.id)}
+                          className="icon-btn h-6 w-6 sm:h-6 sm:w-6"
+                          title="Duplicate motif"
+                          aria-label="Duplicate motif"
+                        >
+                          <Copy className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => onUpdateMotif(m.id, { visible: !m.visible })}
                           className="icon-btn h-6 w-6 sm:h-6 sm:w-6"
                           title={m.visible ? 'Hide motif' : 'Show motif'}
@@ -530,6 +940,15 @@ export function GarmentLeftRail({
                         >
                           {m.locked ? <Lock className="h-3 w-3 text-coral" /> : <Unlock className="h-3 w-3" />}
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteMotif(m.id)}
+                          className="icon-btn h-6 w-6 text-ink-soft hover:bg-coral-soft hover:text-coral-dark sm:h-6 sm:w-6"
+                          title="Delete motif"
+                          aria-label={`Delete ${m.label}`}
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
                       </div>
                     </div>
                   );
@@ -540,7 +959,7 @@ export function GarmentLeftRail({
         )}
       </section>
 
-      {/* 3. Selected Motif Transform & Zones */}
+      {/* 4. Selected Motif Transform & Zones */}
       {selected && (
         <section>
           <SectionHeading
@@ -550,33 +969,44 @@ export function GarmentLeftRail({
             meta={selected.label}
           />
           {openTransform && (
-            <div className="space-y-3.5 px-4 pb-6">
+            <div className="space-y-3 px-4 pb-6">
+              {/* Inline motif nickname */}
+              <label className="block">
+                <span className="mb-1 block text-[10.5px] font-medium text-ink-soft">Motif label</span>
+                <input
+                  type="text"
+                  value={selected.label}
+                  onChange={(e) => onUpdateMotif(selected.id, { label: e.target.value.slice(0, 60) }, false)}
+                  onBlur={() => onUpdateMotif(selected.id, { label: selected.label.trim() || 'Motif' }, true)}
+                  className="input px-2.5 py-1.5 text-xs font-semibold"
+                  maxLength={60}
+                  placeholder="Motif name"
+                />
+              </label>
+
               {/* Quick Preset Zones */}
-              <div>
-                <span className="mb-1.5 block text-[11px] font-medium text-ink-soft">Quick placement zones</span>
-                <div className="grid grid-cols-5 gap-1">
-                  {PRESET_ZONES.map((z) => (
-                    <button
-                      key={z.id}
-                      type="button"
-                      disabled={selected.locked}
-                      onClick={() => onUpdateMotif(selected.id, computePresetZone(selected, z.id, layout, grid))}
-                      className={cn(
-                        'rounded-lg border px-1 py-1.5 text-[10.5px] font-semibold transition whitespace-nowrap disabled:opacity-40',
-                        selected.presetZone === z.id
-                          ? 'border-teal bg-teal text-white'
-                          : 'border-line bg-white text-ink-soft hover:border-ink/30 hover:text-ink',
-                      )}
-                    >
-                      {z.label}
-                    </button>
-                  ))}
-                </div>
+              <div className="grid grid-cols-5 gap-1">
+                {PRESET_ZONES.map((z) => (
+                  <button
+                    key={z.id}
+                    type="button"
+                    disabled={selected.locked}
+                    onClick={() => onUpdateMotif(selected.id, computePresetZone(selected, z.id, layout, grid))}
+                    className={cn(
+                      'rounded-lg border px-1 py-1.5 text-[10.5px] font-semibold transition whitespace-nowrap disabled:opacity-40',
+                      selected.presetZone === z.id
+                        ? 'border-teal bg-teal text-white'
+                        : 'border-line bg-white text-ink-soft hover:border-ink/30 hover:text-ink',
+                    )}
+                  >
+                    {z.label}
+                  </button>
+                ))}
               </div>
 
               {/* Position & Nudge */}
-              <div>
-                <div className="mb-1.5 grid grid-cols-2 gap-2">
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-2 gap-2">
                   <NumberInput
                     label="Left col"
                     value={selected.col + 1}
@@ -585,7 +1015,7 @@ export function GarmentLeftRail({
                     onChange={(v) => onUpdateMotif(selected.id, { col: Math.round(v) - 1, presetZone: 'custom' })}
                   />
                   <NumberInput
-                    label="Top row (from top)"
+                    label="Top row"
                     value={selected.row + 1}
                     min={-300}
                     max={300}
@@ -632,7 +1062,7 @@ export function GarmentLeftRail({
               {/* Scale with Aspect Lock */}
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-ink-soft">Motif scale</span>
+                  <span className="text-[11px] font-medium text-ink-soft">Scale</span>
                   <button
                     type="button"
                     onClick={() => onUpdateMotif(selected.id, { lockAspect: !selected.lockAspect })}
@@ -642,7 +1072,7 @@ export function GarmentLeftRail({
                     )}
                   >
                     {selected.lockAspect ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
-                    {selected.lockAspect ? 'Aspect locked' : 'Free stretch'}
+                    {selected.lockAspect ? 'Locked' : 'Free'}
                   </button>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
@@ -686,7 +1116,7 @@ export function GarmentLeftRail({
               {/* Tile / Horizontal Repeat */}
               <div className="grid grid-cols-2 gap-2">
                 <NumberInput
-                  label="Horizontal repeat"
+                  label="Repeat"
                   value={selected.repeatX}
                   min={1}
                   max={24}
@@ -694,27 +1124,13 @@ export function GarmentLeftRail({
                   onChange={(v) => onUpdateMotif(selected.id, { repeatX: Math.round(v), presetZone: 'custom' })}
                 />
                 <NumberInput
-                  label="Gap between"
+                  label="Gap"
                   value={selected.gapCols}
                   min={0}
                   max={60}
                   suffix="st"
                   onChange={(v) => onUpdateMotif(selected.id, { gapCols: Math.round(v) })}
                 />
-              </div>
-
-              {/* Duplicate / Delete */}
-              <div className="flex gap-2 pt-1">
-                <button type="button" onClick={() => onDuplicateMotif(selected.id)} className="btn btn-outline flex-1 px-2.5 py-1.5 text-[11.5px]">
-                  <Copy className="h-3.5 w-3.5" /> Duplicate
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onDeleteMotif(selected.id)}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-coral/35 bg-coral-soft/60 px-3 py-1.5 text-[11.5px] font-semibold text-coral-dark transition hover:bg-coral-soft"
-                >
-                  <Trash2 className="h-3.5 w-3.5" /> Remove
-                </button>
               </div>
             </div>
           )}
@@ -755,15 +1171,23 @@ export function GarmentLeftRail({
                         onAddLibraryChart(c.id);
                         setPickerOpen(false);
                       }}
-                      className="flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left transition hover:bg-paper/70"
+                      className="flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition hover:bg-paper/70"
                     >
-                      <div className="min-w-0">
+                      <div className="editor-bg flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-line p-1">
+                        <img
+                          src={renderUrl(c.id, { cellSize: 8, grid: false, numbers: false, legend: false, symbols: false })}
+                          alt=""
+                          className="max-h-full max-w-full rounded-sm"
+                          style={{ imageRendering: 'pixelated' }}
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
                         <div className="truncate text-sm font-semibold text-ink">{c.title}</div>
                         <div className="text-[11px] text-ink-soft tabular-nums">
                           {c.width} × {c.height} · {c.colorsUsed} colors
                         </div>
                       </div>
-                      <span className="text-[11px] font-semibold text-teal-dark">
+                      <span className="shrink-0 text-[11px] font-semibold text-teal-dark">
                         {loadingMotifChartId === c.id ? 'Adding…' : 'Add'}
                       </span>
                     </button>

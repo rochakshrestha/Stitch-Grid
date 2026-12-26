@@ -101,6 +101,22 @@ export const garmentLayouts = sqliteTable('garment_layouts', {
 
 export type GarmentLayoutRow = typeof garmentLayouts.$inferSelect;
 
+export const gaugePresets = sqliteTable('gauge_presets', {
+  id: text('id').primaryKey(),
+  ownerId: text('owner_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  swatchWidthCm: integer('swatch_width_cm', { mode: 'number' }).notNull(),
+  swatchHeightCm: integer('swatch_height_cm', { mode: 'number' }).notNull(),
+  stitches: integer('stitches').notNull(),
+  rows: integer('rows').notNull(),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export type GaugePresetRow = typeof gaugePresets.$inferSelect;
+
 export const projects = sqliteTable('projects', {
   id: text('id').primaryKey(),
   ownerId: text('owner_id').references(() => users.id, { onDelete: 'cascade' }),
