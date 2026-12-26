@@ -48,12 +48,14 @@ export interface ApiOptions {
   serveWeb?: boolean;
   /** Session lifetime in days. Defaults to STITCHGRID_SESSION_DAYS or 30. */
   sessionTtlDays?: number;
-  /** Secure flag on the session cookie. Defaults to STITCHGRID_COOKIE_SECURE or NODE_ENV === 'production'. */
+  /** Secure flag on the session cookie. Defaults to STITCHGRID_COOKIE_SECURE or HTTPS / NODE_ENV === 'production'. */
   cookieSecure?: boolean;
+  /** Require sign-in for private workspace access. Defaults to STITCHGRID_AUTH_ENABLED or true. */
+  authEnabled?: boolean;
+  /** Allow new users to register accounts. Defaults to STITCHGRID_ALLOW_SIGNUP or true. */
+  allowSignup?: boolean;
   /** Override auth rate limits (mainly useful for tests). */
   authLimits?: { loginMax?: number; registerMax?: number; windowMs?: number };
-  /** Use the local single-user studio identity when no session is present. Defaults to serveWeb. */
-  localStudio?: boolean;
 }
 
 const DEFAULT_DB = resolve(import.meta.dir, '../../../data/stitchgrid.sqlite');
@@ -181,13 +183,26 @@ function docOf(record: charts.ChartSummary | ChartDoc): ChartDoc {
 
 export function createApi(opts: ApiOptions = {}) {
   const serveWeb = opts.serveWeb !== false;
-  const localStudio = opts.localStudio ?? serveWeb;
   const { db, sqlite } = createDb(opts.dbPath ?? process.env.STITCHGRID_DB ?? DEFAULT_DB);
   const webDist = resolve(import.meta.dir, '../../web/dist');
   const sessionTtlDays =
     opts.sessionTtlDays ?? (Number.parseInt(process.env.STITCHGRID_SESSION_DAYS ?? '', 10) || auth.DEFAULT_SESSION_TTL_DAYS);
-  const cookieSecure = opts.cookieSecure ?? parseBool(process.env.STITCHGRID_COOKIE_SECURE, process.env.NODE_ENV === 'production');
-  const cookieOptions = { secure: cookieSecure, maxAgeSeconds: Math.max(1, sessionTtlDays) * 24 * 60 * 60 };
+  const authEnabled = opts.authEnabled ?? parseBool(process.env.STITCHGRID_AUTH_ENABLED, true);
+  const allowSignup = opts.allowSignup ?? parseBool(process.env.STITCHGRID_ALLOW_SIGNUP, true);
+  const explicitCookieSecure =
+    opts.cookieSecure !== undefined
+      ? opts.cookieSecure
+      : process.env.STITCHGRID_COOKIE_SECURE !== undefined && process.env.STITCHGRID_COOKIE_SECURE !== ''
+        ? parseBool(process.env.STITCHGRID_COOKIE_SECURE, process.env.NODE_ENV === 'production')
+        : undefined;
+  const cookieOptsFor = (request: Request) => {
+    const firstProto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+    const isHttps = firstProto === 'https' || request.url.startsWith('https://');
+    return {
+      secure: explicitCookieSecure ?? (process.env.NODE_ENV === 'production' || isHttps),
+      maxAgeSeconds: Math.max(1, sessionTtlDays) * 24 * 60 * 60,
+    };
+  };
   const limiter = new auth.RateLimiter({
     loginMax: opts.authLimits?.loginMax ?? 10,
     registerMax: opts.authLimits?.registerMax ?? 20,
@@ -200,7 +215,14 @@ export function createApi(opts: ApiOptions = {}) {
   const ownerOf = (ctx: auth.AuthContext | null): string => requireAuthCtx(ctx).user.id;
 
   const app = new Elysia({ name: 'stitchgrid-api' })
-    .use(cors())
+    .use(
+      cors({
+        origin: (request) => auth.isAllowedCorsOrigin(request),
+        credentials: true,
+        allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+        methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      }),
+    )
     .use(
       swagger({
         path: '/docs',
@@ -230,21 +252,37 @@ export function createApi(opts: ApiOptions = {}) {
     .derive(({ request }) => {
       const resolved = auth.resolveRequestAuth(db, request);
       if (resolved) return { authCtx: resolved };
-      if (!localStudio) return { authCtx: null };
-      const localUser = auth.getOrCreateLocalUser(db);
-      return { authCtx: { user: localUser, via: 'session' as const } };
+      if (!authEnabled) {
+        const localUser = auth.getOrCreateLocalUser(db);
+        return { authCtx: { user: localUser, via: 'session' as const } };
+      }
+      return { authCtx: null as auth.AuthContext | null };
     })
     .onBeforeHandle(({ request, authCtx, set }) => {
-      if (localStudio) return;
+      const method = request.method.toUpperCase();
+      if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return;
       const pathname = new URL(request.url).pathname;
-      if (!pathname.startsWith('/api/')) return;
-      if (pathname === '/api/health' || pathname === '/api/crafts' || pathname.startsWith('/api/auth/')) return;
-      if (!authCtx) {
-        set.status = 401;
-        return { error: 'Authentication required. Log in or send an API key via Authorization: Bearer <key>.' };
+      const isAuthCookieRoute = pathname === '/api/auth/login' || pathname === '/api/auth/register' || pathname === '/api/auth/logout';
+      if (isAuthCookieRoute || authCtx?.via === 'session') {
+        if (!auth.verifySameOrigin(request)) {
+          set.status = 403;
+          return { error: 'Cross-origin request blocked.' };
+        }
       }
     })
     .onError(({ code, error, set }) => {
+      if (error instanceof auth.AuthError) {
+        set.status = error.status;
+        return { error: error.message };
+      }
+      if (error instanceof charts.NotFoundError) {
+        set.status = 404;
+        return { error: error.message };
+      }
+      if (error instanceof ChartError) {
+        set.status = 400;
+        return { error: error.message };
+      }
       if (code === 'NOT_FOUND') {
         set.status = 404;
         return { error: 'Route not found. See /docs for the API reference.' };
@@ -308,13 +346,17 @@ export function createApi(opts: ApiOptions = {}) {
       '/api/auth/register',
       async ({ body, request, set }) => {
         try {
+          if (!allowSignup) {
+            set.status = 403;
+            return { error: 'Registration is currently closed.' };
+          }
           if (!limiter.check('register', auth.clientIp(request))) {
             set.status = 429;
             return { error: 'Too many registration attempts. Try again later.' };
           }
           const user = await auth.registerUser(db, body);
           const session = auth.createSession(db, user.id, { ttlDays: sessionTtlDays });
-          set.headers['set-cookie'] = auth.sessionCookie(session.token, cookieOptions);
+          set.headers['set-cookie'] = auth.sessionCookie(session.token, cookieOptsFor(request));
           set.status = 201;
           return { user, expiresAt: session.expiresAt };
         } catch (err) {
@@ -340,7 +382,7 @@ export function createApi(opts: ApiOptions = {}) {
           }
           const user = await auth.loginUser(db, body);
           const session = auth.createSession(db, user.id, { ttlDays: sessionTtlDays });
-          set.headers['set-cookie'] = auth.sessionCookie(session.token, cookieOptions);
+          set.headers['set-cookie'] = auth.sessionCookie(session.token, cookieOptsFor(request));
           return { user, expiresAt: session.expiresAt };
         } catch (err) {
           return handleError(set, err);
@@ -359,23 +401,19 @@ export function createApi(opts: ApiOptions = {}) {
       ({ request, set }) => {
         const token = auth.readSessionToken(request);
         if (token) auth.deleteSessionByToken(db, token);
-        set.headers['set-cookie'] = auth.clearSessionCookie(cookieOptions);
+        set.headers['set-cookie'] = auth.clearSessionCookie(cookieOptsFor(request));
         return { ok: true };
       },
       { detail: { tags: ['Auth'], summary: 'Log out and clear the session cookie' } },
     )
     .get(
       '/api/auth/me',
-      ({ authCtx }) =>
-        localStudio
-          ? { authEnabled: false, user: authCtx?.user ?? auth.getOrCreateLocalUser(db) }
-          : { authEnabled: true, user: authCtx?.user ?? null },
-      {
-        detail: {
-          tags: ['Auth'],
-          summary: localStudio ? 'Current studio user (login disabled)' : 'Current session user (or null); auth is always required',
-        },
-      },
+      ({ authCtx }) => ({
+        authEnabled,
+        allowSignup,
+        user: authCtx?.user ?? (authEnabled ? null : auth.getOrCreateLocalUser(db)),
+      }),
+      { detail: { tags: ['Auth'], summary: 'Current authenticated user and auth mode' } },
     )
     .get(
       '/api/auth/api-keys',
@@ -637,6 +675,7 @@ export function createApi(opts: ApiOptions = {}) {
       '/api/import/image',
       async ({ body, set, authCtx }) => {
         try {
+          requireAuthCtx(authCtx);
           const { parsed, analysis, bytes, image } = await analyzeImportRequest(body);
           if (!analysis || !bytes) {
             throw new ChartError('No image found. Send a multipart form field named "file" (PNG/JPG/WebP) or JSON "image" with a base64 string or data URL.');

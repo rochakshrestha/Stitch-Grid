@@ -9,6 +9,7 @@ import {
   Eye,
   Grid3x3,
   Layers,
+  LogOut,
   Menu,
   Search,
   Sparkles,
@@ -23,6 +24,7 @@ import { McpSetup, ToolChips } from '@/components/McpSetup';
 import { ChartCard } from '@/components/ChartCard';
 import { ProjectCard } from '@/components/ProjectCard';
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
 import { CRAFT_META, cn } from '@/lib/utils';
 
 export const Route = createFileRoute('/')({
@@ -30,11 +32,18 @@ export const Route = createFileRoute('/')({
 });
 
 function HomePage() {
+  const { user, authEnabled, logout } = useAuth();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [chartSearch, setChartSearch] = useState('');
   const [chartCraft, setChartCraft] = useState<'all' | CraftId>('all');
   const [chartSort, setChartSort] = useState<'recent' | 'name' | 'stitches' | 'size'>('recent');
   const closeMobileNav = () => setMobileNavOpen(false);
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    closeMobileNav();
+    await logout();
+  };
   const craftsQuery = useQuery({ queryKey: ['crafts'], queryFn: api.listCrafts, staleTime: Infinity });
   const chartsQuery = useQuery({ queryKey: ['charts'], queryFn: api.listCharts });
   const charts = chartsQuery.data?.charts ?? [];
@@ -96,6 +105,26 @@ function HomePage() {
           </nav>
 
           <div className="flex shrink-0 items-center gap-2">
+            {authEnabled && (
+              <div className="hidden items-center gap-2 md:flex">
+                <span
+                  className="hidden max-w-[140px] truncate text-xs font-medium text-ink-soft lg:inline"
+                  title={user.email}
+                >
+                  {user.name || user.email}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  disabled={signingOut}
+                  className="btn btn-outline px-3 py-2 text-[13px] whitespace-nowrap shrink-0"
+                  title={`Sign out (${user.email})`}
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Sign out
+                </button>
+              </div>
+            )}
             <a
               href="#new"
               onClick={closeMobileNav}
@@ -153,6 +182,20 @@ function HomePage() {
                 API docs <ExternalLink className="h-3 w-3" />
               </a>
             </nav>
+            {authEnabled && (
+              <div className="mt-2 flex items-center justify-between gap-2 border-t border-line pt-2 px-1">
+                <span className="truncate text-xs font-medium text-ink-soft">{user.name || user.email}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  disabled={signingOut}
+                  className="btn btn-outline px-3 py-1.5 text-xs shrink-0"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Sign out
+                </button>
+              </div>
+            )}
           </div>
         )}
       </header>

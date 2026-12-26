@@ -3,6 +3,7 @@ import type { AuthUser } from './api';
 
 export interface AuthState {
   user: AuthUser;
+  authEnabled: boolean;
   logout: () => Promise<void>;
 }
 

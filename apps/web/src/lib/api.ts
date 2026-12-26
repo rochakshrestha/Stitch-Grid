@@ -148,6 +148,7 @@ export interface AuthUser {
 
 export interface AuthMe {
   authEnabled: boolean;
+  allowSignup?: boolean;
   user: AuthUser | null;
 }
 
@@ -206,7 +207,9 @@ export interface RenderUrlOptions {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`/api${path}`, { credentials: 'same-origin', ...init });
+    const headers = new Headers(init?.headers);
+    if (!headers.has('x-requested-with')) headers.set('x-requested-with', 'StitchGrid');
+    res = await fetch(`/api${path}`, { credentials: 'same-origin', ...init, headers });
   } catch {
     throw new Error('Cannot reach the StitchGrid API. Is the API server running on port 3001?');
   }
