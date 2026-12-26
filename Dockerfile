@@ -41,6 +41,8 @@ ENV NODE_ENV=production \
 COPY packages/core/src ./packages/core/src
 COPY apps/api/src ./apps/api/src
 COPY apps/mcp/src ./apps/mcp/src
+COPY scripts/reset-password.ts ./scripts/reset-password.ts
+COPY scripts/backup-s3.ts ./scripts/backup-s3.ts
 COPY --from=build /app/apps/web/dist ./apps/web/dist
 
 RUN mkdir -p /app/data && chown -R bun:bun /app/data

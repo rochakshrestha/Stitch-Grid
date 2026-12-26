@@ -39,6 +39,8 @@ import * as charts from './charts.ts';
 import * as projects from './projects.ts';
 import { agentGuide } from './agent-guide.ts';
 import { analyzeImportRequest, IMPORT_FIELDS_DOC } from './image-import.ts';
+import { loadEmailConfig, sendEmail } from './email.ts';
+import { loadS3BackupConfig, runS3Backup } from './backup.ts';
 import { createZip } from './zip.ts';
 
 export interface ApiOptions {
@@ -54,6 +56,8 @@ export interface ApiOptions {
   authEnabled?: boolean;
   /** Allow new users to register accounts. Defaults to STITCHGRID_ALLOW_SIGNUP or true. */
   allowSignup?: boolean;
+  /** Optional invite code required during registration. Defaults to STITCHGRID_INVITE_CODE. */
+  inviteCode?: string;
   /** Override auth rate limits (mainly useful for tests). */
   authLimits?: { loginMax?: number; registerMax?: number; windowMs?: number };
 }
@@ -189,6 +193,44 @@ export function createApi(opts: ApiOptions = {}) {
     opts.sessionTtlDays ?? (Number.parseInt(process.env.STITCHGRID_SESSION_DAYS ?? '', 10) || auth.DEFAULT_SESSION_TTL_DAYS);
   const authEnabled = opts.authEnabled ?? parseBool(process.env.STITCHGRID_AUTH_ENABLED, true);
   const allowSignup = opts.allowSignup ?? parseBool(process.env.STITCHGRID_ALLOW_SIGNUP, true);
+  const inviteCode = (opts.inviteCode ?? process.env.STITCHGRID_INVITE_CODE ?? '').trim();
+  const inviteRequired = inviteCode.length > 0;
+  const emailConfig = loadEmailConfig();
+  const passwordResetEmailEnabled = emailConfig.provider !== 'none';
+  // Keep sessions & reset tokens lean with an hourly sweep that does not hold the process open.
+  const cleanupTimer = setInterval(() => {
+    try {
+      auth.pruneExpiredAuthRows(db);
+    } catch {
+      /* ignore if DB has been closed */
+    }
+  }, 60 * 60 * 1000);
+  cleanupTimer.unref?.();
+  // Optional scheduled S3-compatible off-site backups when S3 env vars are configured.
+  const resolvedDbPath = opts.dbPath ?? process.env.STITCHGRID_DB ?? DEFAULT_DB;
+  let s3BackupConfig: ReturnType<typeof loadS3BackupConfig> | null = null;
+  try {
+    s3BackupConfig = loadS3BackupConfig();
+  } catch (err) {
+    console.error('[stitchgrid-api] S3 backup disabled due to invalid config:', err instanceof Error ? err.message : 'unknown error');
+  }
+  if (s3BackupConfig?.enabled && s3BackupConfig.intervalHours > 0 && resolvedDbPath !== ':memory:') {
+    const activeS3Config = s3BackupConfig;
+    let backupInFlight = false;
+    const backupIntervalMs = Math.max(60_000, Math.round(activeS3Config.intervalHours * 60 * 60 * 1000));
+    const backupTimer = setInterval(async () => {
+      if (backupInFlight) return;
+      backupInFlight = true;
+      try {
+        await runS3Backup(sqlite, activeS3Config);
+      } catch (err) {
+        console.error('[stitchgrid-api] S3 backup failed:', err instanceof Error ? err.message : 'unknown error');
+      } finally {
+        backupInFlight = false;
+      }
+    }, backupIntervalMs);
+    backupTimer.unref?.();
+  }
   const explicitCookieSecure =
     opts.cookieSecure !== undefined
       ? opts.cookieSecure
@@ -262,7 +304,12 @@ export function createApi(opts: ApiOptions = {}) {
       const method = request.method.toUpperCase();
       if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return;
       const pathname = new URL(request.url).pathname;
-      const isAuthCookieRoute = pathname === '/api/auth/login' || pathname === '/api/auth/register' || pathname === '/api/auth/logout';
+      const isAuthCookieRoute =
+        pathname === '/api/auth/login' ||
+        pathname === '/api/auth/register' ||
+        pathname === '/api/auth/logout' ||
+        pathname === '/api/auth/forgot-password' ||
+        pathname === '/api/auth/reset-password';
       if (isAuthCookieRoute || authCtx?.via === 'session') {
         if (!auth.verifySameOrigin(request)) {
           set.status = 403;
@@ -350,6 +397,10 @@ export function createApi(opts: ApiOptions = {}) {
             set.status = 403;
             return { error: 'Registration is currently closed.' };
           }
+          if (inviteRequired && !auth.verifyInviteCode(body.inviteCode, inviteCode)) {
+            set.status = 403;
+            return { error: 'A valid invite code is required to register.' };
+          }
           if (!limiter.check('register', auth.clientIp(request))) {
             set.status = 429;
             return { error: 'Too many registration attempts. Try again later.' };
@@ -368,6 +419,7 @@ export function createApi(opts: ApiOptions = {}) {
           email: t.String({ description: 'Account email address' }),
           password: t.String({ description: 'Password (minimum 8 characters)' }),
           name: t.Optional(t.String({ description: 'Optional display name' })),
+          inviteCode: t.Optional(t.String({ description: 'Optional invite code when STITCHGRID_INVITE_CODE is configured' })),
         }),
         detail: { tags: ['Auth'], summary: 'Create a local account and start a session' },
       },
@@ -411,9 +463,129 @@ export function createApi(opts: ApiOptions = {}) {
       ({ authCtx }) => ({
         authEnabled,
         allowSignup,
+        inviteRequired,
+        passwordResetEmailEnabled,
         user: authCtx?.user ?? (authEnabled ? null : auth.getOrCreateLocalUser(db)),
       }),
       { detail: { tags: ['Auth'], summary: 'Current authenticated user and auth mode' } },
+    )
+    .patch(
+      '/api/auth/me',
+      ({ authCtx, body, set }) => {
+        try {
+          const ctx = requireAuthCtx(authCtx);
+          const user = auth.updateUserProfile(db, ctx.user.id, { name: body.name });
+          return { user };
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        body: t.Object({
+          name: t.Optional(t.Union([t.String({ maxLength: 80 }), t.Null()])),
+        }),
+        detail: { tags: ['Auth'], summary: 'Update display name for the current user' },
+      },
+    )
+    .post(
+      '/api/auth/change-password',
+      async ({ authCtx, body, request, set }) => {
+        try {
+          const ctx = requireAuthCtx(authCtx);
+          if (!limiter.check('password', `${ctx.user.id}:${auth.clientIp(request)}`)) {
+            set.status = 429;
+            return { error: 'Too many password attempts. Try again later.' };
+          }
+          const user = await auth.changePassword(db, ctx.user.id, body);
+          const session = auth.createSession(db, user.id, { ttlDays: sessionTtlDays });
+          set.headers['set-cookie'] = auth.sessionCookie(session.token, cookieOptsFor(request));
+          return { ok: true, user };
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        body: t.Object({
+          currentPassword: t.String(),
+          newPassword: t.String({ minLength: 8 }),
+        }),
+        detail: { tags: ['Auth'], summary: 'Change password and revoke all other sessions' },
+      },
+    )
+    .post(
+      '/api/auth/forgot-password',
+      async ({ body, request, set }) => {
+        try {
+          if (!limiter.check('password', auth.clientIp(request))) {
+            set.status = 429;
+            return { error: 'Too many reset requests. Try again later.' };
+          }
+          if (!passwordResetEmailEnabled) {
+            return {
+              ok: true,
+              mode: 'manual',
+              message: 'Email delivery is not configured on this server. Ask the server admin to run the password reset script.',
+            };
+          }
+          const created = auth.createPasswordReset(db, body.email);
+          if (created) {
+            const resetUrl = `${emailConfig.publicUrl}/?resetToken=${encodeURIComponent(created.token)}`;
+            const safeUrl = resetUrl.replace(/[&<>"']/g, (ch) =>
+              ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] ?? ch,
+            );
+            try {
+              await sendEmail(emailConfig, {
+                to: created.user.email,
+                subject: 'Reset your StitchGrid password',
+                text: `Reset your StitchGrid password using this link (expires in ${auth.RESET_TOKEN_TTL_MINUTES} minutes):\n\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`,
+                html: `<p>Reset your StitchGrid password (expires in ${auth.RESET_TOKEN_TTL_MINUTES} minutes):</p><p><a href="${safeUrl}">Reset password</a></p><p>If you did not request this, you can ignore this email.</p>`,
+              });
+            } catch (err) {
+              console.error(
+                `[stitchgrid-api] password reset email failed via ${emailConfig.provider}:`,
+                err instanceof Error ? err.message : 'unknown error',
+              );
+            }
+          }
+          return {
+            ok: true,
+            mode: 'email',
+            message: 'If an account matches that email, a password reset link has been sent.',
+          };
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        body: t.Object({
+          email: t.String(),
+        }),
+        detail: { tags: ['Auth'], summary: 'Request a password reset email when Brevo, SMTP, or Resend is configured' },
+      },
+    )
+    .post(
+      '/api/auth/reset-password',
+      async ({ body, request, set }) => {
+        try {
+          if (!limiter.check('password', auth.clientIp(request))) {
+            set.status = 429;
+            return { error: 'Too many reset attempts. Try again later.' };
+          }
+          const user = await auth.consumePasswordReset(db, body.token, body.password);
+          const session = auth.createSession(db, user.id, { ttlDays: sessionTtlDays });
+          set.headers['set-cookie'] = auth.sessionCookie(session.token, cookieOptsFor(request));
+          return { ok: true, user, expiresAt: session.expiresAt };
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        body: t.Object({
+          token: t.String(),
+          password: t.String({ minLength: 8 }),
+        }),
+        detail: { tags: ['Auth'], summary: 'Reset password using a single-use reset token' },
+      },
     )
     .get(
       '/api/auth/api-keys',
