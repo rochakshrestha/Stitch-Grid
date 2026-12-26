@@ -6,15 +6,9 @@ services:
     container_name: stitchgrid
     restart: unless-stopped
     ports:
-      - "3001:3000"
-    environment:
-      - NODE_ENV=production
-      - PORT=3000
-      - STITCHGRID_DB=/app/data/stitchgrid.sqlite
-      - STITCHGRID_COOKIE_SECURE=true
-      - STITCHGRID_SESSION_DAYS=30
-      - STITCHGRID_AUTH_ENABLED=true
-      - STITCHGRID_ALLOW_SIGNUP=true
+      - "${PORT:-3001}:${PORT:-3000}"
+    env_file:
+      - .env
     volumes:
       - stitchgrid-data:/app/data
 
