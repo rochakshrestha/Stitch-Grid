@@ -1,50 +1,144 @@
-import { X } from 'lucide-react';
+import { useEffect, useRef } from 'react';
+import { Keyboard, X } from 'lucide-react';
+import { useFormatForDisplay, useHotkey } from '@tanstack/react-hotkeys';
 import type { ShortcutGroup } from '@/lib/shortcuts';
 
+interface ShortcutsHelpDialogProps {
+  open: boolean;
+  onClose: () => void;
+  groups: ShortcutGroup[];
+  title?: string;
+  subtitle?: string;
+}
+
+const KBD_CLASS =
+  'inline-flex min-w-6 items-center justify-center rounded-md border border-line-strong bg-white px-1.5 py-0.5 font-mono text-[10.5px] font-semibold whitespace-nowrap text-ink shadow-[0_1px_0_rgba(29,43,47,0.14)]';
+
+/** Reusable keyboard-shortcut and gesture cheat sheet. Opens with `?` and closes with `?` or Escape. */
 export function ShortcutsHelpDialog({
   open,
   onClose,
   groups,
-  subtitle,
-}: {
-  open: boolean;
-  onClose: () => void;
-  groups: ShortcutGroup[];
-  subtitle?: string;
-}) {
+  title = 'Keyboard & pointer shortcuts',
+  subtitle = 'Everything you can do without reaching for a menu.',
+}: ShortcutsHelpDialogProps) {
+  const format = useFormatForDisplay();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
+  useHotkey('Escape', onClose, { enabled: open });
+  useHotkey('?', onClose, { enabled: open, ignoreInputs: true });
+
+  // Move focus into the dialog, trap Tab, and restore focus to the trigger on close.
+  useEffect(() => {
+    if (!open) return;
+    restoreFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const node = dialogRef.current;
+    node?.focus();
+    const focusables = () => {
+      if (!node) return [];
+      return Array.from(
+        node.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      );
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab') return;
+      const list = focusables();
+      if (list.length === 0) {
+        e.preventDefault();
+        node?.focus();
+        return;
+      }
+      const first = list[0]!;
+      const last = list[list.length - 1]!;
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first || active === node || !node?.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      restoreFocusRef.current?.focus?.();
+    };
+  }, [open]);
+
   if (!open) return null;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-xs" onClick={onClose}>
-      <div className="card max-h-[85vh] w-full max-w-2xl overflow-y-auto p-6 shadow-pop" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <h2 className="font-display text-2xl font-semibold">Keyboard shortcuts</h2>
-            {subtitle && <p className="mt-1 text-xs text-ink-soft">{subtitle}</p>}
+    <div
+      className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-5"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+    >
+      <div className="absolute inset-0 bg-ink/45 backdrop-blur-sm" onClick={onClose} />
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className="animate-pop relative flex max-h-[88dvh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-line bg-cream shadow-pop outline-none"
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
+          <div className="flex items-start gap-3">
+            <span className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-teal-soft text-teal-dark">
+              <Keyboard className="h-5 w-5" />
+            </span>
+            <div>
+              <div className="flex items-center gap-2 text-[11px] font-semibold tracking-[0.1em] text-teal uppercase">
+                Shortcuts <span className="hidden text-ink-soft/70 normal-case sm:inline">· press ? anytime</span>
+              </div>
+              <h2 className="mt-0.5 font-display text-xl font-semibold">{title}</h2>
+              <p className="text-xs text-ink-soft">{subtitle}</p>
+            </div>
           </div>
-          <button type="button" onClick={onClose} className="icon-btn" aria-label="Close">
+          <button type="button" onClick={onClose} className="icon-btn" aria-label="Close shortcuts">
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="mt-5 grid gap-5 sm:grid-cols-2">
+
+        <div className="thin-scroll grid gap-x-6 gap-y-5 overflow-y-auto p-4 sm:grid-cols-2 sm:p-5">
           {groups.map((group) => (
-            <div key={group.title} className="space-y-2">
-              <h3 className="text-[11px] font-bold tracking-[0.1em] text-coral uppercase">{group.title}</h3>
-              <ul className="space-y-1.5">
+            <section key={group.title}>
+              <h3 className="mb-2 text-[10.5px] font-semibold tracking-[0.1em] text-ink-soft uppercase">{group.title}</h3>
+              <ul className="space-y-1">
                 {group.items.map((item) => (
-                  <li key={item.label} className="flex items-center justify-between gap-2 text-xs">
-                    <span className="text-ink-soft">{item.label}</span>
-                    <span className="flex shrink-0 items-center gap-1">
-                      {item.keys.map((k) => (
-                        <kbd key={k} className="rounded border border-line-strong bg-paper px-1.5 py-0.5 font-mono text-[10px] font-semibold text-ink">
-                          {k}
-                        </kbd>
-                      ))}
-                    </span>
+                  <li
+                    key={item.label}
+                    className="flex min-h-8 items-center justify-between gap-3 rounded-lg px-2 py-1 transition hover:bg-paper/80"
+                  >
+                    <span className="text-[12.5px] font-medium text-ink">{item.label}</span>
+                    {item.keys ? (
+                      <span className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                        {item.keys.map((key, index) => (
+                          <kbd key={index} className={KBD_CLASS}>
+                            {format(key)}
+                          </kbd>
+                        ))}
+                      </span>
+                    ) : item.text ? (
+                      <span className="shrink-0 rounded-md border border-line bg-paper/70 px-1.5 py-0.5 text-right text-[10.5px] font-medium text-ink-soft">
+                        {item.text}
+                      </span>
+                    ) : null}
                   </li>
                 ))}
               </ul>
-            </div>
+            </section>
           ))}
+        </div>
+
+        <div className="flex items-center justify-between gap-3 border-t border-line bg-paper/55 px-5 py-2.5 text-[11px] text-ink-soft">
+          <span>Tip: hold Shift with arrow keys to move a selection five cells at a time.</span>
+          <button type="button" onClick={onClose} className="btn btn-outline px-2.5 py-1 text-[11px]">
+            Close <kbd className={KBD_CLASS}>Esc</kbd>
+          </button>
         </div>
       </div>
     </div>

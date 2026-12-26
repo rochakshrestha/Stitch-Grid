@@ -1,67 +1,157 @@
-import { useState } from 'react';
-import { X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { useHotkey } from '@tanstack/react-hotkeys';
+import { LayoutGrid, X } from 'lucide-react';
 import type { RectSelection } from '@/lib/selection';
 
-export function RepeatDialog({
-  open,
-  onClose,
-  selection,
-  chartWidth,
-  chartHeight,
-  onApply,
-}: {
+interface RepeatDialogProps {
   open: boolean;
   onClose: () => void;
   selection: RectSelection | null;
   chartWidth: number;
   chartHeight: number;
   onApply: (opts: { repeatCols: number; repeatRows: number; gapCols: number; gapRows: number }) => void;
-}) {
+}
+
+export function RepeatDialog({ open, onClose, selection, chartWidth, chartHeight, onApply }: RepeatDialogProps) {
   const [repeatCols, setRepeatCols] = useState(2);
   const [repeatRows, setRepeatRows] = useState(1);
   const [gapCols, setGapCols] = useState(0);
   const [gapRows, setGapRows] = useState(0);
 
+  useEffect(() => {
+    if (!open) return;
+    setRepeatCols(2);
+    setRepeatRows(1);
+    setGapCols(0);
+    setGapRows(0);
+    // Reset when the dialog opens; escape is handled by useHotkey below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  useHotkey('Escape', onClose, { enabled: open });
+
   if (!open || !selection) return null;
   const w = selection.col2 - selection.col1 + 1;
   const h = selection.row2 - selection.row1 + 1;
+  const totalW = w * repeatCols + gapCols * (repeatCols - 1);
+  const totalH = h * repeatRows + gapRows * (repeatRows - 1);
+  const clippedW = Math.min(totalW, chartWidth - selection.col1 + 1);
+  const clippedH = Math.min(totalH, chartHeight - selection.row1 + 1);
+  const willClip = totalW > chartWidth - selection.col1 + 1 || totalH > chartHeight - selection.row1 + 1;
+  const noCopies = repeatCols === 1 && repeatRows === 1;
+
+  const clampInt = (value: number, min: number, max: number) => Math.max(min, Math.min(max, Math.floor(Number.isFinite(value) ? value : min)));
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-xs" onClick={onClose}>
-      <div className="card w-full max-w-sm space-y-4 p-5 shadow-pop" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between">
-          <h2 className="font-display text-xl font-semibold">Repeat section</h2>
-          <button type="button" onClick={onClose} className="icon-btn" aria-label="Close">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-ink/40 backdrop-blur-sm" onClick={onClose} />
+      <div className="animate-pop relative w-full max-w-md rounded-3xl border border-line bg-cream p-5 shadow-pop" role="dialog" aria-label="Repeat selection">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2 text-[11px] font-semibold tracking-[0.1em] text-teal uppercase">
+              <LayoutGrid className="h-3.5 w-3.5" /> Repeat motif
+            </div>
+            <h2 className="mt-0.5 font-display text-xl font-semibold">Tile this section</h2>
+            <p className="mt-0.5 text-xs text-ink-soft">
+              {w} × {h} cells · anchored at row {selection.row1}, col {selection.col1}
+            </p>
+          </div>
+          <button type="button" onClick={onClose} className="icon-btn" aria-label="Close repeat dialog">
             <X className="h-4 w-4" />
           </button>
         </div>
-        <p className="text-xs text-ink-soft">
-          Tile the {w}×{h} selection across the {chartWidth}×{chartHeight} grid.
-        </p>
-        <div className="grid grid-cols-2 gap-3">
-          <label className="text-xs font-semibold text-ink-soft">
-            Repeat across
-            <input type="number" min={1} max={50} className="input mt-1" value={repeatCols} onChange={(e) => setRepeatCols(Math.max(1, Math.round(Number(e.target.value) || 1)))} />
+
+        <div className="mt-4 grid grid-cols-2 gap-3">
+          <label className="block">
+            <span className="label">Across (incl. original)</span>
+            <input
+              type="number"
+              min={1}
+              max={100}
+              className="input px-3 py-2 text-sm font-semibold"
+              value={repeatCols}
+              onChange={(e) => setRepeatCols(clampInt(Number(e.target.value), 1, 100))}
+            />
           </label>
-          <label className="text-xs font-semibold text-ink-soft">
-            Repeat down
-            <input type="number" min={1} max={50} className="input mt-1" value={repeatRows} onChange={(e) => setRepeatRows(Math.max(1, Math.round(Number(e.target.value) || 1)))} />
+          <label className="block">
+            <span className="label">Down (incl. original)</span>
+            <input
+              type="number"
+              min={1}
+              max={100}
+              className="input px-3 py-2 text-sm font-semibold"
+              value={repeatRows}
+              onChange={(e) => setRepeatRows(clampInt(Number(e.target.value), 1, 100))}
+            />
           </label>
-          <label className="text-xs font-semibold text-ink-soft">
-            Gap cols
-            <input type="number" min={0} max={50} className="input mt-1" value={gapCols} onChange={(e) => setGapCols(Math.max(0, Math.round(Number(e.target.value) || 0)))} />
+          <label className="block">
+            <span className="label">Gap columns</span>
+            <input
+              type="number"
+              min={0}
+              max={40}
+              className="input px-3 py-2 text-sm font-semibold"
+              value={gapCols}
+              onChange={(e) => setGapCols(clampInt(Number(e.target.value), 0, 40))}
+            />
           </label>
-          <label className="text-xs font-semibold text-ink-soft">
-            Gap rows
-            <input type="number" min={0} max={50} className="input mt-1" value={gapRows} onChange={(e) => setGapRows(Math.max(0, Math.round(Number(e.target.value) || 0)))} />
+          <label className="block">
+            <span className="label">Gap rows</span>
+            <input
+              type="number"
+              min={0}
+              max={40}
+              className="input px-3 py-2 text-sm font-semibold"
+              value={gapRows}
+              onChange={(e) => setGapRows(clampInt(Number(e.target.value), 0, 40))}
+            />
           </label>
         </div>
-        <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className="btn btn-outline text-xs">
+
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          {[
+            ['1×2', 2, 1],
+            ['2×1', 1, 2],
+            ['2×2', 2, 2],
+            ['3×3', 3, 3],
+          ].map(([label, c, r]) => (
+            <button
+              key={label as string}
+              type="button"
+              onClick={() => {
+                setRepeatCols(c as number);
+                setRepeatRows(r as number);
+              }}
+              className="rounded-lg border border-line bg-white/70 px-2.5 py-1 text-[11px] font-semibold text-ink-soft transition hover:border-line-strong hover:text-ink cursor-pointer"
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <div className="mt-4 rounded-xl border border-line bg-paper/70 px-3 py-2.5 text-[11.5px] leading-relaxed text-ink-soft">
+          Tiled footprint: <span className="font-semibold text-ink">{totalW} × {totalH} cells</span>
+          {willClip ? (
+            <span className="block text-coral-dark">
+              The chart edge clips this to {clippedW} × {clippedH} cells — shrink the repeat or gap to keep every copy whole.
+            </span>
+          ) : (
+            <span className="block">Every copy fits inside the {chartWidth} × {chartHeight} chart.</span>
+          )}
+          <span className="block">The original section stays in place; copies are placed to the right and below without overlapping.</span>
+        </div>
+
+        <div className="mt-4 flex items-center justify-end gap-2">
+          <button type="button" onClick={onClose} className="btn btn-outline px-3.5 py-2 text-xs">
             Cancel
           </button>
-          <button type="button" onClick={() => onApply({ repeatCols, repeatRows, gapCols, gapRows })} className="btn btn-primary text-xs">
-            Repeat
+          <button
+            type="button"
+            disabled={noCopies}
+            onClick={() => onApply({ repeatCols, repeatRows, gapCols, gapRows })}
+            className="btn btn-primary px-4 py-2 text-xs"
+          >
+            <LayoutGrid className="h-3.5 w-3.5" /> Tile section
           </button>
         </div>
       </div>

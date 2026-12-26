@@ -52,6 +52,8 @@ export interface ApiOptions {
   cookieSecure?: boolean;
   /** Override auth rate limits (mainly useful for tests). */
   authLimits?: { loginMax?: number; registerMax?: number; windowMs?: number };
+  /** Use the local single-user studio identity when no session is present. Defaults to serveWeb. */
+  localStudio?: boolean;
 }
 
 const DEFAULT_DB = resolve(import.meta.dir, '../../../data/stitchgrid.sqlite');
@@ -179,6 +181,7 @@ function docOf(record: charts.ChartSummary | ChartDoc): ChartDoc {
 
 export function createApi(opts: ApiOptions = {}) {
   const serveWeb = opts.serveWeb !== false;
+  const localStudio = opts.localStudio ?? serveWeb;
   const { db, sqlite } = createDb(opts.dbPath ?? process.env.STITCHGRID_DB ?? DEFAULT_DB);
   const webDist = resolve(import.meta.dir, '../../web/dist');
   const sessionTtlDays =
@@ -227,11 +230,19 @@ export function createApi(opts: ApiOptions = {}) {
     .derive(({ request }) => {
       const resolved = auth.resolveRequestAuth(db, request);
       if (resolved) return { authCtx: resolved };
+      if (!localStudio) return { authCtx: null };
       const localUser = auth.getOrCreateLocalUser(db);
       return { authCtx: { user: localUser, via: 'session' as const } };
     })
-    .onBeforeHandle(() => {
-      // Login removed: local single-user studio mode is always active.
+    .onBeforeHandle(({ request, authCtx, set }) => {
+      if (localStudio) return;
+      const pathname = new URL(request.url).pathname;
+      if (!pathname.startsWith('/api/')) return;
+      if (pathname === '/api/health' || pathname === '/api/crafts' || pathname.startsWith('/api/auth/')) return;
+      if (!authCtx) {
+        set.status = 401;
+        return { error: 'Authentication required. Log in or send an API key via Authorization: Bearer <key>.' };
+      }
     })
     .onError(({ code, error, set }) => {
       if (code === 'NOT_FOUND') {
@@ -355,8 +366,16 @@ export function createApi(opts: ApiOptions = {}) {
     )
     .get(
       '/api/auth/me',
-      ({ authCtx }) => ({ authEnabled: false, user: authCtx?.user ?? auth.getOrCreateLocalUser(db) }),
-      { detail: { tags: ['Auth'], summary: 'Current studio user (login disabled)' } },
+      ({ authCtx }) =>
+        localStudio
+          ? { authEnabled: false, user: authCtx?.user ?? auth.getOrCreateLocalUser(db) }
+          : { authEnabled: true, user: authCtx?.user ?? null },
+      {
+        detail: {
+          tags: ['Auth'],
+          summary: localStudio ? 'Current studio user (login disabled)' : 'Current session user (or null); auth is always required',
+        },
+      },
     )
     .get(
       '/api/auth/api-keys',
