@@ -1,68 +1,116 @@
-import { ChartError, type FinishedSize, type GaugeSpec } from './types.ts';
+import { ChartError } from './types.ts';
+import type { FinishedSize, GaugeSpec } from './types.ts';
 
-function round2(n: number): number {
-  return Math.round(n * 100) / 100;
+function round(value: number, digits: number): number {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
 }
 
-export function normalizeGauge(input: unknown, label = 'gauge'): GaugeSpec | null {
-  if (input === undefined || input === null) return null;
+function positive(value: unknown, label: string): number {
+  const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) {
+    throw new ChartError(`gauge.${label} must be a positive number (got ${JSON.stringify(value)}).`);
+  }
+  return round(n, 4);
+}
+
+function resolveValue(obj: Record<string, unknown>, keys: string[]): unknown {
+  for (const key of keys) {
+    if (obj[key] !== undefined && obj[key] !== null && obj[key] !== '') return obj[key];
+  }
+  return undefined;
+}
+
+/**
+ * Validate and normalize a swatch/gauge specification.
+ * Swatch dimensions default to 10 × 10 cm when omitted. Returns null for null/undefined/empty input.
+ */
+export function normalizeGauge(input: unknown): GaugeSpec | null {
+  if (input === undefined || input === null || input === '') return null;
   if (typeof input !== 'object' || Array.isArray(input)) {
-    throw new ChartError(`${label} must be an object like { swatchWidthCm, swatchHeightCm, stitches, rows }.`);
+    throw new ChartError(
+      'gauge must be an object like { swatchWidthCm: 10, swatchHeightCm: 10, stitches: 21, rows: 30 } or null.',
+    );
   }
-  const raw = input as Record<string, unknown>;
-  const posNum = (key: string): number => {
-    const v = Number(raw[key]);
-    if (!Number.isFinite(v) || v <= 0 || v > 10_000) {
-      throw new ChartError(`${label}.${key} must be a positive number.`);
-    }
-    return round2(v);
-  };
-  const out: GaugeSpec = {
-    swatchWidthCm: posNum('swatchWidthCm'),
-    swatchHeightCm: posNum('swatchHeightCm'),
-    stitches: posNum('stitches'),
-    rows: posNum('rows'),
-  };
-  if (raw.yarn !== undefined && raw.yarn !== null && String(raw.yarn).trim() !== '') {
-    out.yarn = String(raw.yarn).trim().slice(0, 120);
+  const obj = input as Record<string, unknown>;
+  const swatchWidthRaw = resolveValue(obj, ['swatchWidthCm', 'swatchWidth', 'widthCm']);
+  const swatchHeightRaw = resolveValue(obj, ['swatchHeightCm', 'swatchHeight', 'heightCm']);
+  const stitchesRaw = resolveValue(obj, ['stitches', 'stitchCount']);
+  const rowsRaw = resolveValue(obj, ['rows', 'rowCount']);
+  const swatchWidthCm = swatchWidthRaw === undefined ? 10 : positive(swatchWidthRaw, 'swatchWidthCm');
+  const swatchHeightCm = swatchHeightRaw === undefined ? 10 : positive(swatchHeightRaw, 'swatchHeightCm');
+  if (swatchWidthCm > 1000 || swatchHeightCm > 1000) {
+    throw new ChartError('gauge swatch dimensions are too large (max 1000 cm).');
   }
-  return out;
-}
-
-export function gaugeMetrics(gauge: GaugeSpec) {
-  const stitchesPerCm = gauge.stitches / gauge.swatchWidthCm;
-  const rowsPerCm = gauge.rows / gauge.swatchHeightCm;
+  if (stitchesRaw === undefined) throw new ChartError('gauge.stitches is required — count the stitches across the swatch.');
+  if (rowsRaw === undefined) throw new ChartError('gauge.rows is required — count the rows over the swatch height.');
+  const stitches = positive(stitchesRaw, 'stitches');
+  const rows = positive(rowsRaw, 'rows');
+  const yarnRaw = obj.yarn ?? obj.yarnName;
+  const yarn = typeof yarnRaw === 'string' ? yarnRaw.trim().slice(0, 60) : '';
   return {
-    stitchesPerCm,
-    rowsPerCm,
-    stitchWidthCm: 1 / stitchesPerCm,
-    rowHeightCm: 1 / rowsPerCm,
+    swatchWidthCm,
+    swatchHeightCm,
+    stitches,
+    rows,
+    ...(yarn ? { yarn } : {}),
   };
 }
 
+export interface GaugeMetrics {
+  /** Stitches per centimetre, horizontally. */
+  stitchesPerCm: number;
+  /** Rows per centimetre, vertically. */
+  rowsPerCm: number;
+  /** Physical width of one stitch in centimetres. */
+  stitchWidthCm: number;
+  /** Physical height of one row in centimetres. */
+  rowHeightCm: number;
+}
+
+export function gaugeMetrics(gauge: GaugeSpec): GaugeMetrics {
+  const g = normalizeGauge(gauge)!;
+  return {
+    stitchesPerCm: round(g.stitches / g.swatchWidthCm, 4),
+    rowsPerCm: round(g.rows / g.swatchHeightCm, 4),
+    stitchWidthCm: round(g.swatchWidthCm / g.stitches, 4),
+    rowHeightCm: round(g.swatchHeightCm / g.rows, 4),
+  };
+}
+
+/**
+ * Finished physical size of a grid with `width` columns and `height` rows at the swatch gauge.
+ * Returns null when no gauge is supplied.
+ */
 export function finishedSizeForGrid(width: number, height: number, gauge: GaugeSpec | null | undefined): FinishedSize | null {
   if (!gauge) return null;
-  const m = gaugeMetrics(gauge);
-  const widthCm = round2(width * m.stitchWidthCm);
-  const heightCm = round2(height * m.rowHeightCm);
+  if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
+    throw new ChartError('Finished size needs a positive grid width and height.');
+  }
+  const g = normalizeGauge(gauge)!;
+  const metrics = gaugeMetrics(g);
+  const widthCm = round(width * metrics.stitchWidthCm, 4);
+  const heightCm = round(height * metrics.rowHeightCm, 4);
   return {
     widthCm,
     heightCm,
-    widthMm: round2(widthCm * 10),
-    heightMm: round2(heightCm * 10),
-    widthIn: round2(widthCm / 2.54),
-    heightIn: round2(heightCm / 2.54),
-    stitchesPerCm: round2(m.stitchesPerCm),
-    rowsPerCm: round2(m.rowsPerCm),
-    stitchWidthCm: round2(m.stitchWidthCm),
-    rowHeightCm: round2(m.rowHeightCm),
+    widthMm: round(widthCm * 10, 2),
+    heightMm: round(heightCm * 10, 2),
+    widthIn: round(widthCm / 2.54, 3),
+    heightIn: round(heightCm / 2.54, 3),
+    stitchesPerCm: metrics.stitchesPerCm,
+    rowsPerCm: metrics.rowsPerCm,
+    stitchWidthCm: metrics.stitchWidthCm,
+    rowHeightCm: metrics.rowHeightCm,
   };
 }
 
+function fmt(n: number): string {
+  return String(round(n, 2));
+}
+
+/** Human-readable swatch summary, e.g. "10 × 10 cm swatch = 21 stitches × 30 rows". */
 export function describeGauge(gauge: GaugeSpec): string {
-  const w = round2(gauge.swatchWidthCm);
-  const h = round2(gauge.swatchHeightCm);
-  const st = round2(gauge.stitches);
-  const rows = round2(gauge.rows);
-  return `${st} sts × ${rows} rows per ${w} × ${h} cm`;
+  const g = normalizeGauge(gauge)!;
+  return `${fmt(g.swatchWidthCm)} × ${fmt(g.swatchHeightCm)} cm swatch = ${fmt(g.stitches)} stitches × ${fmt(g.rows)} rows`;
 }

@@ -2,60 +2,61 @@ import { useState, type ReactNode } from 'react';
 import { ChevronDown, type LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
-export function SidebarAccordion({
-  storageKey,
-  title,
-  icon: Icon,
-  badge,
-  defaultOpen = false,
-  children,
-}: {
+interface SidebarAccordionProps {
+  /** Stable key used to remember open/closed state in localStorage. */
   storageKey: string;
   title: string;
-  icon?: LucideIcon;
-  badge?: string;
+  icon: LucideIcon;
+  badge?: ReactNode;
   defaultOpen?: boolean;
   children: ReactNode;
-}) {
-  const key = `stitchgrid.accordion.${storageKey}`;
-  const [open, setOpen] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return defaultOpen;
-    try {
-      const saved = window.localStorage.getItem(key);
-      return saved === null ? defaultOpen : saved === '1';
-    } catch {
-      return defaultOpen;
-    }
-  });
+}
 
-  const toggle = () => {
-    const next = !open;
-    setOpen(next);
+export function SidebarAccordion({ storageKey, title, icon: Icon, badge, defaultOpen = false, children }: SidebarAccordionProps) {
+  const [open, setOpen] = useState<boolean>(() => {
     try {
-      window.localStorage.setItem(key, next ? '1' : '0');
+      const saved = window.localStorage.getItem(`stitchgrid:sidebar-section:${storageKey}`);
+      if (saved === '1') return true;
+      if (saved === '0') return false;
     } catch {
       /* ignore */
     }
+    return defaultOpen;
+  });
+
+  const toggle = () => {
+    setOpen((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(`stitchgrid:sidebar-section:${storageKey}`, next ? '1' : '0');
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
   };
 
   return (
-    <section className="border-b border-line">
+    <section className="border-b border-line last:border-b-0">
       <button
         type="button"
         onClick={toggle}
         aria-expanded={open}
-        className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[12px] font-semibold text-ink transition hover:bg-paper/70 cursor-pointer"
+        className="flex w-full items-center gap-2 px-3 py-2.5 text-left transition hover:bg-white/40 cursor-pointer"
       >
-        <span className="flex min-w-0 items-center gap-2">
-          {Icon && <Icon className="h-3.5 w-3.5 shrink-0 text-teal" />}
-          <span className="truncate">{title}</span>
-        </span>
-        <span className="flex shrink-0 items-center gap-1.5">
-          {badge && <span className="rounded-full bg-ink/6 px-2 py-0.5 text-[10px] font-semibold text-ink-soft">{badge}</span>}
-          <ChevronDown className={cn('h-3.5 w-3.5 text-ink-soft transition-transform', open && 'rotate-180')} />
-        </span>
+        <Icon className="h-3.5 w-3.5 shrink-0 text-teal" strokeWidth={2.1} />
+        <span className="flex-1 text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">{title}</span>
+        {badge !== undefined && (
+          <span className="max-w-[110px] truncate rounded-full bg-ink/6 px-1.5 py-0.5 text-[10px] font-semibold text-ink-soft">
+            {badge}
+          </span>
+        )}
+        <ChevronDown
+          className={cn('h-3.5 w-3.5 shrink-0 text-ink-soft transition-transform', open && 'rotate-180')}
+          strokeWidth={2.2}
+        />
       </button>
-      {open && <div className="border-t border-line/60 bg-cream/60">{children}</div>}
+      {open && <div className="px-3 pb-3">{children}</div>}
     </section>
   );
 }
