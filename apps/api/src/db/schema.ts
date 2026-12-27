@@ -101,6 +101,17 @@ export const garmentLayouts = sqliteTable('garment_layouts', {
 
 export type GarmentLayoutRow = typeof garmentLayouts.$inferSelect;
 
+export const garments = sqliteTable('garments', {
+  id: text('id').primaryKey(),
+  ownerId: text('owner_id').references(() => users.id, { onDelete: 'cascade' }),
+  title: text('title').notNull(),
+  state: text('state', { mode: 'json' }).$type<GarmentLayoutState>().notNull(),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export type GarmentRow = typeof garments.$inferSelect;
+
 export const gaugePresets = sqliteTable('gauge_presets', {
   id: text('id').primaryKey(),
   ownerId: text('owner_id')

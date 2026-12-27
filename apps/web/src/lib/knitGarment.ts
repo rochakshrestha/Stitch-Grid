@@ -1,4 +1,4 @@
-import type { ChartRecord } from '@stitchgrid/core';
+import type { ChartRecord, RibType, SweaterConstruction } from '@stitchgrid/core';
 import {
   KNIT_BASE_YARN,
   STITCH_ASPECT,
@@ -78,12 +78,20 @@ function getFilmGrainTile(): HTMLCanvasElement {
   return cv;
 }
 
-function getCachedRib(cols: number, rows: number, pw: number, ph: number, baseYarn: string, style: YarnStyle) {
-  const key = `${cols}x${rows}|${pw}x${ph}|${baseYarn.toLowerCase()}|${style}`;
+function getCachedRib(
+  cols: number,
+  rows: number,
+  pw: number,
+  ph: number,
+  baseYarn: string,
+  style: YarnStyle,
+  ribType: RibType = '1x1',
+) {
+  const key = `${cols}x${rows}|${pw}x${ph}|${baseYarn.toLowerCase()}|${style}|${ribType}`;
   let cv = ribCache.get(key);
   if (!cv) {
-    cv = renderRibFabricCanvas(cols, rows, pw, ph, baseYarn, style);
-    if (ribCache.size > 40) ribCache.clear();
+    cv = renderRibFabricCanvas(cols, rows, pw, ph, baseYarn, style, ribType);
+    if (ribCache.size > 48) ribCache.clear();
     ribCache.set(key, cv);
   }
   return cv;
@@ -117,6 +125,24 @@ function chartColorAt(doc: ChartRecord, r: number, c: number, baseYarn: string):
   return baseYarn;
 }
 
+function sampleExactStockinetteHex(
+  doc: ChartRecord,
+  r: number,
+  c: number,
+  cols: number,
+  rows: number,
+  stockinetteRows: number,
+  baseYarn: string,
+  viewSide: 'front' | 'back' = 'front',
+): string {
+  const clampedStockRows = Math.max(1, Math.min(doc.height, stockinetteRows));
+  const sr = Math.max(0, Math.min(clampedStockRows - 1, Math.floor((r / Math.max(1, rows)) * clampedStockRows)));
+  const rawC = Math.floor((c / Math.max(1, cols)) * doc.width);
+  const shift = viewSide === 'back' ? Math.floor(doc.width / 2) : 0;
+  const sc = ((rawC + shift) % doc.width + doc.width) % doc.width;
+  return chartColorAt(doc, sr, sc, baseYarn);
+}
+
 function samplePlacementHex(
   doc: ChartRecord,
   r: number,
@@ -128,7 +154,11 @@ function samplePlacementHex(
   placement: KnitPlacement,
   baseYarn: string,
   garment: Garment,
+  viewSide: 'front' | 'back' = 'front',
 ): string {
+  if (placement === 'exact') {
+    return sampleExactStockinetteHex(doc, r, c, cols, rows, doc.height, baseYarn, viewSide);
+  }
   if (placement === 'repeat') {
     const sr = ((r - Math.round(centerR - doc.height / 2)) % doc.height + doc.height) % doc.height;
     const sc = ((c - Math.round(centerC - doc.width / 2)) % doc.width + doc.width) % doc.width;
@@ -276,8 +306,33 @@ function drawCylindricalFabric(
   }
 }
 
-/** Draw realistic woven linen photography tabletop with soft diffused window light. */
-function drawStudioBackdrop(ctx: CanvasRenderingContext2D) {
+/** Draw clean neutral gallery photography backdrop with soft directional daylight (lets all yarn colors pop). */
+function drawStudioBackdrop(ctx: CanvasRenderingContext2D, neutral = true) {
+  if (neutral) {
+    const bg = ctx.createLinearGradient(0, 0, GARMENT_W, GARMENT_H);
+    bg.addColorStop(0, '#f7f8fa');
+    bg.addColorStop(0.55, '#eef0f3');
+    bg.addColorStop(1, '#e3e6eb');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, GARMENT_W, GARMENT_H);
+
+    // Subtle soft diffused gallery window pool from upper-left
+    const key = ctx.createRadialGradient(180, 108, 24, 290, 230, 500);
+    key.addColorStop(0, 'rgba(255,255,255,0.85)');
+    key.addColorStop(0.5, 'rgba(255,255,255,0.22)');
+    key.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = key;
+    ctx.fillRect(0, 0, GARMENT_W, GARMENT_H);
+
+    // Gentle cool studio vignette
+    const vig = ctx.createRadialGradient(320, 276, 185, 320, 280, 480);
+    vig.addColorStop(0, 'rgba(22,30,36,0)');
+    vig.addColorStop(1, 'rgba(22,30,36,0.08)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, GARMENT_W, GARMENT_H);
+    return;
+  }
+
   const bg = ctx.createLinearGradient(0, 0, GARMENT_W, GARMENT_H);
   bg.addColorStop(0, '#f8f2e7');
   bg.addColorStop(0.52, '#ede2cf');
@@ -285,7 +340,6 @@ function drawStudioBackdrop(ctx: CanvasRenderingContext2D) {
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, GARMENT_W, GARMENT_H);
 
-  // Subtle woven linen tabletop texture
   const linen = ctx.createPattern(getLinenTile(), 'repeat');
   if (linen) {
     ctx.save();
@@ -295,7 +349,6 @@ function drawStudioBackdrop(ctx: CanvasRenderingContext2D) {
     ctx.restore();
   }
 
-  // Soft diffused window light pool from upper-left
   const key = ctx.createRadialGradient(185, 118, 24, 290, 240, 480);
   key.addColorStop(0, 'rgba(255,253,246,0.72)');
   key.addColorStop(0.5, 'rgba(255,250,240,0.20)');
@@ -303,7 +356,6 @@ function drawStudioBackdrop(ctx: CanvasRenderingContext2D) {
   ctx.fillStyle = key;
   ctx.fillRect(0, 0, GARMENT_W, GARMENT_H);
 
-  // Gentle studio edge falloff
   const vig = ctx.createRadialGradient(320, 276, 175, 320, 280, 470);
   vig.addColorStop(0, 'rgba(38,26,14,0)');
   vig.addColorStop(1, 'rgba(42,28,16,0.16)');
@@ -421,37 +473,51 @@ function drawSweater(
   style: YarnStyle,
   placement: KnitPlacement,
   quality: 'live' | 'modal',
+  construction: SweaterConstruction = 'set-in',
+  ribType: RibType = '1x1',
+  ribRows = 12,
+  viewSide: 'front' | 'back' = 'front',
 ) {
   const maxSide = Math.max(doc.width, doc.height);
   // Target display stitch height (in 640×560 SVG units)
-  const stitchDispH = Math.max(4.6, Math.min(9.4, 152 / Math.max(12, maxSide)));
+  const stitchDispH = placement === 'exact'
+    ? Math.max(3.6, Math.min(8.6, 372 / Math.max(16, doc.height)))
+    : Math.max(4.6, Math.min(9.4, 152 / Math.max(12, maxSide)));
   const stitchDispW = stitchDispH * STITCH_ASPECT;
 
   // Higher internal stitch pixel resolution in modal for crisp 6× wool macro zoom
-  const pxScale = quality === 'modal' ? 2.45 : 1.7;
-  const ph = Math.max(10, Math.min(30, Math.round(stitchDispH * pxScale)));
-  const pw = Math.max(12, Math.round(ph * STITCH_ASPECT));
+  const pxScale = quality === 'modal' ? 2.45 : 1.75;
+  const ph = Math.max(8, Math.min(30, Math.round(stitchDispH * pxScale)));
+  const pw = Math.max(10, Math.round(ph * STITCH_ASPECT));
 
   // Torso bounding box (in 640×560 logical coordinates)
+  // Align stockinette body strictly between top shoulder/neckline and top edge of the ribbed hem!
+  const effectiveRibRows = Math.max(0, Math.min(doc.height - 1, Math.round(ribRows)));
+  const stockinetteRows = placement === 'exact' ? Math.max(1, doc.height - effectiveRibRows) : doc.height;
+  const hasRibHem = effectiveRibRows > 0 || placement !== 'exact';
+
   const torsoLeft = 188;
   const torsoRight = 452;
-  const torsoTop = 88;
-  const torsoBottom = 460;
+  const torsoTop = placement === 'exact' ? 98 : 88;
+  const torsoBottom = placement === 'exact' ? (hasRibHem ? 434 : 472) : 460;
   const torsoW = torsoRight - torsoLeft;
   const torsoH = torsoBottom - torsoTop;
 
-  const torsoCols = Math.ceil(torsoW / stitchDispW) + 2;
-  const torsoRows = Math.ceil(torsoH / stitchDispH) + 2;
+  const torsoCols = placement === 'exact' ? Math.max(12, Math.min(84, doc.width)) : Math.ceil(torsoW / stitchDispW) + 2;
+  const torsoRows = placement === 'exact' ? Math.max(12, Math.min(104, stockinetteRows)) : Math.ceil(torsoH / stitchDispH) + 2;
   const centerR = torsoRows * 0.44;
   const centerC = torsoCols * 0.5;
 
-  // Build torso stockinette canvas with pattern placement
+  // Build torso stockinette canvas with pattern placement (exact mode maps only non-rib rows above hem!)
   const torsoFabric = renderStockinetteGridCanvas(
     torsoCols,
     torsoRows,
     pw,
     ph,
-    (r, c) => samplePlacementHex(doc, r, c, torsoCols, torsoRows, centerR, centerC, placement, baseYarn, 'sweater'),
+    (r, c) =>
+      placement === 'exact'
+        ? sampleExactStockinetteHex(doc, r, c, torsoCols, torsoRows, stockinetteRows, baseYarn, viewSide)
+        : samplePlacementHex(doc, r, c, torsoCols, torsoRows, centerR, centerC, placement, baseYarn, 'sweater', viewSide),
     baseYarn,
     style,
   );
@@ -491,12 +557,13 @@ function drawSweater(
           )
         : getCachedPlainFabric(sleeveCols, sleeveRows, pw, ph, baseYarn, style);
 
-  // Build dense 1×1 rib-knit canvas for hem, cuffs, and collar
+  // Build dense rib-knit canvas matching user's exact ribType (1x1 / 2x2 / 3x2)
   const ribPh = Math.max(12, Math.round(ph * 0.92));
   const ribPw = Math.max(10, Math.round(ribPh * 0.88));
-  const hemRib = getCachedRib(54, 12, ribPw, ribPh, baseYarn, style);
-  const cuffRib = getCachedRib(26, 10, ribPw, ribPh, baseYarn, style);
-  const neckRib = getCachedRib(18, 8, ribPw, ribPh, baseYarn, style);
+  const hemRibRows = Math.max(6, Math.min(18, ribRows > 0 ? Math.round(ribRows) : 8));
+  const hemRib = getCachedRib(54, hemRibRows, ribPw, ribPh, baseYarn, style, ribType);
+  const cuffRib = getCachedRib(26, 10, ribPw, ribPh, baseYarn, style, ribType);
+  const neckRib = getCachedRib(18, 8, ribPw, ribPh, baseYarn, style, ribType);
 
   // Organic garment paths
   const leftSleevePath = (c: CanvasRenderingContext2D) => {
@@ -734,53 +801,73 @@ function drawSweater(
   ctx.fillRect(210, 90, 220, 110);
 
   // Soft transition shadow right above the cinched ribbed hem
-  ctx.save();
-  ctx.strokeStyle = rgba(SHADOW_INK, 0.34);
-  ctx.lineWidth = 7;
-  ctx.beginPath();
-  ctx.moveTo(200, 435);
-  ctx.quadraticCurveTo(320, 445, 440, 435);
-  ctx.stroke();
-  ctx.restore();
+  if (hasRibHem) {
+    ctx.save();
+    ctx.strokeStyle = rgba(SHADOW_INK, 0.34);
+    ctx.lineWidth = 7;
+    ctx.beginPath();
+    ctx.moveTo(200, 435);
+    ctx.quadraticCurveTo(320, 445, 440, 435);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   ctx.restore();
 
-  // --- 6. Raised Set-In Shoulder / Armhole Seam Welts ---
-  drawSeamWelt(ctx, 199, 121, 193, 168, 199, 213, baseYarn, 2.2);
-  drawSeamWelt(ctx, 441, 121, 447, 168, 441, 213, baseYarn, 2.2);
+  // --- 6. Construction-Specific Hand-Sewn Seam Welts (Drop / Raglan / Set-in / Yoke) ---
+  if (construction === 'raglan') {
+    // Crisp diagonal raglan decrease lines sweeping from collar corners straight down to underarms
+    drawSeamWelt(ctx, 256, 118, 224, 166, 198, 214, baseYarn, 2.8);
+    drawSeamWelt(ctx, 384, 118, 416, 166, 442, 214, baseYarn, 2.8);
+  } else if (construction === 'drop') {
+    // Flat dropped shoulder seam positioned lower out along the upper arm
+    drawSeamWelt(ctx, 200, 118, 178, 166, 168, 232, baseYarn, 2.4);
+    drawSeamWelt(ctx, 440, 118, 462, 166, 472, 232, baseYarn, 2.4);
+  } else if (construction === 'set-in') {
+    // Tailored curved set-in armhole scoop
+    drawSeamWelt(ctx, 199, 121, 191, 170, 199, 213, baseYarn, 2.3);
+    drawSeamWelt(ctx, 441, 121, 449, 170, 441, 213, baseYarn, 2.3);
+  }
+  // Circular yoke is intentionally seamless — no armhole seam welts!
+  if (viewSide === 'back') {
+    // Subtle center-back BOR seam guide line when viewing the back side
+    drawSeamWelt(ctx, 320, 130, 320, 290, 320, hasRibHem ? 434 : 466, baseYarn, 1.3);
+  }
 
-  // --- 7. Ribbed Waistband / Hem (cinched tubular 1×1 rib-knit!) ---
-  ctx.save();
-  hemPath(ctx);
-  ctx.clip();
-  drawCylindricalFabric(ctx, hemRib, 200, 432, 240, 70, 0.28, 5, 1.1);
-  const hemCyl = ctx.createLinearGradient(200, 0, 440, 0);
-  hemCyl.addColorStop(0, rgba(SHADOW_INK, 0.28));
-  hemCyl.addColorStop(0.18, rgba(SHADOW_INK, 0.06));
-  hemCyl.addColorStop(0.42, rgba(WARM_KEY, 0.12));
-  hemCyl.addColorStop(0.8, rgba(SHADOW_INK, 0.08));
-  hemCyl.addColorStop(1, rgba(SHADOW_INK, 0.30));
-  ctx.fillStyle = hemCyl;
-  ctx.fillRect(198, 428, 244, 80);
+  // --- 7. Ribbed Waistband / Hem (cinched tubular rib-knit, skipped when ribRows === 0 in exact mode) ---
+  if (hasRibHem) {
+    ctx.save();
+    hemPath(ctx);
+    ctx.clip();
+    drawCylindricalFabric(ctx, hemRib, 200, 432, 240, 70, 0.28, 5, 1.1);
+    const hemCyl = ctx.createLinearGradient(200, 0, 440, 0);
+    hemCyl.addColorStop(0, rgba(SHADOW_INK, 0.28));
+    hemCyl.addColorStop(0.18, rgba(SHADOW_INK, 0.06));
+    hemCyl.addColorStop(0.42, rgba(WARM_KEY, 0.12));
+    hemCyl.addColorStop(0.8, rgba(SHADOW_INK, 0.08));
+    hemCyl.addColorStop(1, rgba(SHADOW_INK, 0.30));
+    ctx.fillStyle = hemCyl;
+    ctx.fillRect(198, 428, 244, 80);
 
-  const hemV = ctx.createLinearGradient(0, 434, 0, 496);
-  hemV.addColorStop(0, rgba(SHADOW_INK, 0.34));
-  hemV.addColorStop(0.18, rgba(WARM_KEY, 0.10));
-  hemV.addColorStop(0.75, 'rgba(0,0,0,0)');
-  hemV.addColorStop(1, rgba(SHADOW_INK, 0.36));
-  ctx.fillStyle = hemV;
-  ctx.fillRect(198, 428, 244, 80);
-  ctx.restore();
+    const hemV = ctx.createLinearGradient(0, 434, 0, 496);
+    hemV.addColorStop(0, rgba(SHADOW_INK, 0.34));
+    hemV.addColorStop(0.18, rgba(WARM_KEY, 0.10));
+    hemV.addColorStop(0.75, 'rgba(0,0,0,0)');
+    hemV.addColorStop(1, rgba(SHADOW_INK, 0.36));
+    ctx.fillStyle = hemV;
+    ctx.fillRect(198, 428, 244, 80);
+    ctx.restore();
 
-  // Subtle rolled highlight right at top of ribbed hem transition
-  ctx.save();
-  ctx.strokeStyle = rgba(WARM_KEY, 0.24);
-  ctx.lineWidth = 1.2;
-  ctx.beginPath();
-  ctx.moveTo(205, 435.5);
-  ctx.quadraticCurveTo(320, 445.5, 435, 435.5);
-  ctx.stroke();
-  ctx.restore();
+    // Subtle rolled highlight right at top of ribbed hem transition
+    ctx.save();
+    ctx.strokeStyle = rgba(WARM_KEY, 0.24);
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(205, 435.5);
+    ctx.quadraticCurveTo(320, 445.5, 435, 435.5);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   // --- 8. Double-Folded Ribbed Crewneck Collar + Back-Neck Cavity + Woven Tag ---
   // Outer thick tubular collar ring
@@ -921,21 +1008,30 @@ function drawBeanie(
   style: YarnStyle,
   placement: KnitPlacement,
   quality: 'live' | 'modal',
+  ribType: RibType = '2x2',
+  ribRows = 10,
+  viewSide: 'front' | 'back' = 'front',
 ) {
   const maxSide = Math.max(doc.width, doc.height);
-  const stitchDispH = Math.max(5.6, Math.min(11.4, 198 / Math.max(12, maxSide)));
+  const stitchDispH = placement === 'exact'
+    ? Math.max(4.0, Math.min(10.0, 260 / Math.max(12, doc.height)))
+    : Math.max(5.6, Math.min(11.4, 198 / Math.max(12, maxSide)));
   const stitchDispW = stitchDispH * STITCH_ASPECT;
-  const pxScale = quality === 'modal' ? 2.55 : 1.75;
-  const ph = Math.max(11, Math.min(32, Math.round(stitchDispH * pxScale)));
-  const pw = Math.max(13, Math.round(ph * STITCH_ASPECT));
+  const pxScale = quality === 'modal' ? 2.55 : 1.8;
+  const ph = Math.max(9, Math.min(32, Math.round(stitchDispH * pxScale)));
+  const pw = Math.max(11, Math.round(ph * STITCH_ASPECT));
+
+  const effectiveRibRows = Math.max(0, Math.min(doc.height - 1, Math.round(ribRows)));
+  const stockinetteRows = placement === 'exact' ? Math.max(1, doc.height - effectiveRibRows) : doc.height;
+  const hasRibBrim = effectiveRibRows > 0 || placement !== 'exact';
 
   const crownTop = 128;
-  const crownBottom = 388;
+  const crownBottom = hasRibBrim ? 388 : 478;
   const crownH = crownBottom - crownTop;
-  const crownMaxW = 344; // width at brim join
+  const crownMaxW = 344;
 
-  const crownCols = Math.ceil(crownMaxW / stitchDispW) + 2;
-  const crownRows = Math.ceil(crownH / stitchDispH) + 2;
+  const crownCols = placement === 'exact' ? Math.max(12, Math.min(84, doc.width)) : Math.ceil(crownMaxW / stitchDispW) + 2;
+  const crownRows = placement === 'exact' ? Math.max(12, Math.min(84, stockinetteRows)) : Math.ceil(crownH / stitchDispH) + 2;
   const centerR = crownRows * 0.56;
   const centerC = crownCols * 0.5;
 
@@ -944,21 +1040,25 @@ function drawBeanie(
     crownRows,
     pw,
     ph,
-    (r, c) => samplePlacementHex(doc, r, c, crownCols, crownRows, centerR, centerC, placement, baseYarn, 'beanie'),
+    (r, c) =>
+      placement === 'exact'
+        ? sampleExactStockinetteHex(doc, r, c, crownCols, crownRows, stockinetteRows, baseYarn, viewSide)
+        : samplePlacementHex(doc, r, c, crownCols, crownRows, centerR, centerC, placement, baseYarn, 'beanie', viewSide),
     baseYarn,
     style,
   );
 
   const ribPh = Math.max(14, Math.round(ph * 1.0));
-  const ribPw = Math.max(12, Math.round(ribPh * 0.90));
-  const brimRib = getCachedRib(42, 16, ribPw, ribPh, baseYarn, style);
+  const ribPw = Math.max(12, Math.round(ribPh * 0.9));
+  const brimRows = Math.max(8, Math.min(20, ribRows > 0 ? Math.round(ribRows) : 10));
+  const brimRib = getCachedRib(42, brimRows, ribPw, ribPh, baseYarn, style, ribType);
 
   const crownPath = (c: CanvasRenderingContext2D) => {
     c.beginPath();
-    c.moveTo(148, 392);
+    c.moveTo(148, hasRibBrim ? 392 : 478);
     c.bezierCurveTo(146, 252, 186, 134, 320, 128);
-    c.bezierCurveTo(454, 134, 494, 252, 492, 392);
-    c.quadraticCurveTo(320, 412, 148, 392);
+    c.bezierCurveTo(454, 134, 494, 252, 492, hasRibBrim ? 392 : 478);
+    c.quadraticCurveTo(320, hasRibBrim ? 412 : 494, 148, hasRibBrim ? 392 : 478);
     c.closePath();
   };
 
@@ -1036,7 +1136,7 @@ function drawBeanie(
         Math.max(0.5, (su1 - su0) * crownFabric.width),
         sh,
         xLeft + i * hW,
-        y + latBow - 4,
+        placement === 'exact' ? y + latBow : y + latBow - 4,
         hW + 0.75,
         sliceH + 1.2,
       );
@@ -1077,14 +1177,17 @@ function drawBeanie(
   ctx.fillRect(250, 118, 140, 90);
 
   // Upward cast shadow from the thick turned-up brim fold
-  const brimCast = ctx.createLinearGradient(0, 362, 0, 398);
-  brimCast.addColorStop(0, 'rgba(0,0,0,0)');
-  brimCast.addColorStop(1, rgba(SHADOW_INK, 0.34));
-  ctx.fillStyle = brimCast;
-  ctx.fillRect(140, 358, 360, 44);
+  if (hasRibBrim) {
+    const brimCast = ctx.createLinearGradient(0, 362, 0, 398);
+    brimCast.addColorStop(0, 'rgba(0,0,0,0)');
+    brimCast.addColorStop(1, rgba(SHADOW_INK, 0.34));
+    ctx.fillStyle = brimCast;
+    ctx.fillRect(140, 358, 360, 44);
+  }
   ctx.restore();
 
-  // --- 3. Thick Folded Ribbed Brim / Cuff ---
+  // --- 3. Thick Folded Ribbed Brim / Cuff (skipped when ribRows === 0 in exact mode) ---
+  if (hasRibBrim) {
   ctx.save();
   ctx.shadowColor = rgba(SHADOW_INK, 0.24);
   ctx.shadowBlur = 22;
@@ -1184,6 +1287,7 @@ function drawBeanie(
   ctx.lineTo(6, -1);
   ctx.stroke();
   ctx.restore();
+  }
 
   // --- 4. Subtle outer wool fuzz silhouette ---
   strokeEdgeFuzz(
@@ -1213,6 +1317,297 @@ function drawBeanie(
 }
 
 /**
+ * Draw a realistic pair of knitted handwarmers / mittens with curved thumb gussets,
+ * ribbed wrist cuffs & top hems, cylindrical hand shading, and live pattern sync.
+ */
+function drawMittens(
+  ctx: CanvasRenderingContext2D,
+  doc: ChartRecord,
+  baseYarn: string,
+  style: YarnStyle,
+  placement: KnitPlacement,
+  quality: 'live' | 'modal',
+  ribType: RibType = '1x1',
+  ribRows = 10,
+  viewSide: 'front' | 'back' = 'front',
+) {
+  const effectiveRibRows = Math.max(0, Math.min(doc.height - 1, Math.round(ribRows)));
+  const stockinetteRows = placement === 'exact' ? Math.max(1, doc.height - effectiveRibRows) : doc.height;
+  const hasRibCuff = effectiveRibRows > 0 || placement !== 'exact';
+
+  const cols = Math.max(12, Math.min(64, doc.width));
+  const rows = Math.max(12, Math.min(72, stockinetteRows));
+  const stitchDispH = Math.max(4.4, Math.min(9.5, 250 / Math.max(12, rows)));
+  const pxScale = quality === 'modal' ? 2.4 : 1.75;
+  const ph = Math.max(9, Math.min(28, Math.round(stitchDispH * pxScale)));
+  const pw = Math.max(11, Math.round(ph * STITCH_ASPECT));
+
+  const fabric = renderStockinetteGridCanvas(
+    cols,
+    rows,
+    pw,
+    ph,
+    (r, c) =>
+      placement === 'exact'
+        ? sampleExactStockinetteHex(doc, r, c, cols, rows, stockinetteRows, baseYarn, viewSide)
+        : samplePlacementHex(doc, r, c, cols, rows, rows * 0.5, cols * 0.5, placement, baseYarn, 'mittens', viewSide),
+    baseYarn,
+    style,
+  );
+  const ribPh = Math.max(12, Math.round(ph * 0.95));
+  const ribPw = Math.max(10, Math.round(ribPh * 0.9));
+  const wristRib = getCachedRib(26, Math.max(6, Math.min(16, ribRows || 10)), ribPw, ribPh, baseYarn, style, ribType);
+  const topRib = getCachedRib(22, 6, ribPw, ribPh, baseYarn, style, ribType);
+
+  const drawOne = (cx: number, mirror: 1 | -1, tilt: number) => {
+    ctx.save();
+    ctx.translate(cx, 286);
+    ctx.rotate(tilt);
+    ctx.scale(mirror, 1);
+
+    const bodyPath = (c: CanvasRenderingContext2D) => {
+      const bottomY = hasRibCuff ? 128 : 196;
+      c.beginPath();
+      c.moveTo(-66, bottomY);
+      c.bezierCurveTo(-72, 42, -74, -44, -64, -148);
+      c.quadraticCurveTo(0, -162, 64, -148);
+      c.bezierCurveTo(72, -104, 72, -56, 70, -18);
+      // Curved thumb gusset silhouette
+      c.bezierCurveTo(106, -42, 126, -30, 124, -4);
+      c.bezierCurveTo(122, 26, 98, 56, 72, 76);
+      c.lineTo(66, bottomY);
+      if (!hasRibCuff) {
+        c.quadraticCurveTo(0, 206, -66, bottomY);
+      }
+      c.closePath();
+    };
+
+    const cuffPath = (c: CanvasRenderingContext2D) => {
+      c.beginPath();
+      c.moveTo(-62, 124);
+      c.quadraticCurveTo(0, 134, 62, 124);
+      c.lineTo(58, 198);
+      c.quadraticCurveTo(0, 208, -58, 198);
+      c.closePath();
+    };
+
+    const trimPath = (c: CanvasRenderingContext2D) => {
+      c.beginPath();
+      c.moveTo(-64, -148);
+      c.quadraticCurveTo(0, -160, 64, -148);
+      c.lineTo(62, -120);
+      c.quadraticCurveTo(0, -130, -62, -120);
+      c.closePath();
+    };
+
+    // Soft studio contact shadow
+    ctx.save();
+    ctx.shadowColor = rgba(SHADOW_INK, 0.16);
+    ctx.shadowBlur = 24;
+    ctx.shadowOffsetX = 6 * mirror;
+    ctx.shadowOffsetY = 14;
+    ctx.fillStyle = mixHex(baseYarn, SHADOW_INK, 0.2);
+    bodyPath(ctx);
+    ctx.fill();
+    cuffPath(ctx);
+    ctx.fill();
+    ctx.restore();
+
+    // Hand body with cylindrical knit wrap (stockinette mapped strictly between top trim and top of wrist cuff!)
+    ctx.save();
+    bodyPath(ctx);
+    ctx.clip();
+    const bodyDrawTop = -125;
+    const bodyDrawH = hasRibCuff ? 249 : 322;
+    drawCylindricalFabric(ctx, fabric, -76, bodyDrawTop, 204, bodyDrawH, 0.28, 3, 0.8);
+    const bodyLight = ctx.createLinearGradient(-72, 0, 118, 0);
+    bodyLight.addColorStop(0, rgba(SHADOW_INK, 0.28));
+    bodyLight.addColorStop(0.22, rgba(WARM_KEY, 0.14));
+    bodyLight.addColorStop(0.62, 'rgba(0,0,0,0)');
+    bodyLight.addColorStop(1, rgba(SHADOW_INK, 0.34));
+    ctx.fillStyle = bodyLight;
+    ctx.fillRect(-84, -170, 224, 320);
+    drawFoldCrease(ctx, 48, 8, 96, -14, 18, 0.16, 0.05);
+    ctx.restore();
+
+    // Ribbed wrist cuff
+    if (hasRibCuff) {
+      ctx.save();
+      cuffPath(ctx);
+      ctx.clip();
+      drawCylindricalFabric(ctx, wristRib, -64, 122, 128, 86, 0.32, 4, 0.8);
+      const cuffLight = ctx.createLinearGradient(-64, 0, 64, 0);
+      cuffLight.addColorStop(0, rgba(SHADOW_INK, 0.3));
+      cuffLight.addColorStop(0.35, rgba(WARM_KEY, 0.14));
+      cuffLight.addColorStop(1, rgba(SHADOW_INK, 0.34));
+      ctx.fillStyle = cuffLight;
+      ctx.fillRect(-70, 118, 140, 96);
+      ctx.restore();
+    }
+
+    // Ribbed finger opening trim
+    ctx.save();
+    trimPath(ctx);
+    ctx.clip();
+    drawCylindricalFabric(ctx, topRib, -66, -158, 132, 42, 0.3, 2, 0.5);
+    const topLight = ctx.createLinearGradient(-66, 0, 66, 0);
+    topLight.addColorStop(0, rgba(SHADOW_INK, 0.24));
+    topLight.addColorStop(0.4, rgba(WARM_KEY, 0.14));
+    topLight.addColorStop(1, rgba(SHADOW_INK, 0.3));
+    ctx.fillStyle = topLight;
+    ctx.fillRect(-70, -166, 140, 52);
+    ctx.restore();
+
+    ctx.restore();
+  };
+
+  drawOne(206, 1, -0.055);
+  drawOne(434, -1, 0.055);
+}
+
+/**
+ * Draw a crisp flat-laid blocked knitted swatch/panel for Free Size garments,
+ * complete with optional ribbed edge, realistic edge curling shadows, and cm ticks.
+ */
+function drawFreePanel(
+  ctx: CanvasRenderingContext2D,
+  doc: ChartRecord,
+  baseYarn: string,
+  style: YarnStyle,
+  quality: 'live' | 'modal',
+  ribType: RibType = '1x1',
+  ribRows = 0,
+  widthCm?: number,
+  heightCm?: number,
+) {
+  const cols = Math.max(8, Math.min(90, doc.width));
+  const effectiveRibRows = Math.max(0, Math.min(doc.height - 1, Math.round(ribRows)));
+  const stockinetteRows = Math.max(1, doc.height - effectiveRibRows);
+  const rows = Math.max(8, Math.min(90, stockinetteRows));
+  const aspect = widthCm && heightCm ? widthCm / Math.max(1, heightCm) : (cols * STITCH_ASPECT) / Math.max(1, doc.height);
+
+  const maxW = 430;
+  const maxH = 380;
+  let drawW = maxW;
+  let drawH = drawW / Math.max(0.35, Math.min(3.2, aspect));
+  if (drawH > maxH) {
+    drawH = maxH;
+    drawW = drawH * Math.max(0.35, Math.min(3.2, aspect));
+  }
+  const ribFrac = effectiveRibRows > 0 && doc.height > 4 ? Math.min(0.45, effectiveRibRows / doc.height) : 0;
+  const ribH = drawH * ribFrac;
+  const stockH = drawH - ribH;
+
+  const pxScale = quality === 'modal' ? 2.4 : 1.75;
+  const ph = Math.max(9, Math.min(30, Math.round((stockH / rows) * pxScale)));
+  const pw = Math.max(10, Math.round(ph * STITCH_ASPECT));
+
+  const fabric = renderStockinetteGridCanvas(
+    cols,
+    rows,
+    pw,
+    ph,
+    (r, c) => sampleExactStockinetteHex(doc, r, c, cols, rows, stockinetteRows, baseYarn, 'front'),
+    baseYarn,
+    style,
+  );
+
+  const x = (GARMENT_W - drawW) / 2;
+  const y = (GARMENT_H - drawH) / 2 - 4;
+  const r = 10;
+
+  const panelPath = (c: CanvasRenderingContext2D) => {
+    c.beginPath();
+    c.roundRect(x, y, drawW, drawH, r);
+  };
+
+  // Grounded studio drop shadow
+  ctx.save();
+  ctx.shadowColor = rgba(SHADOW_INK, 0.18);
+  ctx.shadowBlur = 26;
+  ctx.shadowOffsetX = 6;
+  ctx.shadowOffsetY = 14;
+  ctx.fillStyle = baseYarn;
+  panelPath(ctx);
+  ctx.fill();
+  ctx.restore();
+
+  // Clipped knitted panel (stockinette stops cleanly at the exact top of the rib band)
+  ctx.save();
+  panelPath(ctx);
+  ctx.clip();
+  ctx.drawImage(fabric, x, y, drawW, stockH);
+
+  // Optional bottom rib band proportional to ribRows
+  if (ribH > 0) {
+    const ribCv = getCachedRib(Math.min(60, cols), Math.max(4, Math.min(18, effectiveRibRows)), pw, ph, baseYarn, style, ribType);
+    ctx.drawImage(ribCv, x, y + stockH, drawW, ribH);
+    ctx.strokeStyle = rgba(SHADOW_INK, 0.25);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x, y + stockH);
+    ctx.lineTo(x + drawW, y + stockH);
+    ctx.stroke();
+  }
+
+  // Soft studio lighting + subtle curled stockinette edge falloff
+  const light = ctx.createLinearGradient(x, y, x + drawW, y + drawH);
+  light.addColorStop(0, rgba(WARM_KEY, 0.14));
+  light.addColorStop(0.5, 'rgba(0,0,0,0)');
+  light.addColorStop(1, rgba(SHADOW_INK, 0.22));
+  ctx.fillStyle = light;
+  ctx.fillRect(x, y, drawW, drawH);
+
+  ctx.strokeStyle = rgba(SHADOW_INK, 0.22);
+  ctx.lineWidth = 8;
+  panelPath(ctx);
+  ctx.stroke();
+  ctx.restore();
+
+  // Dimension ruler ticks (quiet editorial style)
+  if (widthCm && heightCm) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(22, 30, 36, 0.3)';
+    ctx.fillStyle = '#475467';
+    ctx.font = '600 11px "DM Sans Variable", sans-serif';
+    ctx.lineWidth = 1;
+
+    // Bottom width line
+    const by = y + drawH + 18;
+    ctx.beginPath();
+    ctx.moveTo(x, by);
+    ctx.lineTo(x + drawW, by);
+    ctx.moveTo(x, by - 4);
+    ctx.lineTo(x, by + 4);
+    ctx.moveTo(x + drawW, by - 4);
+    ctx.lineTo(x + drawW, by + 4);
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(`${widthCm} cm`, x + drawW / 2, by + 6);
+
+    // Right height line
+    const rx = x + drawW + 18;
+    ctx.beginPath();
+    ctx.moveTo(rx, y);
+    ctx.lineTo(rx, y + drawH);
+    ctx.moveTo(rx - 4, y);
+    ctx.lineTo(rx + 4, y);
+    ctx.moveTo(rx - 4, y + drawH);
+    ctx.lineTo(rx + 4, y + drawH);
+    ctx.stroke();
+    ctx.save();
+    ctx.translate(rx + 12, y + drawH / 2);
+    ctx.rotate(Math.PI / 2);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(`${heightCm} cm`, 0, 0);
+    ctx.restore();
+    ctx.restore();
+  }
+}
+
+/**
  * Render the entire photorealistic knitwear mockup to a PNG data URL.
  * Embedded cleanly inside KnitwearSvg so zoom/pan and SVG download work seamlessly.
  */
@@ -1224,6 +1619,13 @@ export function renderGarmentDataUrl(
     baseYarn?: string;
     yarnStyle?: YarnStyle;
     placement?: KnitPlacement;
+    construction?: SweaterConstruction;
+    ribType?: RibType;
+    ribRows?: number;
+    viewSide?: 'front' | 'back';
+    widthCm?: number;
+    heightCm?: number;
+    neutralBackdrop?: boolean;
   } = {},
 ): string {
   if (typeof document === 'undefined') return '';
@@ -1231,6 +1633,7 @@ export function renderGarmentDataUrl(
   const baseYarn = opts.baseYarn ?? KNIT_BASE_YARN;
   const yarnStyle = opts.yarnStyle ?? 'merino';
   const placement = opts.placement ?? 'motif';
+  const neutral = opts.neutralBackdrop ?? true;
 
   const dpr = quality === 'modal' ? 2.25 : 1.55;
   const cv = document.createElement('canvas');
@@ -1240,12 +1643,16 @@ export function renderGarmentDataUrl(
   if (!ctx) return '';
 
   ctx.scale(dpr, dpr);
-  drawStudioBackdrop(ctx);
+  drawStudioBackdrop(ctx, neutral);
 
   if (garment === 'sweater') {
-    drawSweater(ctx, doc, baseYarn, yarnStyle, placement, quality);
+    drawSweater(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.construction, opts.ribType, opts.ribRows, opts.viewSide);
+  } else if (garment === 'mittens') {
+    drawMittens(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.ribType, opts.ribRows, opts.viewSide);
+  } else if (garment === 'free') {
+    drawFreePanel(ctx, doc, baseYarn, yarnStyle, quality, opts.ribType, opts.ribRows, opts.widthCm, opts.heightCm);
   } else {
-    drawBeanie(ctx, doc, baseYarn, yarnStyle, placement, quality);
+    drawBeanie(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.ribType, opts.ribRows, opts.viewSide);
   }
 
   applyCameraGrade(ctx);

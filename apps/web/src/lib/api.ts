@@ -7,6 +7,10 @@ import type {
   CraftDef,
   FinishedSize,
   GarmentLayoutState,
+  GarmentRecord,
+  GarmentStripeBand,
+  GarmentSummary,
+  GarmentType,
   GaugeSpec,
   Instructions,
   PaletteInputColor,
@@ -24,6 +28,10 @@ export type {
   CraftDef,
   FinishedSize,
   GarmentLayoutState,
+  GarmentRecord,
+  GarmentStripeBand,
+  GarmentSummary,
+  GarmentType,
   GaugeSpec,
   Instructions,
   PaletteInputColor,
@@ -338,6 +346,16 @@ export const api = {
     request<{ chartId: string; state: GarmentLayoutState | null; updatedAt: string | null }>(`/charts/${id}/garment`),
   saveGarmentLayout: (id: string, state: GarmentLayoutState) =>
     request<{ chartId: string; state: GarmentLayoutState; updatedAt: string }>(`/charts/${id}/garment`, withJson('PUT', state)),
+  listGarments: () => request<{ garments: GarmentSummary[] }>('/garments'),
+  getGarment: (id: string) => request<GarmentRecord>(`/garments/${id}`),
+  createGarment: (input: { title?: string; garment?: GarmentType; state?: GarmentLayoutState; fromChartId?: string }) =>
+    request<GarmentRecord>('/garments', withJson('POST', input)),
+  updateGarment: (id: string, patch: { title?: string; state?: GarmentLayoutState }) =>
+    request<GarmentRecord>(`/garments/${id}`, withJson('PATCH', patch)),
+  duplicateGarment: (id: string) =>
+    request<GarmentRecord>(`/garments/${id}/duplicate`, { method: 'POST' }),
+  deleteGarment: (id: string) =>
+    request<{ ok: true; id: string }>(`/garments/${id}`, { method: 'DELETE' }),
   systemStatus: () => request<SystemStatus>('/system/status'),
   listGaugePresets: () => request<{ presets: GaugePresetRecord[] }>('/gauge-presets'),
   createGaugePreset: (input: { name: string; swatchWidthCm: number; swatchHeightCm: number; stitches: number; rows: number }) =>

@@ -110,7 +110,6 @@ import { EditorViewMenu } from '@/components/editor/EditorViewMenu';
 import { loadEditorViewOptions, saveEditorViewOptions, type EditorViewOptions } from '@/lib/editor-view';
 import { formatFinishedSize } from '@/lib/gauge';
 import { KnitPreviewModal } from '@/components/editor/KnitPreviewModal';
-import { LivePreviewPane } from '@/components/editor/LivePreviewPane';
 import { ShortcutsHelpDialog } from '@/components/ShortcutsHelpDialog';
 import type { Garment } from '@/components/editor/KnitwearSvg';
 import {
@@ -314,14 +313,6 @@ function EditorPage() {
   const [importError, setImportError] = useState<string | null>(null);
   const [knitOpen, setKnitOpen] = useState(false);
   const [knitGarment, setKnitGarment] = useState<Garment>('sweater');
-  const [livePreviewOpen, setLivePreviewOpen] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem('stitchgrid:live-preview') !== '0';
-    } catch {
-      return true;
-    }
-  });
-  const [liveStroke, setLiveStroke] = useState<Array<{ row: number; col: number; colorId: string | null }> | null>(null);
   const [wandMode, setWandMode] = useState<WandMode>(() => {
     try {
       const saved = window.localStorage.getItem('stitchgrid:wand-mode');
@@ -449,7 +440,6 @@ function EditorPage() {
     setClipboard(null);
     setPasteMode(false);
     setPasteNewLayer(false);
-    setLiveStroke(null);
     setHoverCell(null);
     undoRef.current = [];
     redoRef.current = [];
@@ -1816,16 +1806,6 @@ function EditorPage() {
     );
   }, [applyOpsAndSave, notify]);
 
-  /** Show / hide the docked live knit preview and remember the choice. */
-  const setLivePreview = useCallback((open: boolean) => {
-    setLivePreviewOpen(open);
-    try {
-      window.localStorage.setItem('stitchgrid:live-preview', open ? '1' : '0');
-    } catch {
-      /* ignore */
-    }
-  }, []);
-
   /** Toggle the selection toolbar between a horizontal strip and a vertical column (remembered). */
   const toggleSelectionBarLayout = useCallback(() => {
     setSelectionBarVertical((v) => {
@@ -2447,18 +2427,6 @@ function EditorPage() {
   const selW = rectSel ? rectSel.col2 - rectSel.col1 + 1 : 0;
   const selH = rectSel ? rectSel.row2 - rectSel.row1 + 1 : 0;
 
-  // Live knit preview document: includes the in-progress stroke / shape on the active layer while dragging.
-  let previewDoc: ChartRecord = doc;
-  if (liveStroke && liveStroke.length > 0) {
-    const layers = cloneLayers(resolvedLayers.layers);
-    const target = layers.find((l) => l.id === visibleActiveLayerId) ?? layers[layers.length - 1]!;
-    for (const ch of liveStroke) {
-      if (ch.row < 1 || ch.row > doc.height || ch.col < 1 || ch.col > doc.width) continue;
-      target.cells[ch.row - 1]![ch.col - 1] = ch.colorId ? doc.palette.findIndex((p) => p.id === ch.colorId) : -1;
-    }
-    previewDoc = { ...doc, cells: flattenLayers(layers, doc.width, doc.height), layers };
-  }
-
   const selectionBarWrapCls = cn(
     'pointer-events-none sticky top-3 z-10 flex items-start px-3',
     selectionBarVertical ? 'justify-end' : 'justify-center',
@@ -2893,27 +2861,6 @@ function EditorPage() {
               <button
                 type="button"
                 onClick={() => {
-                  const next = !livePreviewOpen;
-                  setLivePreview(next);
-                  // On landscape tablets (lg–xl) keep Live preview and Details mutually exclusive for canvas room.
-                  if (next && typeof window !== 'undefined' && window.innerWidth < 1280) {
-                    setShowPanel(false);
-                  }
-                  window.setTimeout(() => fitToScreen(), 90);
-                }}
-                className={cn(
-                  'icon-btn qtip hidden touch-manipulation lg:inline-flex',
-                  livePreviewOpen && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark',
-                )}
-                data-tip={livePreviewOpen ? 'Hide live preview' : 'Show live preview'}
-                aria-label="Toggle live preview"
-                aria-pressed={livePreviewOpen}
-              >
-                <Eye className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
                   setKnitOpen(true);
                   setExportOpen(false);
                   setArrangeOpen(false);
@@ -2937,13 +2884,7 @@ function EditorPage() {
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  const next = !showPanel;
-                  setShowPanel(next);
-                  if (next && typeof window !== 'undefined' && window.innerWidth >= 1024 && window.innerWidth < 1280) {
-                    setLivePreview(false);
-                  }
-                }}
+                onClick={() => setShowPanel((v) => !v)}
                 className={cn('icon-btn qtip touch-manipulation', showPanel && 'bg-cream text-ink shadow-xs hover:bg-white')}
                 data-tip={showPanel ? 'Hide details panel' : 'Show details panel'}
                 aria-label="Toggle details panel"
@@ -3814,7 +3755,6 @@ function EditorPage() {
               onMoveSelection={moveSelection}
               onPasteAt={handlePasteAt}
               onColorWand={handleColorWand}
-              onLiveStroke={setLiveStroke}
               symmetry={symmetry}
               onContextMenu={({ clientX, clientY, cell }) => {
                 setViewOpen(false);
@@ -3973,23 +3913,6 @@ function EditorPage() {
             />
           </div>
         </div>
-
-        {/* Docked live knit preview — updates as you draw (lg+ landscape tablets & desktops) */}
-        {livePreviewOpen && (
-          <div className={cn('hidden lg:flex', showPanel && 'lg:hidden xl:flex')}>
-            <LivePreviewPane
-              doc={previewDoc}
-              garment={knitGarment}
-              onGarmentChange={setKnitGarment}
-              onExpand={() => setKnitOpen(true)}
-              onHide={() => {
-                setLivePreview(false);
-                window.setTimeout(() => fitToScreen(), 90);
-              }}
-              live={Boolean(liveStroke && liveStroke.length > 0)}
-            />
-          </div>
-        )}
 
         {/* Right panel (overlay with backdrop on phone/tablet, docked on desktop) */}
         {showPanel && (
@@ -4284,17 +4207,6 @@ function EditorPage() {
               icon: Shirt,
               keywords: 'garment sweater beanie gauge fit place repeat rib float',
               onSelect: () => void navigate({ to: '/garment/$chartId', params: { chartId: doc.id } }),
-            },
-            {
-              id: 'toggle-live-knit',
-              group: 'Studio & previews',
-              label: livePreviewOpen ? 'Hide live knit preview pane' : 'Show live knit preview pane',
-              icon: Eye,
-              active: livePreviewOpen,
-              onSelect: () => {
-                setLivePreview(!livePreviewOpen);
-                window.setTimeout(() => fitToScreen(), 90);
-              },
             },
             {
               id: 'open-instructions',

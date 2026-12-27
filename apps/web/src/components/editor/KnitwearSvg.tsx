@@ -1,9 +1,9 @@
 import { useMemo } from 'react';
-import type { ChartRecord } from '@stitchgrid/core';
+import type { ChartRecord, RibType, SweaterConstruction } from '@stitchgrid/core';
 import { GARMENT_H, GARMENT_W, renderGarmentDataUrl } from '@/lib/knitGarment';
 import { KNIT_BASE_YARN, type KnitPlacement, type YarnStyle } from '@/lib/knitTile';
 
-export type Garment = 'sweater' | 'beanie';
+export type Garment = 'sweater' | 'beanie' | 'mittens' | 'free';
 
 interface KnitwearSvgProps {
   doc: ChartRecord;
@@ -14,12 +14,19 @@ interface KnitwearSvgProps {
   yarnStyle?: YarnStyle;
   baseYarn?: string;
   placement?: KnitPlacement;
+  construction?: SweaterConstruction;
+  ribType?: RibType;
+  ribRows?: number;
+  viewSide?: 'front' | 'back';
+  widthCm?: number;
+  heightCm?: number;
+  neutralBackdrop?: boolean;
   className?: string;
   svgRef?: React.Ref<SVGSVGElement>;
 }
 
 /**
- * Photorealistic knitwear mockup embedded cleanly in an SVG frame so zoom/pan
+ * Realistic knitwear mockup embedded cleanly in an SVG frame so zoom/pan
  * and SVG mockup download continue to work seamlessly.
  */
 export function KnitwearSvg({
@@ -30,6 +37,13 @@ export function KnitwearSvg({
   yarnStyle = 'merino',
   baseYarn = KNIT_BASE_YARN,
   placement = 'motif',
+  construction,
+  ribType,
+  ribRows,
+  viewSide = 'front',
+  widthCm,
+  heightCm,
+  neutralBackdrop = true,
   className,
   svgRef,
 }: KnitwearSvgProps) {
@@ -40,8 +54,15 @@ export function KnitwearSvg({
         yarnStyle,
         baseYarn,
         placement,
+        construction,
+        ribType,
+        ribRows,
+        viewSide,
+        widthCm,
+        heightCm,
+        neutralBackdrop,
       }),
-    [doc, garment, quality, yarnStyle, baseYarn, placement],
+    [doc, garment, quality, yarnStyle, baseYarn, placement, construction, ribType, ribRows, viewSide, widthCm, heightCm, neutralBackdrop],
   );
 
   return (
@@ -50,9 +71,9 @@ export function KnitwearSvg({
       viewBox={viewBox}
       className={className}
       role="img"
-      aria-label={`${doc.title} previewed on a knitted ${garment} (${yarnStyle} wool, ${placement} layout)`}
+      aria-label={`${doc.title} previewed on a knitted ${garment} (${viewSide} view)`}
     >
-      <rect width={GARMENT_W} height={GARMENT_H} fill="#efe5d3" />
+      <rect width={GARMENT_W} height={GARMENT_H} fill={neutralBackdrop ? '#eef0f3' : '#efe5d3'} />
       {imageUrl && (
         <image
           href={imageUrl}

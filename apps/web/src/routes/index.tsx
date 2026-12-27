@@ -1,24 +1,28 @@
 import { useMemo, useState } from 'react';
-import { Link, createFileRoute } from '@tanstack/react-router';
-import { useQuery } from '@tanstack/react-query';
+import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
   Bot,
   CheckCircle2,
+  Copy,
   ExternalLink,
   Eye,
   Grid3x3,
   Layers,
+  Loader2,
   LogOut,
   Menu,
+  Plus,
   Search,
   Settings,
   Shirt,
   Sparkles,
+  Trash2,
   Wand2,
   X,
 } from 'lucide-react';
-import type { CraftId } from '@stitchgrid/core';
+import type { CraftId, GarmentType } from '@stitchgrid/core';
 import { Brand } from '@/components/Brand';
 import { AccountSettingsDialog } from '@/components/AccountSettingsDialog';
 import { PixelBirdArt } from '@/components/PixelBirdArt';
@@ -36,12 +40,16 @@ export const Route = createFileRoute('/')({
 
 function HomePage() {
   const { user, authEnabled, logout } = useAuth();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [chartSearch, setChartSearch] = useState('');
   const [chartCraft, setChartCraft] = useState<'all' | CraftId>('all');
   const [chartSort, setChartSort] = useState<'recent' | 'name' | 'stitches' | 'size'>('recent');
+  const [newGarmentOpen, setNewGarmentOpen] = useState(false);
+  const [confirmDeleteGarmentId, setConfirmDeleteGarmentId] = useState<string | null>(null);
   const closeMobileNav = () => setMobileNavOpen(false);
   const handleSignOut = async () => {
     setSigningOut(true);
@@ -53,6 +61,32 @@ function HomePage() {
   const charts = chartsQuery.data?.charts ?? [];
   const projectsQuery = useQuery({ queryKey: ['projects'], queryFn: api.listProjects });
   const projects = projectsQuery.data?.projects ?? [];
+  const garmentsQuery = useQuery({ queryKey: ['garments'], queryFn: api.listGarments });
+  const garments = garmentsQuery.data?.garments ?? [];
+
+  const createGarmentMut = useMutation({
+    mutationFn: (garment: GarmentType) => api.createGarment({ garment }),
+    onSuccess: (created) => {
+      setNewGarmentOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ['garments'] });
+      void navigate({ to: '/garments/$garmentId', params: { garmentId: created.id } });
+    },
+  });
+
+  const duplicateGarmentMut = useMutation({
+    mutationFn: (id: string) => api.duplicateGarment(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['garments'] });
+    },
+  });
+
+  const deleteGarmentMut = useMutation({
+    mutationFn: (id: string) => api.deleteGarment(id),
+    onSuccess: () => {
+      setConfirmDeleteGarmentId(null);
+      void queryClient.invalidateQueries({ queryKey: ['garments'] });
+    },
+  });
 
   const craftCounts = useMemo(() => {
     const counts = new Map<CraftId, number>();
@@ -351,40 +385,168 @@ function HomePage() {
               <div className="min-w-0 max-w-xl">
                 <span className="pill bg-coral-soft text-coral-dark">
                   <Shirt className="h-3.5 w-3.5" />
-                  Sweater &amp; Beanie Fitting
+                  Beanie, Sweater, Mittens &amp; Free Size
                 </span>
                 <h2 className="mt-3 font-display text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
                   Garment Studio
                 </h2>
                 <p className="mt-2 text-sm leading-relaxed text-ink-soft sm:text-[15px]">
-                  Set your yarn gauge and target sweater or beanie size, move, resize, flip, tile, and layer motifs on an aspect-true
-                  stitch grid with non-blocking fit &amp; float warnings — saved to your account so you can pick up right where you left off.
+                  Create standalone garment projects that mix motifs from any charts in your library, swap colors non-destructively,
+                  add background stripe bands, and check live knit previews and yarn weight estimates.
                 </p>
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-2.5">
-                {recentCharts[0] ? (
+                <button
+                  type="button"
+                  onClick={() => setNewGarmentOpen((v) => !v)}
+                  className="btn btn-primary px-4 py-2.5 text-[13.5px] sm:px-5 sm:py-3"
+                >
+                  <Plus className="h-4 w-4" strokeWidth={2.5} />
+                  New garment
+                </button>
+                {recentCharts[0] && (
                   <Link
                     to="/garment/$chartId"
                     params={{ chartId: recentCharts[0].id }}
-                    className="btn btn-primary px-4 py-2.5 text-[13.5px] sm:px-5 sm:py-3"
+                    className="btn btn-outline px-4 py-2.5 text-[13.5px] sm:py-3"
                   >
                     <Shirt className="h-4 w-4" />
-                    Open latest in Studio
-                    <ArrowRight className="h-4 w-4" strokeWidth={2.5} />
+                    Fit latest chart
                   </Link>
-                ) : (
-                  <a href="#new" className="btn btn-primary px-4 py-2.5 text-[13.5px] sm:px-5 sm:py-3">
-                    Create a chart first
-                    <ArrowRight className="h-4 w-4" strokeWidth={2.5} />
-                  </a>
-                )}
-                {recentCharts.length > 0 && (
-                  <a href="#charts" className="btn btn-outline px-4 py-2.5 text-[13.5px] sm:py-3">
-                    Browse all charts
-                  </a>
                 )}
               </div>
             </div>
+
+            {newGarmentOpen && (
+              <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-coral/30 bg-white/95 p-3">
+                <span className="mr-1 text-xs font-semibold text-ink">Choose silhouette:</span>
+                {([
+                  { id: 'beanie', label: 'Beanie' },
+                  { id: 'sweater', label: 'Sweater' },
+                  { id: 'mittens', label: 'Mittens' },
+                  { id: 'free', label: 'Free size' },
+                ] as const).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={createGarmentMut.isPending}
+                    onClick={() => createGarmentMut.mutate(opt.id)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-white px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-coral hover:bg-coral-soft hover:text-coral-dark disabled:opacity-50"
+                  >
+                    {createGarmentMut.isPending && createGarmentMut.variables === opt.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Shirt className="h-3.5 w-3.5" />
+                    )}
+                    {opt.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setNewGarmentOpen(false)}
+                  className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-soft hover:bg-paper hover:text-ink"
+                  aria-label="Cancel new garment"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+                {createGarmentMut.isError && (
+                  <p className="w-full text-xs font-medium text-coral-dark">
+                    {(createGarmentMut.error as Error)?.message || 'Could not create garment project.'}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {garments.length > 0 && (
+              <div className="mt-5 border-t border-line/80 pt-4">
+                <div className="mb-2.5 flex items-baseline justify-between gap-2">
+                  <span className="text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">
+                    Saved garments ({garments.length})
+                  </span>
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {garments.map((g) => {
+                    const isConfirming = confirmDeleteGarmentId === g.id;
+                    const typeLabel =
+                      g.garment === 'beanie'
+                        ? 'Beanie'
+                        : g.garment === 'sweater'
+                          ? 'Sweater'
+                          : g.garment === 'mittens'
+                            ? 'Mittens'
+                            : 'Free size';
+                    return (
+                      <div
+                        key={g.id}
+                        className="group flex items-center justify-between gap-2 rounded-xl border border-line-strong/80 bg-white/95 px-3.5 py-2.5 transition hover:-translate-y-0.5 hover:border-teal/50 hover:bg-white hover:shadow-soft"
+                      >
+                        <Link
+                          to="/garments/$garmentId"
+                          params={{ garmentId: g.id }}
+                          className="flex min-w-0 flex-1 items-center gap-2.5"
+                        >
+                          <span
+                            className="h-7 w-7 shrink-0 rounded-lg border border-black/15"
+                            style={{ backgroundColor: g.baseYarnHex }}
+                            aria-hidden="true"
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-semibold text-ink group-hover:text-teal-dark">
+                              {g.title}
+                            </div>
+                            <div className="mt-0.5 truncate text-[11px] text-ink-soft tabular-nums">
+                              {typeLabel} · {g.widthCm}×{g.heightCm} cm · {g.motifCount} motif{g.motifCount === 1 ? '' : 's'}
+                              {g.stripeCount > 0 ? ` · ${g.stripeCount} band${g.stripeCount === 1 ? '' : 's'}` : ''}
+                            </div>
+                          </div>
+                        </Link>
+                        {isConfirming ? (
+                          <div className="flex shrink-0 items-center gap-1 text-[10.5px]">
+                            <button
+                              type="button"
+                              disabled={deleteGarmentMut.isPending}
+                              onClick={() => deleteGarmentMut.mutate(g.id)}
+                              className="rounded bg-coral-dark px-2 py-1 font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                            >
+                              Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteGarmentId(null)}
+                              className="rounded px-1.5 py-1 font-semibold text-ink-soft hover:bg-paper"
+                            >
+                              No
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex shrink-0 items-center gap-0.5 opacity-100 sm:opacity-0 sm:transition sm:group-hover:opacity-100 sm:focus-within:opacity-100">
+                            <button
+                              type="button"
+                              disabled={duplicateGarmentMut.isPending}
+                              onClick={() => duplicateGarmentMut.mutate(g.id)}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-soft transition hover:bg-paper hover:text-ink"
+                              title="Duplicate garment"
+                              aria-label={`Duplicate ${g.title}`}
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteGarmentId(g.id)}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-soft transition hover:bg-coral-soft hover:text-coral-dark"
+                              title="Delete garment"
+                              aria-label={`Delete ${g.title}`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {recentCharts.length > 0 && (
               <div className="mt-5 border-t border-line/80 pt-4">

@@ -39,6 +39,7 @@ import { createDb } from './db/client.ts';
 import { gaugePresets } from './db/schema.ts';
 import * as auth from './auth.ts';
 import * as charts from './charts.ts';
+import * as garments from './garments.ts';
 import * as projects from './projects.ts';
 import { agentGuide } from './agent-guide.ts';
 import { analyzeImportRequest, IMPORT_FIELDS_DOC } from './image-import.ts';
@@ -1456,6 +1457,137 @@ export function createApi(opts: ApiOptions = {}) {
           summary: 'Save Garment Studio layout for a chart',
           description: 'Upserts the garment sizing and motif placement state so the user can resume from where they left off.',
         },
+      },
+    )
+    .get(
+      '/api/garments',
+      ({ set, authCtx }) => {
+        try {
+          return { garments: garments.listGarments(db, ownerOf(authCtx)) };
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      { detail: { tags: ['Garments'], summary: 'List standalone saved Garment Studio projects' } },
+    )
+    .post(
+      '/api/garments',
+      ({ body, set, authCtx }) => {
+        try {
+          const created = garments.createGarment(
+            db,
+            {
+              title: body.title,
+              garment: body.garment as 'beanie' | 'sweater' | 'mittens' | 'free' | undefined,
+              state: body.state,
+              fromChartId: body.fromChartId,
+            },
+            ownerOf(authCtx),
+          );
+          set.status = 201;
+          return created;
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        body: t.Object({
+          title: t.Optional(t.String({ maxLength: 100 })),
+          garment: t.Optional(t.Union([t.Literal('beanie'), t.Literal('sweater'), t.Literal('mittens'), t.Literal('free')])),
+          state: t.Optional(t.Any()),
+          fromChartId: t.Optional(t.String()),
+        }),
+        detail: { tags: ['Garments'], summary: 'Create a standalone Garment Studio project' },
+      },
+    )
+    .get(
+      '/api/garments/:id',
+      ({ params, set, authCtx }) => {
+        try {
+          return garments.getGarment(db, params.id, ownerOf(authCtx));
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        detail: { tags: ['Garments'], summary: 'Get a standalone Garment Studio project' },
+      },
+    )
+    .put(
+      '/api/garments/:id',
+      ({ params, body, set, authCtx }) => {
+        try {
+          return garments.updateGarment(
+            db,
+            params.id,
+            { title: body.title, state: body.state },
+            ownerOf(authCtx),
+          );
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        body: t.Object({
+          title: t.Optional(t.String({ maxLength: 100 })),
+          state: t.Optional(t.Any()),
+        }),
+        detail: { tags: ['Garments'], summary: 'Update a standalone Garment Studio project' },
+      },
+    )
+    .patch(
+      '/api/garments/:id',
+      ({ params, body, set, authCtx }) => {
+        try {
+          return garments.updateGarment(
+            db,
+            params.id,
+            { title: body.title, state: body.state },
+            ownerOf(authCtx),
+          );
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        body: t.Object({
+          title: t.Optional(t.String({ maxLength: 100 })),
+          state: t.Optional(t.Any()),
+        }),
+        detail: { tags: ['Garments'], summary: 'Patch a standalone Garment Studio project title or state' },
+      },
+    )
+    .post(
+      '/api/garments/:id/duplicate',
+      ({ params, set, authCtx }) => {
+        try {
+          const copy = garments.duplicateGarment(db, params.id, ownerOf(authCtx));
+          set.status = 201;
+          return copy;
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        detail: { tags: ['Garments'], summary: 'Duplicate a standalone Garment Studio project' },
+      },
+    )
+    .delete(
+      '/api/garments/:id',
+      ({ params, set, authCtx }) => {
+        try {
+          return garments.deleteGarment(db, params.id, ownerOf(authCtx));
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        detail: { tags: ['Garments'], summary: 'Delete a standalone Garment Studio project' },
       },
     )
     .get(

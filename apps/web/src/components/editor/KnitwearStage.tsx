@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Maximize2, Minus, Plus } from 'lucide-react';
-import type { ChartRecord } from '@stitchgrid/core';
+import type { ChartRecord, RibType, SweaterConstruction } from '@stitchgrid/core';
 import { KnitwearSvg, type Garment } from './KnitwearSvg';
 import type { KnitPlacement, YarnStyle } from '@/lib/knitTile';
 import { cn } from '@/lib/utils';
@@ -11,7 +11,10 @@ const MIN_ZOOM = 1;
 const MAX_ZOOM = 6;
 
 function defaultFocus(garment: Garment): { x: number; y: number } {
-  return garment === 'sweater' ? { x: 320, y: 278 } : { x: 320, y: 292 };
+  if (garment === 'sweater') return { x: 320, y: 278 };
+  if (garment === 'mittens') return { x: 320, y: 288 };
+  if (garment === 'free') return { x: 320, y: 276 };
+  return { x: 320, y: 292 };
 }
 
 interface KnitwearStageProps {
@@ -21,6 +24,13 @@ interface KnitwearStageProps {
   yarnStyle?: YarnStyle;
   baseYarn?: string;
   placement?: KnitPlacement;
+  construction?: SweaterConstruction;
+  ribType?: RibType;
+  ribRows?: number;
+  viewSide?: 'front' | 'back';
+  widthCm?: number;
+  heightCm?: number;
+  neutralBackdrop?: boolean;
   initialZoom?: number;
   className?: string;
   svgRef?: React.Ref<SVGSVGElement>;
@@ -38,6 +48,13 @@ export function KnitwearStage({
   yarnStyle,
   baseYarn,
   placement,
+  construction,
+  ribType,
+  ribRows,
+  viewSide,
+  widthCm,
+  heightCm,
+  neutralBackdrop = true,
   initialZoom = 1,
   className,
   svgRef,
@@ -57,7 +74,6 @@ export function KnitwearStage({
     };
   }, []);
 
-  // Re-center on the new garment when switching sweater ↔ beanie
   useEffect(() => {
     setFocus(defaultFocus(garment));
   }, [garment]);
@@ -66,7 +82,6 @@ export function KnitwearStage({
     (next: number, anchor?: { x: number; y: number }) => {
       const nz = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
       const a = anchor ?? { x: VB_W / 2, y: VB_H / 2 };
-      // Keep the anchor point (in viewBox coordinates) fixed on screen while zooming
       setFocus(
         clampFocus(
           {
@@ -82,7 +97,7 @@ export function KnitwearStage({
   );
 
   const reset = useCallback(() => {
-    setZoom(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, 1)));
+    setZoom(1);
     setFocus(defaultFocus(garment));
   }, [garment]);
 
@@ -138,7 +153,12 @@ export function KnitwearStage({
   };
 
   return (
-    <div className="relative overflow-hidden rounded-xl border border-line bg-[#efe6d6] shadow-soft">
+    <div
+      className={cn(
+        'relative overflow-hidden rounded-xl border',
+        neutralBackdrop ? 'border-[#e4e7ec] bg-[#eef0f3]' : 'border-line bg-[#efe6d6] shadow-soft',
+      )}
+    >
       <div
         ref={wrapRef}
         className={cn('relative select-none', zoom > 1 ? 'cursor-grab active:cursor-grabbing' : 'cursor-zoom-in')}
@@ -158,31 +178,43 @@ export function KnitwearStage({
           yarnStyle={yarnStyle}
           baseYarn={baseYarn}
           placement={placement}
+          construction={construction}
+          ribType={ribType}
+          ribRows={ribRows}
+          viewSide={viewSide}
+          widthCm={widthCm}
+          heightCm={heightCm}
+          neutralBackdrop={neutralBackdrop}
           viewBox={viewBox}
           className={cn('block h-auto w-full', className)}
         />
       </div>
 
       {showControls && (
-        <div className="absolute right-2 bottom-2 flex items-center gap-0.5 rounded-xl border border-line bg-cream/92 p-0.5 shadow-soft backdrop-blur">
+        <div
+          className={cn(
+            'absolute right-2 bottom-2 flex items-center gap-0.5 rounded-lg border p-0.5 backdrop-blur',
+            neutralBackdrop ? 'border-[#e4e7ec] bg-white/92' : 'border-line bg-cream/92 shadow-soft',
+          )}
+        >
           <button
             type="button"
             onClick={() => applyZoom(zoom / 1.45)}
             disabled={zoom <= MIN_ZOOM + 0.001}
-            className="icon-btn h-7 w-7"
+            className="icon-btn h-7 w-7 sm:h-7 sm:w-7"
             title="Zoom out"
             aria-label="Zoom out preview"
           >
             <Minus className="h-3.5 w-3.5" />
           </button>
-          <span className="w-9 text-center font-mono text-[10.5px] font-semibold tabular-nums text-ink-soft" aria-live="polite">
+          <span className="w-9 text-center font-mono text-[10.5px] font-semibold tabular-nums text-[#475467]" aria-live="polite">
             {zoom.toFixed(1)}×
           </span>
           <button
             type="button"
             onClick={() => applyZoom(zoom * 1.45)}
             disabled={zoom >= MAX_ZOOM - 0.001}
-            className="icon-btn h-7 w-7"
+            className="icon-btn h-7 w-7 sm:h-7 sm:w-7"
             title="Zoom in"
             aria-label="Zoom in preview"
           >
@@ -192,7 +224,7 @@ export function KnitwearStage({
             type="button"
             onClick={reset}
             disabled={zoom <= MIN_ZOOM + 0.001}
-            className="icon-btn h-7 w-7"
+            className="icon-btn h-7 w-7 sm:h-7 sm:w-7"
             title="Reset zoom"
             aria-label="Reset preview zoom"
           >

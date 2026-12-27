@@ -14,6 +14,7 @@ import {
   type GarmentLayoutState,
   type GarmentMotifItem,
   type GarmentPresetZone,
+  type GarmentStripeBand,
   type GarmentType,
   type MotifPlacementInput,
   type PaletteColor,
@@ -236,6 +237,10 @@ export function makeMotifId(): string {
   return `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
+export function makeStripeId(): string {
+  return `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
@@ -369,6 +374,7 @@ export function seedInitialGarmentLayout(sourceDoc: ChartRecord, garment: Garmen
     presetZone: 'center',
     flipX: false,
     flipY: false,
+    colorMap: {},
   };
 
   return {
@@ -621,7 +627,22 @@ export function composeGarmentStudio(
     const source = sourcesById[motif.sourceChartId] ?? (motif.sourceChartId === primaryDoc.id ? primaryDoc : null);
     if (!source) continue;
 
-    const remap = source.palette.map((c) => ensureColor(c));
+    const colorMap = motif.colorMap ?? {};
+    const remap = source.palette.map((c) => {
+      const srcHex = c.hex.toLowerCase();
+      const mapped = colorMap[srcHex];
+      if (mapped === 'transparent') return -1;
+      if (mapped && /^#[0-9a-f]{6}$/.test(mapped)) {
+        return ensureColor({
+          id: `${c.id || 'c'}-${mapped.slice(1)}`,
+          name: mapped.toUpperCase(),
+          hex: mapped,
+          symbol: c.symbol,
+          ...(c.stitch ? { stitch: c.stitch } : {}),
+        });
+      }
+      return ensureColor(c);
+    });
     const rawScaled = buildScaledMotifCells(motif, source);
     const remapped = rawScaled.map((r) => r.map((v) => (v >= 0 && v < remap.length ? remap[v]! : -1)));
 
@@ -696,8 +717,24 @@ export function composeGarmentStudio(
     }
   }
 
-  // Fill base grid with index 0 (base yarn) so float calculations see continuous yarn rows
+  // Fill base grid with index 0 (base yarn), then paint background stripes/row fills underneath motifs
   const baseCells: number[][] = Array.from({ length: rows }, () => new Array<number>(cols).fill(0));
+  for (const stripe of layout.stripes ?? []) {
+    const rStart = Math.max(0, Math.min(rows - 1, Math.round(Math.min(stripe.startRow, stripe.endRow))));
+    const rEnd = Math.max(0, Math.min(rows - 1, Math.round(Math.max(stripe.startRow, stripe.endRow))));
+    const hex = stripe.hex.toLowerCase();
+    if (!/^#[0-9a-f]{6}$/.test(hex)) continue;
+    const stripeIdx = ensureColor({
+      id: `stripe-${hex.slice(1)}`,
+      name: stripe.label?.trim() || `Stripe ${hex.toUpperCase()}`,
+      hex,
+      symbol: '',
+      stitch: 'knit',
+    });
+    for (let r = rStart; r <= rEnd; r++) {
+      baseCells[r]!.fill(stripeIdx);
+    }
+  }
   const comp = composeMotifPlacements(baseCells, placements, { wrapX: layout.wrapX });
 
   // Build warnings list (always non-blocking!)
@@ -912,7 +949,11 @@ export function composeGarmentStudio(
     cells: comp.cells,
     version: primaryDoc.version,
     gauge: layout.gauge,
-    pattern: { mode: layout.garment === 'beanie' ? 'round' : 'flat', start: 'right', rowWord: layout.garment === 'beanie' ? 'Rnd' : 'Row' },
+    pattern: {
+      mode: layout.garment === 'beanie' || layout.garment === 'mittens' ? 'round' : 'flat',
+      start: 'right',
+      rowWord: layout.garment === 'beanie' || layout.garment === 'mittens' ? 'Rnd' : 'Row',
+    },
     createdAt: now,
     updatedAt: now,
   };
@@ -929,6 +970,95 @@ export function composeGarmentStudio(
     paintedCounts: comp.paintedCounts,
     clippedCounts,
     paletteOverflow,
+  };
+}
+
+/** Collect all unique lowercase yarn hex colors currently used across base yarn, stripes, and motifs. */
+export function collectGarmentColors(
+  layout: GarmentLayoutState,
+  primaryDoc: ChartRecord,
+  sourcesById: Record<string, ChartRecord>,
+): string[] {
+  const seen = new Set<string>();
+  const add = (hex: string | undefined) => {
+    if (!hex) return;
+    const h = hex.toLowerCase();
+    if (/^#[0-9a-f]{6}$/.test(h)) seen.add(h);
+  };
+  add(layout.baseYarnHex);
+  for (const s of layout.stripes ?? []) {
+    add(s.hex);
+  }
+  for (const m of layout.motifs) {
+    const src = sourcesById[m.sourceChartId] ?? (m.sourceChartId === primaryDoc.id ? primaryDoc : null);
+    if (!src) continue;
+    const cmap = m.colorMap ?? {};
+    for (const c of src.palette) {
+      const srcHex = c.hex.toLowerCase();
+      const mapped = cmap[srcHex];
+      if (mapped === 'transparent') continue;
+      add(mapped ?? srcHex);
+    }
+  }
+  return Array.from(seen);
+}
+
+/**
+ * Swap a color across the entire garment in one undoable state change:
+ * baseYarnHex, every stripe band, and every motif's non-destructive colorMap.
+ */
+export function swapGarmentColor(
+  layout: GarmentLayoutState,
+  primaryDoc: ChartRecord,
+  sourcesById: Record<string, ChartRecord>,
+  fromHex: string,
+  toHex: string,
+): GarmentLayoutState {
+  const from = fromHex.toLowerCase();
+  const to = toHex.toLowerCase();
+  if (!/^#[0-9a-f]{6}$/.test(from) || !/^#[0-9a-f]{6}$/.test(to) || from === to) return layout;
+
+  const nextBaseYarnHex = layout.baseYarnHex.toLowerCase() === from ? to : layout.baseYarnHex;
+  const nextStripes: GarmentStripeBand[] = (layout.stripes ?? []).map((s) =>
+    s.hex.toLowerCase() === from ? { ...s, hex: to } : s,
+  );
+  const nextMotifs = layout.motifs.map((m) => {
+    const src = sourcesById[m.sourceChartId] ?? (m.sourceChartId === primaryDoc.id ? primaryDoc : null);
+    const prevMap = m.colorMap ?? {};
+    let changed = false;
+    const nextMap: Record<string, string> = { ...prevMap };
+
+    // Remap any existing colorMap target that points to `from`
+    for (const [k, v] of Object.entries(prevMap)) {
+      if (v.toLowerCase() === from) {
+        if (k.toLowerCase() === to) {
+          delete nextMap[k];
+        } else {
+          nextMap[k] = to;
+        }
+        changed = true;
+      }
+    }
+
+    // If a source palette color equals `from` and isn't already mapped elsewhere (or transparent), map it to `to`
+    if (src) {
+      for (const c of src.palette) {
+        const srcHex = c.hex.toLowerCase();
+        if (srcHex === from && !(srcHex in prevMap)) {
+          nextMap[srcHex] = to;
+          changed = true;
+        }
+      }
+    }
+
+    return changed ? { ...m, colorMap: nextMap } : m;
+  });
+
+  return {
+    ...layout,
+    baseYarnHex: nextBaseYarnHex,
+    stripes: nextStripes,
+    motifs: nextMotifs,
   };
 }
 

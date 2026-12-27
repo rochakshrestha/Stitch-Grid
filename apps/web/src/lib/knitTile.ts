@@ -801,7 +801,7 @@ export function renderStockinetteGridCanvas(
 }
 
 /**
- * Render realistic 1×1 rib-knit fabric (deeply recessed purl valleys + protruding 3-ply knit ribs).
+ * Render realistic rib-knit fabric (1×1, 2×2, or 3×2 — deeply recessed purl valleys + protruding 3-ply knit ribs).
  */
 export function renderRibFabricCanvas(
   cols: number,
@@ -810,34 +810,41 @@ export function renderRibFabricCanvas(
   ph: number,
   baseYarn: string,
   style: YarnStyle,
+  ribType: '1x1' | '2x2' | '3x2' = '1x1',
 ): HTMLCanvasElement {
   const cv = document.createElement('canvas');
   cv.width = Math.max(1, Math.round(cols * pw));
   cv.height = Math.max(1, Math.round(rows * ph));
   const ctx = cv.getContext('2d')!;
 
+  const kCount = ribType === '3x2' ? 3 : ribType === '2x2' ? 2 : 1;
+  const pCount = ribType === '1x1' ? 1 : 2;
+  const period = kCount + pCount;
+  const isKnitCol = (c: number) => (c % period) < kCount;
+
   ctx.fillStyle = mixHex(baseYarn, SHADOW_COLOR, 0.76);
   ctx.fillRect(0, 0, cv.width, cv.height);
 
   // Deep undulating background rib troughs
   for (let c = 0; c < cols; c++) {
-    const isKnit = c % 2 === 0;
+    const isKnit = isKnitCol(c);
     const x = c * pw;
     if (isKnit) {
       const grad = ctx.createLinearGradient(x, 0, x + pw, 0);
-      grad.addColorStop(0, mixHex(baseYarn, SHADOW_COLOR, 0.52));
-      grad.addColorStop(0.5, mixHex(baseYarn, SHADOW_COLOR, 0.16));
-      grad.addColorStop(1, mixHex(baseYarn, SHADOW_COLOR, 0.55));
+      grad.addColorStop(0, mixHex(baseYarn, SHADOW_COLOR, 0.44));
+      grad.addColorStop(0.5, mixHex(baseYarn, SHADOW_COLOR, 0.14));
+      grad.addColorStop(1, mixHex(baseYarn, SHADOW_COLOR, 0.46));
       ctx.fillStyle = grad;
     } else {
-      ctx.fillStyle = mixHex(baseYarn, SHADOW_COLOR, 0.68);
+      ctx.fillStyle = mixHex(baseYarn, SHADOW_COLOR, 0.7);
     }
     ctx.fillRect(x, 0, pw + 0.5, cv.height);
   }
 
   // Draw recessed purl columns first
   for (let r = rows - 1; r >= 0; r--) {
-    for (let c = 1; c < cols; c += 2) {
+    for (let c = 0; c < cols; c++) {
+      if (isKnitCol(c)) continue;
       const vIdx = Math.floor(hash2(r, c, 211) * VARIANT_COUNT);
       const sp = getPurlSprite(pw, ph, baseYarn, style, vIdx);
       ctx.drawImage(sp.canvas, c * pw - sp.marginX, r * ph - sp.marginY);
@@ -845,12 +852,13 @@ export function renderRibFabricCanvas(
   }
 
   // Strong valley ambient occlusion beside each protruding knit column
-  for (let c = 1; c < cols; c += 2) {
+  for (let c = 0; c < cols; c++) {
+    if (isKnitCol(c)) continue;
     const x = c * pw;
     const vg = ctx.createLinearGradient(x, 0, x + pw, 0);
-    vg.addColorStop(0, rgba(SHADOW_COLOR, 0.52));
+    vg.addColorStop(0, rgba(SHADOW_COLOR, 0.54));
     vg.addColorStop(0.28, rgba(SHADOW_COLOR, 0.18));
-    vg.addColorStop(0.72, rgba(SHADOW_COLOR, 0.22));
+    vg.addColorStop(0.72, rgba(SHADOW_COLOR, 0.2));
     vg.addColorStop(1, rgba(SHADOW_COLOR, 0.56));
     ctx.fillStyle = vg;
     ctx.fillRect(x, 0, pw, cv.height);
@@ -859,7 +867,8 @@ export function renderRibFabricCanvas(
   // Draw protruding 3-ply knit ribs on top
   const raisedBase = mixHex(baseYarn, WARM_LIGHT, 0.08);
   for (let r = rows - 1; r >= 0; r--) {
-    for (let c = 0; c < cols; c += 2) {
+    for (let c = 0; c < cols; c++) {
+      if (!isKnitCol(c)) continue;
       const vIdx = Math.floor(hash2(r, c, 503) * VARIANT_COUNT);
       const sp = getStitchSprite(pw, ph, raisedBase, style, vIdx);
       const jy = (hash2(r, c, 73) - 0.5) * ph * 0.025;
@@ -868,7 +877,8 @@ export function renderRibFabricCanvas(
   }
 
   // Subtle sunlit rib crest line
-  for (let c = 0; c < cols; c += 2) {
+  for (let c = 0; c < cols; c++) {
+    if (!isKnitCol(c)) continue;
     const x = c * pw;
     const rg = ctx.createLinearGradient(x, 0, x + pw, 0);
     rg.addColorStop(0, 'rgba(255,250,240,0)');

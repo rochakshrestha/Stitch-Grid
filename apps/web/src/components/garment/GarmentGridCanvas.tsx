@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { Eye, EyeOff, Grid3x3, Maximize2, Move, ZoomIn, ZoomOut } from 'lucide-react';
+import { Eye, EyeOff, Grid3x3, Maximize2, Move, Search, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   motifHeightForWidth,
   placementColumnSegments,
@@ -15,10 +15,12 @@ import {
   type ComposedGarmentResult,
   type GarmentWarning,
 } from '@/lib/garmentStudio';
+import type { StudioGarmentMode } from '@/lib/garmentPrefs';
 import { cn, contrastText } from '@/lib/utils';
 
 interface GarmentGridCanvasProps {
   layout: GarmentLayoutState;
+  garmentMode: StudioGarmentMode;
   composed: ComposedGarmentResult;
   primaryDoc: ChartRecord;
   sourcesById: Record<string, ChartRecord>;
@@ -37,6 +39,8 @@ const COL_NUM_H = 22;
 const GUTTER_TOP = ZONE_STRIP_H + COL_NUM_H;
 const MIN_CELL_W = 5;
 const MAX_CELL_W = 34;
+const LOUPE_RADIUS = 5; // 11x11 stitch window
+const LOUPE_CELL = 16;
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -67,7 +71,15 @@ function makeHatchPattern(ctx: CanvasRenderingContext2D, stroke: string, bg: str
   return ctx.createPattern(tile, 'repeat');
 }
 
-function drawBadge(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, align: 'left' | 'center' | 'right', bg: string, fg: string) {
+function drawBadge(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  align: 'left' | 'center' | 'right',
+  bg: string,
+  fg: string,
+) {
   ctx.save();
   ctx.font = '700 9px "DM Sans Variable", sans-serif';
   const padX = 5;
@@ -87,8 +99,19 @@ function drawBadge(ctx: CanvasRenderingContext2D, text: string, x: number, y: nu
   ctx.restore();
 }
 
+export function formatMotifScaleDelta(motif: GarmentMotifItem, source: ChartRecord | null): string {
+  if (!source) return '';
+  const dw = Math.round(((motif.widthStitches - source.width) / Math.max(1, source.width)) * 100);
+  const dh = Math.round(((motif.heightRounds - source.height) / Math.max(1, source.height)) * 100);
+  if (dw === 0 && dh === 0) return '1:1';
+  const signW = dw > 0 ? `+${dw}%` : `${dw}%`;
+  const signH = dh > 0 ? `+${dh}%` : `${dh}%`;
+  return dw === dh ? `${signW}` : `${signW} W, ${signH} H`;
+}
+
 export function GarmentGridCanvas({
   layout,
+  garmentMode,
   composed,
   primaryDoc,
   sourcesById,
@@ -106,7 +129,18 @@ export function GarmentGridCanvas({
   const [hasAutoFit, setHasAutoFit] = useState(false);
   const [showGuides, setShowGuides] = useState(true);
   const [showSymbols, setShowSymbols] = useState(false);
-  const [hoverInfo, setHoverInfo] = useState<{ row: number; col: number; motifLabel?: string } | null>(null);
+  const [loupeEnabled, setLoupeEnabled] = useState(false);
+  const [hoverInfo, setHoverInfo] = useState<{
+    row: number;
+    realCol: number;
+    displayRow: number;
+    colorName: string;
+    colorHex: string;
+    motifLabel?: string;
+    scaleLabel?: string;
+    clientX: number;
+    clientY: number;
+  } | null>(null);
   const [snappedCenter, setSnappedCenter] = useState(false);
 
   const dragRef = useRef<{
@@ -132,9 +166,13 @@ export function GarmentGridCanvas({
   const isBackFocused = layout.wrapX && shiftCols > 0 && Math.abs(shiftCols - Math.round(grid.cols / 2)) <= 2;
 
   const constructionLabel =
-    layout.garment === 'sweater'
+    garmentMode === 'sweater'
       ? (SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.label ?? 'Drop shoulder')
-      : null;
+      : garmentMode === 'mittens'
+        ? 'Mittens / handwarmer'
+        : garmentMode === 'free'
+          ? 'Free size boundary'
+          : null;
 
   const computeFit = useCallback(() => {
     const el = viewportRef.current;
@@ -181,7 +219,7 @@ export function GarmentGridCanvas({
     return badges;
   }, [layout.wrapX, layout.motifs, shiftCols, grid.cols]);
 
-  // Draw crisp high-DPI garment stitch grid
+  // Draw crisp high-DPI garment stitch grid on a clean neutral canvas
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -194,8 +232,8 @@ export function GarmentGridCanvas({
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, boardW, boardH);
 
-    // Card background
-    ctx.fillStyle = '#fffcf5';
+    // Crisp white canvas background
+    ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, boardW, boardH);
 
     const ox = GUTTER_LEFT;
@@ -233,7 +271,7 @@ export function GarmentGridCanvas({
       const frontStart = Math.round(grid.cols * 0.25);
       const frontEnd = Math.round(grid.cols * 0.75);
       ctx.save();
-      ctx.fillStyle = 'rgba(29, 43, 47, 0.055)';
+      ctx.fillStyle = 'rgba(22, 30, 36, 0.05)';
       for (let dc = 0; dc < grid.cols; dc++) {
         const rc = dispToRealCol(dc);
         const isBack = rc < frontStart || rc >= frontEnd;
@@ -244,14 +282,14 @@ export function GarmentGridCanvas({
       ctx.restore();
     }
 
-    // 2. Subtle grid lines (major every 10, minor every 5 in REAL stitch coordinates)
+    // 2. Crisp neutral grid lines (major every 10, minor every 5 in REAL stitch coordinates)
     ctx.lineWidth = 1;
     for (let dc = 0; dc <= grid.cols; dc++) {
       const x = Math.round(ox + dc * cellW) + 0.5;
       const rc = dc === grid.cols ? 0 : dispToRealCol(dc);
       const isMajor = rc % 10 === 0;
       const isMinor = rc % 5 === 0;
-      ctx.strokeStyle = isMajor ? 'rgba(29,43,47,0.28)' : isMinor ? 'rgba(29,43,47,0.14)' : 'rgba(29,43,47,0.06)';
+      ctx.strokeStyle = isMajor ? 'rgba(22,30,36,0.24)' : isMinor ? 'rgba(22,30,36,0.12)' : 'rgba(22,30,36,0.055)';
       ctx.beginPath();
       ctx.moveTo(x, oy);
       ctx.lineTo(x, oy + gridH);
@@ -262,7 +300,7 @@ export function GarmentGridCanvas({
       const fromBottom = grid.rows - r;
       const isMajor = fromBottom % 10 === 0;
       const isMinor = fromBottom % 5 === 0;
-      ctx.strokeStyle = isMajor ? 'rgba(29,43,47,0.28)' : isMinor ? 'rgba(29,43,47,0.14)' : 'rgba(29,43,47,0.06)';
+      ctx.strokeStyle = isMajor ? 'rgba(22,30,36,0.24)' : isMinor ? 'rgba(22,30,36,0.12)' : 'rgba(22,30,36,0.055)';
       ctx.beginPath();
       ctx.moveTo(ox, y);
       ctx.lineTo(ox + gridW, y);
@@ -271,10 +309,10 @@ export function GarmentGridCanvas({
 
     // 3. Shaping & knitting zone guides with crisp hatching
     if (showGuides) {
-      const coralHatch = makeHatchPattern(ctx, 'rgba(194, 76, 43, 0.34)', 'rgba(224, 96, 60, 0.12)');
+      const coralHatch = makeHatchPattern(ctx, 'rgba(194, 76, 43, 0.34)', 'rgba(224, 96, 60, 0.10)');
       const tealHatch = makeHatchPattern(ctx, 'rgba(24, 88, 83, 0.22)', 'rgba(34, 115, 108, 0.08)');
 
-      // Ribbed brim / hem zone
+      // Ribbed brim / hem / cuff zone
       if (layout.rib.rows > 0) {
         const ribY = oy + Math.max(0, grid.rows - layout.rib.rows) * cellH;
         const ribH = Math.min(grid.rows, layout.rib.rows) * cellH;
@@ -290,13 +328,13 @@ export function GarmentGridCanvas({
         ctx.stroke();
         ctx.setLineDash([]);
         if (ribH >= 15) {
-          drawBadge(ctx, `${layout.rib.type.replace('x', '×')} rib · ${layout.rib.rows} rnds`, ox + 6, ribY + 3, 'left', 'rgba(24,88,83,0.9)', '#fffcf5');
+          drawBadge(ctx, `${layout.rib.type.replace('x', '×')} rib · ${layout.rib.rows} rnds`, ox + 6, ribY + 3, 'left', 'rgba(24,88,83,0.9)', '#ffffff');
         }
         ctx.restore();
       }
 
       // Beanie crown decrease zone
-      if (layout.garment === 'beanie' && layout.beanie.showCrownZone && grid.crownRounds > 0) {
+      if (garmentMode === 'beanie' && layout.beanie.showCrownZone && grid.crownRounds > 0) {
         const crownH = grid.crownRounds * cellH;
         ctx.save();
         ctx.fillStyle = coralHatch ?? 'rgba(224, 96, 60, 0.12)';
@@ -323,13 +361,59 @@ export function GarmentGridCanvas({
         ctx.stroke();
         ctx.setLineDash([]);
         if (crownH >= 16) {
-          drawBadge(ctx, `Crown decreases · ${grid.crownRounds} rnds · ${wedges} wedges`, ox + 6, oy + 4, 'left', 'rgba(194,76,43,0.92)', '#fffcf5');
+          drawBadge(ctx, `Crown decreases · ${grid.crownRounds} rnds · ${wedges} wedges`, ox + 6, oy + 4, 'left', 'rgba(194,76,43,0.92)', '#ffffff');
         }
         ctx.restore();
       }
 
+      // Mittens / Handwarmer thumb gusset & top rib trim guide
+      if (garmentMode === 'mittens') {
+        const trimH = Math.max(2, Math.round(grid.rows * 0.08)) * cellH;
+        const gussetTop = Math.round(grid.rows * 0.38) * cellH;
+        const gussetH = Math.round(grid.rows * 0.28) * cellH;
+        const gussetW = Math.max(3, Math.round(grid.cols * 0.22)) * cellW;
+        const gussetX = ox + Math.round(grid.cols * 0.62) * cellW;
+
+        ctx.save();
+        ctx.fillStyle = tealHatch ?? 'rgba(34, 115, 108, 0.08)';
+        ctx.fillRect(ox, oy, gridW, trimH);
+        ctx.strokeStyle = 'rgba(24, 88, 83, 0.65)';
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(ox, oy + trimH + 0.5);
+        ctx.lineTo(ox + gridW, oy + trimH + 0.5);
+        ctx.stroke();
+        if (trimH >= 14) {
+          drawBadge(ctx, 'Top trim', ox + 6, oy + 3, 'left', 'rgba(24,88,83,0.88)', '#ffffff');
+        }
+
+        // Thumb gusset marker window
+        ctx.fillStyle = coralHatch ?? 'rgba(224, 96, 60, 0.12)';
+        ctx.strokeStyle = '#c24c2b';
+        ctx.lineWidth = 1.75;
+        ctx.setLineDash([4, 3]);
+        ctx.fillRect(gussetX, oy + gussetTop, Math.min(gussetW, ox + gridW - gussetX), gussetH);
+        ctx.strokeRect(gussetX, oy + gussetTop, Math.min(gussetW, ox + gridW - gussetX), gussetH);
+        ctx.setLineDash([]);
+        if (gussetH >= 20) {
+          drawBadge(ctx, 'Thumb gusset', gussetX + Math.min(gussetW, ox + gridW - gussetX) / 2, oy + gussetTop + 4, 'center', 'rgba(194,76,43,0.9)', '#ffffff');
+        }
+        ctx.restore();
+      }
+
+      // Free size explicit boundary outline
+      if (garmentMode === 'free') {
+        ctx.save();
+        ctx.strokeStyle = '#185853';
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(ox + 1.25, oy + 1.25, gridW - 2.5, gridH - 2.5);
+        drawBadge(ctx, `Boundary ${grid.actualWidthCm}×${grid.actualHeightCm} cm`, ox + 8, oy + 6, 'left', 'rgba(24,88,83,0.9)', '#ffffff');
+        ctx.restore();
+      }
+
       // Sweater construction-specific shaping guides
-      if (layout.garment === 'sweater' && layout.sweater.showSeamGuides && grid.sweaterGuides) {
+      if (garmentMode === 'sweater' && layout.sweater.showSeamGuides && grid.sweaterGuides) {
         const sg = grid.sweaterGuides;
         ctx.save();
 
@@ -345,13 +429,12 @@ export function GarmentGridCanvas({
           ctx.strokeRect(nx, oy, nw, nh);
           ctx.setLineDash([]);
           if (nh >= 15 && nw >= 48) {
-            drawBadge(ctx, 'Neckline', nx + nw / 2, oy + 4, 'center', 'rgba(194,76,43,0.92)', '#fffcf5');
+            drawBadge(ctx, 'Neckline', nx + nw / 2, oy + 4, 'center', 'rgba(194,76,43,0.92)', '#ffffff');
           }
         };
 
         if (sg.construction === 'raglan') {
           const armH = sg.armholeBottomRow * cellH;
-          // Left sleeve-cap triangle
           ctx.fillStyle = coralHatch ?? 'rgba(224, 96, 60, 0.14)';
           ctx.beginPath();
           ctx.moveTo(ox, oy);
@@ -360,7 +443,6 @@ export function GarmentGridCanvas({
           ctx.lineTo(ox, oy + armH);
           ctx.closePath();
           ctx.fill();
-          // Right sleeve-cap triangle
           ctx.beginPath();
           ctx.moveTo(ox + gridW, oy);
           ctx.lineTo(ox + (sg.neckRightCol + 1) * cellW, oy);
@@ -369,7 +451,6 @@ export function GarmentGridCanvas({
           ctx.closePath();
           ctx.fill();
 
-          // Bold diagonal raglan decrease lines
           ctx.strokeStyle = '#c24c2b';
           ctx.lineWidth = 2.25;
           ctx.setLineDash([6, 3]);
@@ -380,7 +461,6 @@ export function GarmentGridCanvas({
           ctx.lineTo(ox + raglanRightColAtRow(sg.armholeBottomRow, grid.cols, sg) * cellW, oy + armH);
           ctx.stroke();
 
-          // Underarm horizontal line
           ctx.lineWidth = 1.5;
           ctx.strokeStyle = 'rgba(194, 76, 43, 0.55)';
           ctx.beginPath();
@@ -393,13 +473,12 @@ export function GarmentGridCanvas({
 
           drawNeckline();
           if (armH >= 36) {
-            drawBadge(ctx, 'Raglan', ox + 6, oy + 6, 'left', 'rgba(194,76,43,0.92)', '#fffcf5');
-            drawBadge(ctx, 'Raglan', ox + gridW - 6, oy + 6, 'right', 'rgba(194,76,43,0.92)', '#fffcf5');
+            drawBadge(ctx, 'Raglan', ox + 6, oy + 6, 'left', 'rgba(194,76,43,0.92)', '#ffffff');
+            drawBadge(ctx, 'Raglan', ox + gridW - 6, oy + 6, 'right', 'rgba(194,76,43,0.92)', '#ffffff');
           }
         } else if (sg.construction === 'set-in') {
           const armH = sg.armholeBottomRow * cellH;
           const steps = Math.max(4, sg.armholeBottomRow);
-          // Left curved armhole scoop
           ctx.fillStyle = coralHatch ?? 'rgba(224, 96, 60, 0.14)';
           ctx.strokeStyle = '#c24c2b';
           ctx.lineWidth = 2;
@@ -415,7 +494,6 @@ export function GarmentGridCanvas({
           ctx.fill();
           ctx.stroke();
 
-          // Right curved armhole scoop
           ctx.beginPath();
           ctx.moveTo(ox + gridW, oy);
           for (let i = 0; i <= steps; i++) {
@@ -427,7 +505,6 @@ export function GarmentGridCanvas({
           ctx.fill();
           ctx.stroke();
 
-          // Sloped shoulder cap lines
           const shY = oy + sg.shoulderSlopeRows * cellH;
           ctx.strokeStyle = 'rgba(194, 76, 43, 0.85)';
           ctx.lineWidth = 1.75;
@@ -441,15 +518,13 @@ export function GarmentGridCanvas({
 
           drawNeckline();
           if (armH >= 36) {
-            drawBadge(ctx, 'Set-in', ox + 6, oy + armH - 20, 'left', 'rgba(194,76,43,0.92)', '#fffcf5');
-            drawBadge(ctx, 'Set-in', ox + gridW - 6, oy + armH - 20, 'right', 'rgba(194,76,43,0.92)', '#fffcf5');
+            drawBadge(ctx, 'Set-in', ox + 6, oy + armH - 20, 'left', 'rgba(194,76,43,0.92)', '#ffffff');
+            drawBadge(ctx, 'Set-in', ox + gridW - 6, oy + armH - 20, 'right', 'rgba(194,76,43,0.92)', '#ffffff');
           }
         } else if (sg.construction === 'yoke') {
           const yokeH = sg.yokeBottomRow * cellH;
-          // Soft yoke shaping band
           ctx.fillStyle = 'rgba(224, 96, 60, 0.08)';
           ctx.fillRect(ox, oy, gridW, yokeH);
-          // Bottom boundary of yoke
           ctx.strokeStyle = '#c24c2b';
           ctx.lineWidth = 2;
           ctx.setLineDash([6, 3]);
@@ -457,7 +532,6 @@ export function GarmentGridCanvas({
           ctx.moveTo(ox, oy + yokeH + 0.5);
           ctx.lineTo(ox + gridW, oy + yokeH + 0.5);
           ctx.stroke();
-          // Decrease-round marker lines inside yoke
           ctx.lineWidth = 1.5;
           ctx.strokeStyle = 'rgba(194, 76, 43, 0.7)';
           ctx.setLineDash([3, 3]);
@@ -471,10 +545,9 @@ export function GarmentGridCanvas({
           ctx.setLineDash([]);
           drawNeckline();
           if (yokeH >= 24) {
-            drawBadge(ctx, 'Circular yoke decreases', ox + 6, oy + yokeH - 18, 'left', 'rgba(194,76,43,0.92)', '#fffcf5');
+            drawBadge(ctx, 'Circular yoke decreases', ox + 6, oy + yokeH - 18, 'left', 'rgba(194,76,43,0.92)', '#ffffff');
           }
         } else {
-          // Drop shoulder: flat shoulder line + shallow side-armhole notch
           const notchRows = Math.max(2, Math.round(sg.armholeBottomRow * 0.35));
           const nw = Math.max(2, Math.round(sg.armholeInsetCols * 0.65)) * cellW;
           const nh = notchRows * cellH;
@@ -487,7 +560,6 @@ export function GarmentGridCanvas({
           ctx.fillRect(ox + gridW - nw, oy, nw, nh);
           ctx.strokeRect(ox + gridW - nw, oy, nw, nh);
 
-          // Bold shoulder seam along top edge
           ctx.setLineDash([]);
           ctx.lineWidth = 3;
           ctx.strokeStyle = 'rgba(194, 76, 43, 0.72)';
@@ -498,7 +570,6 @@ export function GarmentGridCanvas({
           ctx.lineTo(ox + gridW, oy + 1.5);
           ctx.stroke();
 
-          // Subtle drop-sleeve split line at armhole drop
           const dropY = oy + sg.armholeBottomRow * cellH;
           ctx.setLineDash([4, 4]);
           ctx.lineWidth = 1.5;
@@ -513,7 +584,7 @@ export function GarmentGridCanvas({
 
           drawNeckline();
           if (sg.armholeBottomRow * cellH >= 24) {
-            drawBadge(ctx, 'Drop shoulder', ox + 6, oy + 6, 'left', 'rgba(194,76,43,0.92)', '#fffcf5');
+            drawBadge(ctx, 'Drop shoulder', ox + 6, oy + 6, 'left', 'rgba(194,76,43,0.92)', '#ffffff');
           }
         }
 
@@ -554,7 +625,6 @@ export function GarmentGridCanvas({
     // 5. High-contrast structural seams & fold lines
     ctx.save();
     if (layout.wrapX) {
-      // Side fold lines at 1/4 and 3/4 circumference (real cols)
       const leftSideDisp = realToDispCol(Math.round(grid.cols * 0.25));
       const rightSideDisp = realToDispCol(Math.round(grid.cols * 0.75));
       ctx.strokeStyle = 'rgba(24, 88, 83, 0.52)';
@@ -568,7 +638,6 @@ export function GarmentGridCanvas({
         ctx.stroke();
       }
 
-      // Center Front faint fold line at 1/2 circumference
       const cfDisp = realToDispCol(Math.floor(grid.cols / 2));
       ctx.strokeStyle = 'rgba(24, 88, 83, 0.3)';
       ctx.setLineDash([3, 4]);
@@ -578,11 +647,10 @@ export function GarmentGridCanvas({
       ctx.lineTo(ox + cfDisp * cellW + 0.5, oy + gridH);
       ctx.stroke();
 
-      // Strong 2.5px Beginning-of-Round (BOR / Back) seam line(s)
       const borDisp = realToDispCol(0);
       const drawBorLine = (x: number) => {
         ctx.setLineDash([]);
-        ctx.strokeStyle = 'rgba(255, 252, 245, 0.85)';
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
         ctx.lineWidth = 4;
         ctx.beginPath();
         ctx.moveTo(x, oy);
@@ -606,7 +674,6 @@ export function GarmentGridCanvas({
       }
       ctx.setLineDash([]);
     } else {
-      // Flat panel: thick side seams + Center Front line
       const midCol = Math.floor(grid.cols / 2);
       ctx.strokeStyle = 'rgba(24, 88, 83, 0.42)';
       ctx.setLineDash([5, 4]);
@@ -617,8 +684,8 @@ export function GarmentGridCanvas({
       ctx.stroke();
       ctx.setLineDash([]);
 
-      ctx.strokeStyle = '#1d2b2f';
-      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = '#161e24';
+      ctx.lineWidth = 2.25;
       ctx.beginPath();
       ctx.moveTo(ox + 1, oy);
       ctx.lineTo(ox + 1, oy + gridH);
@@ -652,7 +719,7 @@ export function GarmentGridCanvas({
           const visTop = Math.max(oy, topY);
           const visBot = Math.min(oy + gridH, topY + hPx);
           if (visBot <= visTop) continue;
-          ctx.strokeStyle = rep === 0 ? '#1d2b2f' : 'rgba(29,43,47,0.5)';
+          ctx.strokeStyle = rep === 0 ? '#161e24' : 'rgba(22,30,36,0.48)';
           ctx.lineWidth = rep === 0 ? 2 : 1.25;
           ctx.setLineDash(rep === 0 ? [] : [4, 3]);
           ctx.strokeRect(sx + 0.5, visTop + 0.5, sw - 1, visBot - visTop - 1);
@@ -664,7 +731,6 @@ export function GarmentGridCanvas({
         }
       }
 
-      // Draw clipped off-bounds dashed indicator if motif extends outside top/bottom or non-wrap sides
       const rawLeft = ox + (layout.wrapX ? selectedMotif.col - shiftCols : selectedMotif.col) * cellW;
       const rawW = selectedMotif.widthStitches * cellW;
       if (
@@ -683,7 +749,6 @@ export function GarmentGridCanvas({
         );
       }
 
-      // Resize handle on primary motif bottom-right corner
       if (!selectedMotif.locked) {
         const handleCol = layout.wrapX
           ? mod(selectedMotif.col + selectedMotif.widthStitches - shiftCols, grid.cols) || grid.cols
@@ -692,7 +757,7 @@ export function GarmentGridCanvas({
         const hy = clamp(topY + hPx, oy + 8, oy + gridH - 4);
         ctx.setLineDash([]);
         ctx.fillStyle = '#e0603c';
-        ctx.strokeStyle = '#fffcf5';
+        ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(hx, hy, 6, 0, Math.PI * 2);
@@ -702,16 +767,16 @@ export function GarmentGridCanvas({
       ctx.restore();
     }
 
-    // 6b. Wrap indicator badges on left/right edges when a motif crosses the displayed seam
+    // 6b. Wrap indicator badges
     if (wrappedEdgeBadges.length > 0 && gridW >= 180) {
       for (const b of wrappedEdgeBadges.slice(0, 3)) {
         const by = clamp(oy + (b.row + b.height / 2) * cellH - 7, oy + 4, oy + gridH - 20);
-        drawBadge(ctx, '↪ wraps', ox + 4, by, 'left', 'rgba(29,43,47,0.88)', '#fffcf5');
-        drawBadge(ctx, '↩ wraps', ox + gridW - 4, by, 'right', 'rgba(29,43,47,0.88)', '#fffcf5');
+        drawBadge(ctx, '↪ wraps', ox + 4, by, 'left', 'rgba(22,30,36,0.9)', '#ffffff');
+        drawBadge(ctx, '↩ wraps', ox + gridW - 4, by, 'right', 'rgba(22,30,36,0.9)', '#ffffff');
       }
     }
 
-    // Center alignment snap guide (shown only while dragging near garment center)
+    // Center alignment snap guide
     if (snappedCenter) {
       const centerDisp = realToDispCol(Math.floor(grid.cols / 2));
       const centerX = ox + centerDisp * cellW;
@@ -724,23 +789,22 @@ export function GarmentGridCanvas({
       ctx.lineTo(centerX, oy + gridH);
       ctx.stroke();
       ctx.setLineDash([]);
-      drawBadge(ctx, 'Centered', centerX, oy + 4, 'center', '#185853', '#fffcf5');
+      drawBadge(ctx, 'Centered', centerX, oy + 4, 'center', '#185853', '#ffffff');
       ctx.restore();
     }
 
-    // 7. Zone header strip + numbered gutters
-    ctx.fillStyle = '#fffcf5';
+    // 7. Zone header strip + numbered gutters (crisp neutral studio styling)
+    ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, ox, boardH);
     ctx.fillRect(0, 0, boardW, oy);
 
-    // Draw Front / Back / Side / Seam zone header strip
     if (layout.wrapX) {
       const frontStart = Math.round(grid.cols * 0.25);
       const frontEnd = Math.round(grid.cols * 0.75);
       for (let dc = 0; dc < grid.cols; dc++) {
         const rc = dispToRealCol(dc);
         const isFront = rc >= frontStart && rc < frontEnd;
-        ctx.fillStyle = isFront ? '#e3f1ef' : '#efe7d8';
+        ctx.fillStyle = isFront ? '#e6f3f1' : '#f1f3f5';
         ctx.fillRect(ox + dc * cellW, 0, cellW, ZONE_STRIP_H);
       }
       const borDisp = realToDispCol(0);
@@ -776,21 +840,30 @@ export function GarmentGridCanvas({
         drawZoneLabel('FRONT', cfDisp, '#185853', true);
       }
     } else {
-      ctx.fillStyle = '#e3f1ef';
+      ctx.fillStyle = '#e6f3f1';
       ctx.fillRect(ox, 0, gridW, ZONE_STRIP_H);
       ctx.fillStyle = '#185853';
       ctx.font = '700 9px "DM Sans Variable", sans-serif';
       ctx.textBaseline = 'middle';
-      ctx.textAlign = 'left';
-      ctx.fillText('L SEAM', ox + 6, ZONE_STRIP_H / 2 + 0.5);
-      ctx.textAlign = 'center';
-      ctx.fillText('CENTER FRONT', ox + gridW / 2, ZONE_STRIP_H / 2 + 0.5);
-      ctx.textAlign = 'right';
-      ctx.fillText('R SEAM', ox + gridW - 6, ZONE_STRIP_H / 2 + 0.5);
+      if (garmentMode === 'free') {
+        ctx.textAlign = 'left';
+        ctx.fillText('LEFT EDGE', ox + 6, ZONE_STRIP_H / 2 + 0.5);
+        ctx.textAlign = 'center';
+        ctx.fillText(`${grid.actualWidthCm} × ${grid.actualHeightCm} CM PANEL`, ox + gridW / 2, ZONE_STRIP_H / 2 + 0.5);
+        ctx.textAlign = 'right';
+        ctx.fillText('RIGHT EDGE', ox + gridW - 6, ZONE_STRIP_H / 2 + 0.5);
+      } else {
+        ctx.textAlign = 'left';
+        ctx.fillText('L SEAM', ox + 6, ZONE_STRIP_H / 2 + 0.5);
+        ctx.textAlign = 'center';
+        ctx.fillText('CENTER FRONT', ox + gridW / 2, ZONE_STRIP_H / 2 + 0.5);
+        ctx.textAlign = 'right';
+        ctx.fillText('R SEAM', ox + gridW - 6, ZONE_STRIP_H / 2 + 0.5);
+      }
     }
 
-    // Gutter divider lines
-    ctx.strokeStyle = '#d8ccb6';
+    // Hairline gutter dividers
+    ctx.strokeStyle = '#dde1e7';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(ox, ZONE_STRIP_H + 0.5);
@@ -801,7 +874,7 @@ export function GarmentGridCanvas({
     ctx.lineTo(boardW, oy + 0.5);
     ctx.stroke();
 
-    // Column labels (always show TRUE stitch number 1..cols)
+    // Column labels
     ctx.font = '600 9px "DM Sans Variable", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -810,18 +883,18 @@ export function GarmentGridCanvas({
       const rc = dispToRealCol(dc);
       const num = rc + 1;
       if (num === 1 || num === grid.cols || num % colEvery === 0) {
-        ctx.fillStyle = num === 1 ? '#c24c2b' : '#5d7075';
+        ctx.fillStyle = num === 1 ? '#c24c2b' : '#667085';
         ctx.fillText(String(num), ox + dc * cellW + cellW / 2, ZONE_STRIP_H + COL_NUM_H / 2);
       }
     }
 
-    // Row labels (bottom-up knitting numbering!)
+    // Row labels (bottom-up knitting numbering)
     ctx.textAlign = 'right';
     const rowEvery = cellH >= 15 ? 1 : cellH >= 8 ? 5 : 10;
     for (let r = 0; r < grid.rows; r++) {
       const rndNum = grid.rows - r;
       if (rndNum === 1 || rndNum === grid.rows || rndNum % rowEvery === 0) {
-        ctx.fillStyle = highlightRowSet.has(r) ? '#c24c2b' : '#5d7075';
+        ctx.fillStyle = highlightRowSet.has(r) ? '#c24c2b' : '#667085';
         ctx.fillText(String(rndNum), ox - 5, oy + r * cellH + cellH / 2);
       }
     }
@@ -833,6 +906,7 @@ export function GarmentGridCanvas({
     doc,
     grid,
     layout,
+    garmentMode,
     selectedMotif,
     showGuides,
     showSymbols,
@@ -946,8 +1020,23 @@ export function GarmentGridCanvas({
     const pt = pointToCell(e.clientX, e.clientY);
     if (pt && pt.row >= 0 && pt.row < grid.rows && pt.dispCol >= 0 && pt.dispCol < grid.cols) {
       const mId = owner[pt.row]?.[pt.realCol];
-      const motifLabel = mId ? layout.motifs.find((m) => m.id === mId)?.label : undefined;
-      setHoverInfo({ row: grid.rows - pt.row, col: pt.realCol + 1, motifLabel });
+      const hitMotif = mId ? layout.motifs.find((m) => m.id === mId) : undefined;
+      const src = hitMotif
+        ? (sourcesById[hitMotif.sourceChartId] ?? (hitMotif.sourceChartId === primaryDoc.id ? primaryDoc : null))
+        : null;
+      const cIdx = doc.cells[pt.row]?.[pt.realCol] ?? 0;
+      const colDef = doc.palette[cIdx];
+      setHoverInfo({
+        row: pt.row,
+        realCol: pt.realCol,
+        displayRow: grid.rows - pt.row,
+        colorName: colDef?.name ?? 'Base yarn',
+        colorHex: colDef?.hex ?? layout.baseYarnHex,
+        motifLabel: hitMotif?.label,
+        scaleLabel: hitMotif ? formatMotifScaleDelta(hitMotif, src) : undefined,
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
     } else {
       setHoverInfo(null);
     }
@@ -997,13 +1086,23 @@ export function GarmentGridCanvas({
     }
   };
 
+  const loupeGridSize = LOUPE_RADIUS * 2 + 1;
+  const loupeLeft = hoverInfo
+    ? (typeof window !== 'undefined' && hoverInfo.clientX + 24 + loupeGridSize * LOUPE_CELL + 24 > window.innerWidth
+        ? hoverInfo.clientX - loupeGridSize * LOUPE_CELL - 32
+        : hoverInfo.clientX + 22)
+    : 0;
+  const loupeTop = hoverInfo
+    ? Math.max(12, Math.min(typeof window !== 'undefined' ? window.innerHeight - loupeGridSize * LOUPE_CELL - 64 : 600, hoverInfo.clientY - 70))
+    : 0;
+
   return (
-    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      {/* Compact floating canvas toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-cream/90 px-3 py-2 backdrop-blur">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-ink-soft tabular-nums">
-          <span className="font-semibold text-ink">
-            {grid.cols} st × {grid.rows} {layout.garment === 'beanie' ? 'rnds' : 'rows'}
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#f4f5f7]">
+      {/* Crisp white studio canvas toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e4e7ec] bg-white px-3.5 py-2">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-[#667085] tabular-nums">
+          <span className="font-semibold text-[#161e24]">
+            {grid.cols} st × {grid.rows} {garmentMode === 'beanie' || garmentMode === 'mittens' ? 'rnds' : 'rows'}
           </span>
           {constructionLabel && (
             <>
@@ -1018,24 +1117,24 @@ export function GarmentGridCanvas({
           {hoverInfo && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="text-ink">
-                {layout.garment === 'beanie' ? 'Rnd' : 'Row'} {hoverInfo.row}, St {hoverInfo.col}
-                {hoverInfo.motifLabel ? ` (${hoverInfo.motifLabel})` : ''}
+              <span className="font-medium text-[#161e24]">
+                {garmentMode === 'beanie' || garmentMode === 'mittens' ? 'Rnd' : 'Row'} {hoverInfo.displayRow}, St {hoverInfo.realCol + 1}
+                {hoverInfo.motifLabel ? ` · ${hoverInfo.motifLabel}` : ''}
+                {hoverInfo.scaleLabel ? ` (${hoverInfo.scaleLabel})` : ''}
               </span>
             </>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* Quick Front / Back Seam view switch (non-destructive BOR shift) */}
           {layout.wrapX && onPatchLayout && (
-            <div className="flex rounded-lg border border-line bg-paper p-0.5" role="group" aria-label="Center view">
+            <div className="flex rounded-lg bg-[#f2f4f7] p-0.5" role="group" aria-label="Center view">
               <button
                 type="button"
                 onClick={() => onPatchLayout({ borShiftCols: 0 })}
                 className={cn(
-                  'rounded-md px-2 py-1 text-[10.5px] font-semibold transition whitespace-nowrap',
-                  !isBackFocused && shiftCols === 0 ? 'bg-ink text-cream' : 'text-ink-soft hover:text-ink',
+                  'rounded-md px-2.5 py-1 text-[10.5px] font-semibold transition whitespace-nowrap',
+                  !isBackFocused && shiftCols === 0 ? 'bg-white text-[#161e24] shadow-sm' : 'text-[#667085] hover:text-[#161e24]',
                 )}
                 title="Keep Beginning of Round (back seam) at left/right edges"
               >
@@ -1045,8 +1144,8 @@ export function GarmentGridCanvas({
                 type="button"
                 onClick={() => onPatchLayout({ borShiftCols: Math.round(grid.cols / 2) })}
                 className={cn(
-                  'rounded-md px-2 py-1 text-[10.5px] font-semibold transition whitespace-nowrap',
-                  isBackFocused ? 'bg-coral text-white' : 'text-ink-soft hover:text-ink',
+                  'rounded-md px-2.5 py-1 text-[10.5px] font-semibold transition whitespace-nowrap',
+                  isBackFocused ? 'bg-[#161e24] text-white shadow-sm' : 'text-[#667085] hover:text-[#161e24]',
                 )}
                 title="Bring Beginning of Round (back seam) into the center to inspect wraps"
               >
@@ -1057,10 +1156,23 @@ export function GarmentGridCanvas({
 
           <button
             type="button"
+            onClick={() => setLoupeEnabled((v) => !v)}
+            className={cn(
+              'inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition whitespace-nowrap',
+              loupeEnabled ? 'border-[#161e24] bg-[#161e24] text-white' : 'border-[#e4e7ec] bg-white text-[#475467] hover:border-[#cfd4dc] hover:text-[#161e24]',
+            )}
+            aria-pressed={loupeEnabled}
+            title="Magnify stitches under your cursor (handy for large patterns)"
+          >
+            <Search className="h-3.5 w-3.5" /> Focus zoom
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowGuides((v) => !v)}
             className={cn(
               'inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition whitespace-nowrap',
-              showGuides ? 'border-teal bg-teal-soft text-teal-dark' : 'border-line bg-white text-ink-soft hover:text-ink',
+              showGuides ? 'border-teal/40 bg-teal-soft text-teal-dark' : 'border-[#e4e7ec] bg-white text-[#475467] hover:border-[#cfd4dc] hover:text-[#161e24]',
             )}
             aria-pressed={showGuides}
           >
@@ -1071,7 +1183,7 @@ export function GarmentGridCanvas({
             onClick={() => setShowSymbols((v) => !v)}
             className={cn(
               'inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition whitespace-nowrap',
-              showSymbols ? 'border-ink bg-ink text-cream' : 'border-line bg-white text-ink-soft hover:text-ink',
+              showSymbols ? 'border-[#161e24] bg-[#161e24] text-white' : 'border-[#e4e7ec] bg-white text-[#475467] hover:border-[#cfd4dc] hover:text-[#161e24]',
             )}
             aria-pressed={showSymbols}
             title="Show chart symbols when zoomed in"
@@ -1079,7 +1191,7 @@ export function GarmentGridCanvas({
             {showSymbols ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
             Symbols
           </button>
-          <div className="toolbar-group">
+          <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg bg-[#f2f4f7] p-0.5">
             <button
               type="button"
               onClick={() => setCellW((w) => Math.max(MIN_CELL_W, w - 2))}
@@ -1092,10 +1204,10 @@ export function GarmentGridCanvas({
             <button
               type="button"
               onClick={() => setCellW(computeFit())}
-              className="inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-ink tabular-nums hover:bg-white"
+              className="inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-[#161e24] tabular-nums hover:bg-white"
               title="Fit garment grid to canvas"
             >
-              <Maximize2 className="h-3 w-3 text-ink-soft" />
+              <Maximize2 className="h-3 w-3 text-[#667085]" />
               {cellW}px
             </button>
             <button
@@ -1111,10 +1223,18 @@ export function GarmentGridCanvas({
         </div>
       </div>
 
-      {/* Scrollable grid viewport */}
-      <div ref={viewportRef} className="editor-bg thin-scroll relative flex min-h-0 flex-1 overflow-auto p-5 sm:p-8">
+      {/* Scrollable neutral drafting viewport */}
+      <div
+        ref={viewportRef}
+        className="thin-scroll relative flex min-h-0 flex-1 overflow-auto p-5 sm:p-8"
+        style={{
+          backgroundColor: '#f4f5f7',
+          backgroundImage: 'radial-gradient(rgba(22, 30, 36, 0.08) 1px, transparent 1px)',
+          backgroundSize: '20px 20px',
+        }}
+      >
         <div className="m-auto flex flex-col items-start gap-2">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-ink-soft">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[#667085]">
             <span className="inline-flex items-center gap-1 font-medium">
               <Move className="h-3.5 w-3.5 text-coral" />
               Drag to move · Orange dot to resize
@@ -1125,13 +1245,25 @@ export function GarmentGridCanvas({
                 <span className="inline-flex items-center gap-1.5">
                   <span className="inline-block h-0.5 w-3 border-t-2 border-dashed border-[#c24c2b]" />
                   BOR / Back seam
-                  {shiftCols > 0 && <span className="tabular-nums text-coral-dark">(view shifted {shiftCols} st)</span>}
+                  {shiftCols > 0 && <span className="tabular-nums text-coral-dark">(shifted {shiftCols} st)</span>}
                 </span>
+              </>
+            )}
+            {cellW <= 8 && !loupeEnabled && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => setLoupeEnabled(true)}
+                  className="font-semibold text-teal-dark hover:underline"
+                >
+                  Enable focus zoom for small stitches
+                </button>
               </>
             )}
           </div>
 
-          <div className="overflow-hidden rounded-2xl border border-line-strong bg-cream shadow-pop">
+          <div className="overflow-hidden rounded-xl border border-[#d8dde5] bg-white shadow-[0_8px_28px_-14px_rgba(22,30,36,0.22)]">
             <canvas
               ref={canvasRef}
               style={{ width: boardW, height: boardH }}
@@ -1148,6 +1280,57 @@ export function GarmentGridCanvas({
           </div>
         </div>
       </div>
+
+      {/* Floating Hover Focus / Magnifier Loupe */}
+      {loupeEnabled && hoverInfo && !dragRef.current && (
+        <div
+          className="pointer-events-none fixed z-40 overflow-hidden rounded-xl border border-[#cfd4dc] bg-white p-1.5 shadow-[0_14px_34px_-12px_rgba(22,30,36,0.35)]"
+          style={{ left: loupeLeft, top: loupeTop }}
+        >
+          <div
+            className="grid overflow-hidden rounded-lg border border-[#e4e7ec]"
+            style={{
+              gridTemplateColumns: `repeat(${loupeGridSize}, ${LOUPE_CELL}px)`,
+              gridTemplateRows: `repeat(${loupeGridSize}, ${LOUPE_CELL}px)`,
+            }}
+          >
+            {Array.from({ length: loupeGridSize * loupeGridSize }, (_, idx) => {
+              const dr = Math.floor(idx / loupeGridSize) - LOUPE_RADIUS;
+              const dc = (idx % loupeGridSize) - LOUPE_RADIUS;
+              const r = hoverInfo.row + dr;
+              const rawC = hoverInfo.realCol + dc;
+              const inRows = r >= 0 && r < grid.rows;
+              const c = layout.wrapX ? mod(rawC, grid.cols) : rawC;
+              const inCols = c >= 0 && c < grid.cols;
+              const isCenter = dr === 0 && dc === 0;
+              const palIdx = inRows && inCols ? (doc.cells[r]?.[c] ?? -1) : -1;
+              const colDef = palIdx >= 0 ? doc.palette[palIdx] : null;
+              const bg = inRows && inCols ? (colDef?.hex ?? layout.baseYarnHex) : '#f4f5f7';
+              return (
+                <div
+                  key={idx}
+                  className={cn(
+                    'flex items-center justify-center border-[0.5px] border-black/10 text-[9px] font-bold',
+                    isCenter && 'z-10 ring-2 ring-[#e0603c] ring-inset',
+                  )}
+                  style={{ backgroundColor: bg, color: contrastText(bg) }}
+                >
+                  {showSymbols && palIdx > 0 && colDef?.symbol ? colDef.symbol : ''}
+                </div>
+              );
+            })}
+          </div>
+          <div className="mt-1.5 flex items-center justify-between gap-2 px-0.5 text-[10.5px] tabular-nums">
+            <span className="font-semibold text-[#161e24]">
+              {garmentMode === 'beanie' || garmentMode === 'mittens' ? 'Rnd' : 'Row'} {hoverInfo.displayRow}, St {hoverInfo.realCol + 1}
+            </span>
+            <span className="inline-flex items-center gap-1 truncate text-[#667085]">
+              <span className="h-2.5 w-2.5 shrink-0 rounded-sm border border-black/15" style={{ backgroundColor: hoverInfo.colorHex }} />
+              {hoverInfo.colorName}
+            </span>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

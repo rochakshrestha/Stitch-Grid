@@ -3,10 +3,37 @@ import { normalizeGauge } from './gauge.ts';
 import type { GaugeSpec } from './types.ts';
 import type { RibType } from './beanie.ts';
 
-export type GarmentType = 'beanie' | 'sweater';
+export type GarmentType = 'beanie' | 'sweater' | 'mittens' | 'free';
 export type GarmentYarnStyle = 'merino' | 'chunky' | 'mohair';
 export type GarmentPresetZone = 'custom' | 'center' | 'yoke' | 'hem' | 'band' | 'pocket';
 export type SweaterConstruction = 'drop' | 'raglan' | 'set-in' | 'yoke';
+
+export interface BaseYarnSwatch {
+  id: string;
+  label: string;
+  hex: string;
+}
+
+export const DEFAULT_BASE_YARN_SWATCHES: BaseYarnSwatch[] = [
+  { id: 'cream', label: 'Natural Cream', hex: '#f2ece1' },
+  { id: 'oatmeal', label: 'Oatmeal', hex: '#d8cab4' },
+  { id: 'sage', label: 'Sage', hex: '#b4c2b2' },
+  { id: 'slate', label: 'Slate Blue', hex: '#7a8ea3' },
+  { id: 'navy', label: 'Navy', hex: '#28364b' },
+  { id: 'charcoal', label: 'Charcoal', hex: '#34383e' },
+];
+
+export interface GarmentStripeBand {
+  id: string;
+  /** 0-based inclusive start row from top of grid. */
+  startRow: number;
+  /** 0-based inclusive end row from top of grid. */
+  endRow: number;
+  /** Fill yarn hex color (#rrggbb). */
+  hex: string;
+  /** Optional short label for the stripe or fill band. */
+  label: string;
+}
 
 export interface GarmentMotifItem {
   id: string;
@@ -33,6 +60,8 @@ export interface GarmentMotifItem {
   /** Optional flips. */
   flipX: boolean;
   flipY: boolean;
+  /** Non-destructive per-motif color overrides: source lowercase hex -> target lowercase hex or 'transparent'. */
+  colorMap: Record<string, string>;
 }
 
 export interface GarmentLayoutState {
@@ -66,9 +95,38 @@ export interface GarmentLayoutState {
   wrapX: boolean;
   /** Non-destructive horizontal view shift for Beginning of Round / seam inspection (columns). */
   borShiftCols: number;
+  /** Optional weight of the gauge swatch in grams for finished yarn weight estimation. */
+  swatchWeightG: number | null;
+  /** User-customizable list of base yarn swatches synced with the layout. */
+  baseYarnSwatches: BaseYarnSwatch[];
+  /** Background solid row fills / stripe bands painted underneath motifs. */
+  stripes: GarmentStripeBand[];
   motifs: GarmentMotifItem[];
   selectedMotifId: string | null;
 }
+
+export interface GarmentRecord {
+  id: string;
+  title: string;
+  state: GarmentLayoutState;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GarmentSummary {
+  id: string;
+  title: string;
+  garment: GarmentType;
+  baseYarnHex: string;
+  widthCm: number;
+  heightCm: number;
+  motifCount: number;
+  stripeCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const VALID_GARMENTS: GarmentType[] = ['beanie', 'sweater', 'mittens', 'free'];
 
 const VALID_YARN_STYLES: GarmentYarnStyle[] = ['merino', 'chunky', 'mohair'];
 const VALID_ZONES: GarmentPresetZone[] = ['custom', 'center', 'yoke', 'hem', 'band', 'pocket'];
@@ -99,28 +157,125 @@ function safeHex(value: unknown, fallback: string): string {
   return /^#[0-9a-f]{6}$/.test(trimmed) ? trimmed : fallback;
 }
 
+function normalizeGarmentType(value: unknown): GarmentType {
+  return (VALID_GARMENTS as string[]).includes(String(value)) ? (value as GarmentType) : 'beanie';
+}
+
+function normalizeSwatchWeight(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  return Math.round(Math.min(2000, n) * 10) / 10;
+}
+
+function normalizeBaseYarnSwatches(value: unknown): BaseYarnSwatch[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    return DEFAULT_BASE_YARN_SWATCHES.map((s) => ({ ...s }));
+  }
+  const clean: BaseYarnSwatch[] = [];
+  for (let i = 0; i < value.length && clean.length < 32; i++) {
+    const item = value[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.hex !== 'string') continue;
+    const trimmed = obj.hex.trim().toLowerCase();
+    if (!/^#[0-9a-f]{6}$/.test(trimmed)) continue;
+    if (clean.some((c) => c.hex === trimmed)) continue;
+    const label =
+      typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim().slice(0, 32) : trimmed.toUpperCase();
+    const id =
+      typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim().slice(0, 48) : `y-${trimmed.slice(1)}`;
+    clean.push({ id, label, hex: trimmed });
+  }
+  return clean.length > 0 ? clean : DEFAULT_BASE_YARN_SWATCHES.map((s) => ({ ...s }));
+}
+
 export function defaultGarmentLayout(opts?: {
   garment?: GarmentType;
   gauge?: GaugeSpec | null;
 }): GarmentLayoutState {
-  const garment: GarmentType = opts?.garment === 'sweater' ? 'sweater' : 'beanie';
+  const garment: GarmentType = normalizeGarmentType(opts?.garment);
   const gauge = opts?.gauge ? (normalizeGauge(opts.gauge) ?? DEFAULT_GARMENT_GAUGE) : DEFAULT_GARMENT_GAUGE;
+  const targetSize =
+    garment === 'beanie'
+      ? { widthCm: 54, heightCm: 22 }
+      : garment === 'sweater'
+        ? { widthCm: 52, heightCm: 62 }
+        : garment === 'mittens'
+          ? { widthCm: 21, heightCm: 21 }
+          : { widthCm: 40, heightCm: 40 };
+  const rib =
+    garment === 'beanie'
+      ? { type: '2x2' as const, rows: 10 }
+      : garment === 'sweater'
+        ? { type: '1x1' as const, rows: 12 }
+        : garment === 'mittens'
+          ? { type: '1x1' as const, rows: 8 }
+          : { type: '1x1' as const, rows: 0 };
   return {
     garment,
     baseYarnHex: '#f1e7d6',
     yarnStyle: 'merino',
     gauge: { ...gauge },
-    targetSize: garment === 'beanie' ? { widthCm: 54, heightCm: 22 } : { widthCm: 52, heightCm: 62 },
+    targetSize,
     gridOverrides: { cols: null, rows: null },
-    rib: { type: garment === 'beanie' ? '2x2' : '1x1', rows: garment === 'beanie' ? 10 : 12 },
+    rib,
     beanie: { crownWedges: 8, showCrownZone: true },
     sweater: { construction: 'drop', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
     floatThreshold: 5,
-    wrapX: garment === 'beanie',
+    wrapX: garment === 'beanie' || garment === 'mittens',
     borShiftCols: 0,
+    swatchWeightG: null,
+    baseYarnSwatches: DEFAULT_BASE_YARN_SWATCHES.map((s) => ({ ...s })),
+    stripes: [],
     motifs: [],
     selectedMotifId: null,
   };
+}
+
+function normalizeColorMap(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, string> = {};
+  const entries = Object.entries(raw as Record<string, unknown>);
+  let count = 0;
+  for (const [k, v] of entries) {
+    if (count >= 32) break;
+    const key = k.trim().toLowerCase();
+    if (!/^#[0-9a-f]{6}$/.test(key)) continue;
+    if (typeof v !== 'string') continue;
+    const val = v.trim().toLowerCase();
+    if (val === 'transparent' || /^#[0-9a-f]{6}$/.test(val)) {
+      if (val !== key) {
+        out[key] = val;
+        count++;
+      }
+    }
+  }
+  return out;
+}
+
+function normalizeStripes(raw: unknown): GarmentStripeBand[] {
+  if (!Array.isArray(raw)) return [];
+  const out: GarmentStripeBand[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < raw.length && out.length < 48; i++) {
+    const item = raw[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const hex = safeHex(obj.hex, '');
+    if (!hex) continue;
+    const r1 = clampInt(obj.startRow, 0, 0, 300);
+    const r2 = clampInt(obj.endRow, r1, 0, 300);
+    const startRow = Math.min(r1, r2);
+    const endRow = Math.max(r1, r2);
+    let id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim().slice(0, 64) : `stripe-${i + 1}`;
+    let suffix = 2;
+    while (seen.has(id)) id = `${id}-${suffix++}`;
+    seen.add(id);
+    const label = typeof obj.label === 'string' ? obj.label.trim().slice(0, 40) : '';
+    out.push({ id, startRow, endRow, hex, label });
+  }
+  return out;
 }
 
 function normalizeMotif(raw: unknown, index: number): GarmentMotifItem | null {
@@ -149,6 +304,7 @@ function normalizeMotif(raw: unknown, index: number): GarmentMotifItem | null {
     presetZone,
     flipX: obj.flipX === true,
     flipY: obj.flipY === true,
+    colorMap: normalizeColorMap(obj.colorMap),
   };
 }
 
@@ -161,7 +317,7 @@ export function normalizeGarmentLayout(input: unknown): GarmentLayoutState {
     throw new ChartError('garment layout must be an object.');
   }
   const raw = input as Record<string, unknown>;
-  const garment: GarmentType = raw.garment === 'sweater' ? 'sweater' : 'beanie';
+  const garment: GarmentType = normalizeGarmentType(raw.garment);
   const base = defaultGarmentLayout({ garment });
 
   const yarnStyle: GarmentYarnStyle = (VALID_YARN_STYLES as string[]).includes(String(raw.yarnStyle))
@@ -242,8 +398,11 @@ export function normalizeGarmentLayout(input: unknown): GarmentLayoutState {
     beanie,
     sweater,
     floatThreshold: clampInt(raw.floatThreshold, base.floatThreshold, 3, 15),
-    wrapX: typeof raw.wrapX === 'boolean' ? raw.wrapX : garment === 'beanie',
+    wrapX: typeof raw.wrapX === 'boolean' ? raw.wrapX : garment === 'beanie' || garment === 'mittens',
     borShiftCols: clampInt(raw.borShiftCols, 0, -300, 300),
+    swatchWeightG: normalizeSwatchWeight(raw.swatchWeightG),
+    baseYarnSwatches: normalizeBaseYarnSwatches(raw.baseYarnSwatches),
+    stripes: normalizeStripes(raw.stripes),
     motifs,
     selectedMotifId,
   };
