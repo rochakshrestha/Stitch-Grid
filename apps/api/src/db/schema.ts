@@ -1,5 +1,15 @@
 import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
-import type { ChartDoc, ChartLayer, ChartProgress, GarmentLayoutState, GaugeSpec, PaletteColor, PatternSettings } from '@stitchgrid/core';
+import type {
+  ChartDoc,
+  ChartLayer,
+  ChartProgress,
+  GarmentLayoutState,
+  GaugeSpec,
+  KnitSampleMetrics,
+  KnitShaderParams,
+  PaletteColor,
+  PatternSettings,
+} from '@stitchgrid/core';
 
 export const users = sqliteTable('users', {
   id: text('id').primaryKey(),
@@ -159,3 +169,25 @@ export const projectParts = sqliteTable('project_parts', {
 
 export type ProjectRow = typeof projects.$inferSelect;
 export type ProjectPartRow = typeof projectParts.$inferSelect;
+
+export const knitCalibrationSamples = sqliteTable('knit_calibration_samples', {
+  id: text('id').primaryKey(),
+  label: text('label').notNull(),
+  width: integer('width').notNull(),
+  height: integer('height').notNull(),
+  thumbnailDataUrl: text('thumbnail_data_url').notNull(),
+  metrics: text('metrics', { mode: 'json' }).$type<KnitSampleMetrics>().notNull(),
+  derivedParams: text('derived_params', { mode: 'json' }).$type<KnitShaderParams>().notNull(),
+  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+  createdAt: text('created_at').notNull(),
+});
+
+export const knitCalibrationProfiles = sqliteTable('knit_calibration_profiles', {
+  id: text('id').primaryKey(),
+  mode: text('mode').notNull().default('default'),
+  params: text('params', { mode: 'json' }).$type<KnitShaderParams>().notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export type KnitCalibrationSampleRow = typeof knitCalibrationSamples.$inferSelect;
+export type KnitCalibrationProfileRow = typeof knitCalibrationProfiles.$inferSelect;

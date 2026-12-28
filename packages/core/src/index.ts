@@ -6,6 +6,7 @@ export * from './pattern.ts';
 export * from './qr.ts';
 export * from './progress.ts';
 export * from './garment.ts';
+export * from './knitCalibration.ts';
 export * from './instructions.ts';
 export * from './numbering.ts';
 export * from './pages.ts';

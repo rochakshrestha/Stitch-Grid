@@ -1,4 +1,9 @@
-import type { ChartRecord } from '@stitchgrid/core';
+import {
+  DEFAULT_KNIT_SHADER_PARAMS,
+  clampKnitShaderParams,
+  type ChartRecord,
+  type KnitShaderParams,
+} from '@stitchgrid/core';
 
 export const KNIT_BASE_YARN = '#efe5d3';
 
@@ -35,8 +40,49 @@ export const YARN_STYLE_LABELS: Record<YarnStyle, { label: string; desc: string 
   mohair: { label: 'Mohair', desc: 'Brushed alpaca-mohair with luminous fuzzy halo' },
 };
 
-/** Classic stockinette stitch aspect ratio (real knit stitches are wider than tall). */
-export const STITCH_ASPECT = 1.2;
+/** Classic stockinette stitch width / height ratio (real knitted V-columns are taller than wide). */
+export const STITCH_ASPECT = 0.82;
+
+/**
+ * Photo-calibrated 1×1 rib shader parameters (tuned from real folded beanie macro photos
+ * IMG_3597–IMG_3605). Exportable as plain JSON so the same look can be reused in other apps.
+ */
+export interface RibShaderParams {
+  /** Horizontal compression of raised knit V-columns inside each rib column (narrower = tighter sculpted rib). */
+  ridgeWidthRatio: number;
+  /** Depth of recessed same-hue purl shadow troughs between raised knit columns (0..1). */
+  valleyDepth: number;
+  /** Side-wall ambient occlusion cast by each raised knit column onto adjacent purl grooves (0..1). */
+  wallAo: number;
+  /** Warm upper-left directional crest sheen along each protruding rib ridge (0..0.4). */
+  crestHighlight: number;
+  /** Subtle organic vertical tension breathing along each column (0..0.06). */
+  tensionJitter: number;
+  /** Gentle diagonal ply asymmetry matching real S/Z-spun wool ribs (0..0.15). */
+  twistSkew: number;
+  /** Bottom folded edge rounding & pillowy cast-on shadow strength (0..0.6). */
+  foldShadow: number;
+  /** Brushed wool fiber micro-grain opacity across the rib surface (0..1). */
+  grainAlpha: number;
+  /** Extra slight yarn lightening on raised knit ridges vs recessed valleys. */
+  ridgeLift: number;
+}
+
+export const DEFAULT_RIB_CALIBRATION: RibShaderParams = {
+  ridgeWidthRatio: 1.06,
+  valleyDepth: 0.78,
+  wallAo: 0.68,
+  crestHighlight: 0.17,
+  tensionJitter: 0.028,
+  twistSkew: 0.075,
+  foldShadow: 0.36,
+  grainAlpha: 0.74,
+  ridgeLift: 0.09,
+};
+
+export function getActiveRibCalibration(): RibShaderParams {
+  return DEFAULT_RIB_CALIBRATION;
+}
 
 export function hexToRgb(hex: string): [number, number, number] {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
@@ -55,6 +101,22 @@ export function mixHex(a: string, b: string, t: number): string {
   const [r1, g1, b1] = hexToRgb(a);
   const [r2, g2, b2] = hexToRgb(b);
   return rgbToHex(r1 + (r2 - r1) * t, g1 + (g2 - g1) * t, b1 + (b2 - b1) * t);
+}
+
+/**
+ * Deepen a yarn color while preserving its hue (real wool shadows stay blue on blue,
+ * warm taupe on cream, ochre on yellow — never muddy brown-black).
+ */
+function deepenYarn(hex: string, amount: number): string {
+  const t = Math.max(0, Math.min(0.95, amount));
+  const [r, g, b] = hexToRgb(hex);
+  const scale = 1 - t * 0.78;
+  // Tiny cool ambient fill keeps shadows clean and velvety like daylight wool
+  return rgbToHex(
+    r * scale * 0.94 + 12 * t * 0.25,
+    g * scale * 0.93 + 12 * t * 0.25,
+    b * scale * 0.96 + 18 * t * 0.25,
+  );
 }
 
 /** Perceptual relative luminance (0..1). */
@@ -125,56 +187,114 @@ interface StyleParams {
   rimSheen: number; // Velvety wool grazing backscatter
   heatherAmount: number;
   jitter: number;
+  valleyDarkness: number;
+  colorworkBleed: number;
+  stitchAspect: number;
 }
 
-function getStyleParams(style: YarnStyle): StyleParams {
+let activeCalibration: KnitShaderParams | null = null;
+let calibrationVersion = 0;
+const calibrationListeners = new Set<() => void>();
+
+export function getActiveKnitCalibration(): KnitShaderParams {
+  return activeCalibration ?? DEFAULT_KNIT_SHADER_PARAMS;
+}
+
+export function getActiveStitchAspect(): number {
+  return (activeCalibration ?? DEFAULT_KNIT_SHADER_PARAMS).stitchAspect || STITCH_ASPECT;
+}
+
+export function getKnitCalibrationVersion(): number {
+  return calibrationVersion;
+}
+
+export function subscribeKnitCalibration(listener: () => void): () => void {
+  calibrationListeners.add(listener);
+  return () => {
+    calibrationListeners.delete(listener);
+  };
+}
+
+function calibrationKey(params: KnitShaderParams): string {
+  return [
+    params.legRadius,
+    params.plyCount,
+    params.plyRadiusScale,
+    params.orbitScale,
+    params.fuzzCount,
+    params.fuzzLength,
+    params.fuzzAlpha,
+    params.aoStrength,
+    params.highlightStrength,
+    params.rimSheen,
+    params.heatherAmount,
+    params.jitter,
+    params.valleyDarkness,
+    params.colorworkBleed,
+    params.stitchAspect,
+  ]
+    .map((n) => Math.round(n * 1000))
+    .join(',');
+}
+
+/**
+ * Apply or clear the global photo-calibrated stockinette shader parameters.
+ * Invalidates cached stitch sprites so live knit previews refresh immediately.
+ */
+export function setActiveKnitCalibration(params: KnitShaderParams | null): void {
+  const next = params ? clampKnitShaderParams(params) : null;
+  const prevKey = activeCalibration ? calibrationKey(activeCalibration) : 'default';
+  const nextKey = next ? calibrationKey(next) : 'default';
+  if (prevKey === nextKey) return;
+  activeCalibration = next;
+  calibrationVersion++;
+  spriteCache.clear();
+  purlCache.clear();
+  for (const fn of calibrationListeners) fn();
+}
+
+function getStyleParams(style: YarnStyle, override?: KnitShaderParams): StyleParams {
+  const base = override ? clampKnitShaderParams(override) : getActiveKnitCalibration();
   switch (style) {
     case 'chunky':
       return {
-        legRadius: 0.285,
-        plyCount: 1.55,
-        plyRadiusScale: 0.54,
-        orbitScale: 0.56,
-        fuzzCount: 22,
-        fuzzLength: 0.21,
-        fuzzAlpha: 0.34,
-        aoStrength: 0.68,
-        highlightStrength: 0.26,
-        rimSheen: 0.28,
-        heatherAmount: 0.06,
-        jitter: 0.02,
+        legRadius: Math.min(0.36, base.legRadius * 1.13),
+        plyCount: Math.max(0.8, base.plyCount * 0.8),
+        plyRadiusScale: Math.min(0.68, base.plyRadiusScale * 1.04),
+        orbitScale: Math.min(0.75, base.orbitScale * 1.04),
+        fuzzCount: Math.min(70, Math.round(base.fuzzCount * 1.22)),
+        fuzzLength: Math.min(0.5, base.fuzzLength * 1.3),
+        fuzzAlpha: Math.min(0.6, base.fuzzAlpha * 1.2),
+        aoStrength: Math.min(0.9, base.aoStrength * 1.15),
+        highlightStrength: Math.min(0.55, base.highlightStrength * 1.08),
+        rimSheen: Math.min(0.6, base.rimSheen * 0.88),
+        heatherAmount: Math.min(0.14, base.heatherAmount * 1.18),
+        jitter: Math.min(0.045, base.jitter * 1.3),
+        valleyDarkness: Math.min(0.85, base.valleyDarkness * 1.05),
+        colorworkBleed: Math.min(0.55, base.colorworkBleed * 1.15),
+        stitchAspect: base.stitchAspect,
       };
     case 'mohair':
       return {
-        legRadius: 0.262,
-        plyCount: 1.45,
-        plyRadiusScale: 0.56,
-        orbitScale: 0.44,
-        fuzzCount: 56,
-        fuzzLength: 0.44,
-        fuzzAlpha: 0.46,
-        aoStrength: 0.46,
-        highlightStrength: 0.2,
-        rimSheen: 0.42,
-        heatherAmount: 0.08,
-        jitter: 0.026,
+        legRadius: Math.min(0.36, base.legRadius * 1.04),
+        plyCount: Math.max(0.8, base.plyCount * 0.74),
+        plyRadiusScale: Math.min(0.68, base.plyRadiusScale * 1.08),
+        orbitScale: Math.max(0.28, base.orbitScale * 0.82),
+        fuzzCount: Math.min(70, Math.max(36, Math.round(base.fuzzCount * 2.5))),
+        fuzzLength: Math.min(0.5, Math.max(0.28, base.fuzzLength * 2.2)),
+        fuzzAlpha: Math.min(0.6, Math.max(0.34, base.fuzzAlpha * 1.5)),
+        aoStrength: Math.max(0.15, base.aoStrength * 0.8),
+        highlightStrength: Math.max(0.05, base.highlightStrength * 0.84),
+        rimSheen: Math.min(0.6, base.rimSheen * 1.3),
+        heatherAmount: Math.min(0.14, base.heatherAmount * 1.5),
+        jitter: Math.min(0.045, base.jitter * 1.65),
+        valleyDarkness: Math.max(0.1, base.valleyDarkness * 0.82),
+        colorworkBleed: Math.min(0.55, Math.max(0.28, base.colorworkBleed * 1.65)),
+        stitchAspect: base.stitchAspect,
       };
     case 'merino':
     default:
-      return {
-        legRadius: 0.252,
-        plyCount: 1.95,
-        plyRadiusScale: 0.52,
-        orbitScale: 0.54,
-        fuzzCount: 18,
-        fuzzLength: 0.16,
-        fuzzAlpha: 0.28,
-        aoStrength: 0.58,
-        highlightStrength: 0.24,
-        rimSheen: 0.32,
-        heatherAmount: 0.05,
-        jitter: 0.015,
-      };
+      return { ...base };
   }
 }
 
@@ -202,10 +322,10 @@ function heatherTint(baseHex: string, rand: () => number, amount: number): strin
 }
 
 /**
- * Draw one photorealistic 3-STRAND 3D BRAIDED HELICAL WOOL YARN leg along a cubic Bézier curve.
- * Each of the 3 plies orbits in 3D `(x, y, z)`, is depth-sorted back-to-front, shaded with
- * wrapped matte wool Lambertian lighting + grazing fiber rim sheen + inter-ply crevice AO,
- * and overlaid with helical spun filaments + wispy wool halo fibers.
+ * Draw one crisp, plump, twisted wool yarn leg along a cubic Bézier curve.
+ * Uses a smooth tapered capsule clip (zero beaded blobs or smeared shadow halos),
+ * cylindrical matte wool shading, opposite-angled diagonal spun-ply creases
+ * (matching real stockinette rope twist in IMG_3594), micro-filaments, and soft wool wisps.
  */
 function drawHelicalYarnLeg(
   ctx: CanvasRenderingContext2D,
@@ -215,289 +335,72 @@ function drawHelicalYarnLeg(
   style: YarnStyle,
   side: -1 | 1,
   rand: () => number,
+  overrideParams?: KnitShaderParams,
 ) {
-  const params = getStyleParams(style);
+  const params = getStyleParams(style, overrideParams);
   const lum = luminance(yarnHex);
-  const darkBoost = 0.66 + lum * 0.52;
-  const crevice = mixHex(yarnHex, SHADOW_COLOR, Math.min(0.88, 0.74 * darkBoost + 0.12));
-  const deepShade = mixHex(yarnHex, SHADOW_COLOR, Math.min(0.76, 0.54 * darkBoost + 0.12));
-  const midShade = mixHex(yarnHex, SHADOW_COLOR, Math.min(0.45, 0.25 * darkBoost));
+  const crevice = deepenYarn(yarnHex, Math.min(0.84, 0.56 + lum * 0.14));
+  const deepShade = deepenYarn(yarnHex, Math.min(0.68, 0.38 + lum * 0.12));
+  const midShade = deepenYarn(yarnHex, Math.min(0.42, 0.18 + lum * 0.08));
   const bodyTone = yarnHex;
-  const litTone = mixHex(yarnHex, WARM_LIGHT, params.highlightStrength * (1.08 - lum * 0.44) + 0.08);
-  const rimTone = mixHex(yarnHex, WARM_LIGHT, params.rimSheen * (1.1 - lum * 0.35) + 0.16);
+  const litTone = mixHex(yarnHex, WARM_LIGHT, params.highlightStrength * (0.95 - lum * 0.38) + 0.06);
+  const rimTone = mixHex(yarnHex, WARM_LIGHT, params.rimSheen * (1.0 - lum * 0.34) + 0.11);
 
   const [x0, y0, x1, y1, x2, y2, x3, y3] = curve;
-  // Natural slight spinning slub thickness variation
-  const rLeg = pw * params.legRadius * (0.94 + rand() * 0.12);
+  // Crisp narrow leg half-width so two legs + center V-cleft + column trenches read clearly at every zoom!
+  const legHW = pw * (style === 'chunky' ? 0.175 : 0.152) * (0.95 + rand() * 0.1);
+  const steps = Math.max(14, Math.min(44, Math.round(pw * 1.1)));
   const slubPhase = rand() * Math.PI * 2;
-  const twistPhase = rand() * Math.PI * 2;
-  // Opposite apparent twist direction on left vs right leg of a stockinette V
-  const twistDir = side === -1 ? 1 : -1;
-  const twistFreq = params.plyCount * Math.PI * 2 * twistDir;
-  const steps = Math.max(18, Math.min(40, Math.round(pw * 1.15)));
+  const twistOffset = rand() * Math.PI;
+  const samples: Array<{ x: number; y: number; tx: number; ty: number; nx: number; ny: number; hw: number; t: number }> = [];
 
-  // 1) Broad soft cast shadow nestled into the knit valley beneath this leg
-  ctx.save();
-  ctx.lineCap = 'round';
-  ctx.strokeStyle = rgba(crevice, 0.46 * params.aoStrength + 0.1);
-  ctx.lineWidth = rLeg * 2.55;
-  ctx.beginPath();
-  ctx.moveTo(x0 + pw * 0.025, y0 + pw * 0.04);
-  ctx.bezierCurveTo(
-    x1 + pw * 0.03,
-    y1 + pw * 0.045,
-    x2 + pw * 0.03,
-    y2 + pw * 0.045,
-    x3 + pw * 0.025,
-    y3 + pw * 0.04,
-  );
-  ctx.stroke();
-
-  // Tighter dark contact AO directly under the yarn body
-  ctx.strokeStyle = rgba(crevice, 0.62 * params.aoStrength + 0.14);
-  ctx.lineWidth = rLeg * 2.08;
-  ctx.beginPath();
-  ctx.moveTo(x0 + pw * 0.012, y0 + pw * 0.022);
-  ctx.bezierCurveTo(
-    x1 + pw * 0.014,
-    y1 + pw * 0.026,
-    x2 + pw * 0.014,
-    y2 + pw * 0.026,
-    x3 + pw * 0.012,
-    y3 + pw * 0.022,
-  );
-  ctx.stroke();
-  ctx.restore();
-
-  // 2) Back halo wool fibers (curving naturally out into neighboring dark valleys)
-  ctx.save();
-  ctx.lineCap = 'round';
-  for (let f = 0; f < params.fuzzCount; f++) {
-    const t = 0.05 + rand() * 0.9;
-    const pt = cubicBezier(x0, y0, x1, y1, x2, y2, x3, y3, t);
-    const outSide = rand() > 0.3 ? side : -side;
-    const startX = pt.x + pt.nx * outSide * rLeg * (0.5 + rand() * 0.38);
-    const startY = pt.y + pt.ny * outSide * rLeg * (0.5 + rand() * 0.38);
-    const len = pw * params.fuzzLength * (0.4 + rand() * 1.05);
-    const ang = Math.atan2(pt.ny * outSide, pt.nx * outSide) + (rand() - 0.5) * 1.5;
-    const bend = (rand() - 0.5) * 1.05;
-    const endX = startX + Math.cos(ang) * len;
-    const endY = startY + Math.sin(ang) * len;
-    const cx = startX + Math.cos(ang + bend) * len * 0.55;
-    const cy = startY + Math.sin(ang + bend) * len * 0.55;
-    // Slight backlit shimmer on upper-left wool fibers
-    const backlit = outSide === -1 || pt.ny < -0.2;
-    const col = backlit ? rimTone : rand() > 0.45 ? bodyTone : midShade;
-    ctx.strokeStyle = rgba(col, params.fuzzAlpha * (backlit ? 1.15 : 0.72) * (0.48 + rand() * 0.7));
-    ctx.lineWidth = Math.max(0.45, pw * (style === 'mohair' ? 0.022 : 0.015) * (0.65 + rand() * 0.75));
-    ctx.beginPath();
-    ctx.moveTo(startX, startY);
-    ctx.quadraticCurveTo(cx, cy, endX, endY);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // 3) Deep inner yarn core preventing any gap inside the twist
-  ctx.save();
-  ctx.lineCap = 'round';
-  ctx.strokeStyle = deepShade;
-  ctx.lineWidth = rLeg * 1.72;
-  ctx.beginPath();
-  ctx.moveTo(x0, y0);
-  ctx.bezierCurveTo(x1, y1, x2, y2, x3, y3);
-  ctx.stroke();
-  ctx.restore();
-
-  // 4) TRUE 3-STRAND 3D HELICAL PLY TUBES (depth-sorted back-to-front!)
-  // Precompute sample points along the Bézier curve for all 3 orbiting strands
-  interface PlySeg {
-    px: number;
-    py: number;
-    nx: number;
-    ny: number;
-    z: number; // -1 back .. +1 front
-    r: number;
-    t: number;
-    ply: number;
-    angle: number;
-    archAO: number;
-    cosTheta: number;
-    nx3: number;
-    ny3: number;
-    nz3: number;
-  }
-
-  // Slight organic per-ply shade variation (subtle twisted heather feel)
-  const plyTint = [
-    yarnHex,
-    mixHex(yarnHex, WARM_LIGHT, 0.045 * (1 - lum * 0.4)),
-    mixHex(yarnHex, SHADOW_COLOR, 0.05 * (0.6 + lum * 0.5)),
-  ];
-
-  // Collect overlapping short segments per step so plies genuinely weave over/under each other
-  const segments: PlySeg[] = [];
   for (let s = 0; s <= steps; s++) {
     const t = s / steps;
     const pt = cubicBezier(x0, y0, x1, y1, x2, y2, x3, y3, t);
-    const archAO = Math.sin(t * Math.PI); // 0 tucked under row above/below, 1 plump belly
-    const slub = 1 + 0.075 * Math.sin(t * Math.PI * 3.1 + slubPhase);
-    const rLocal = rLeg * slub * (0.86 + 0.16 * archAO);
-    const orbitR = rLocal * params.orbitScale;
-    const plyR = rLocal * params.plyRadiusScale;
-
-    for (let ply = 0; ply < 3; ply++) {
-      const theta = t * twistFreq + twistPhase + ply * ((Math.PI * 2) / 3);
-      const cosT = Math.cos(theta);
-      const sinT = Math.sin(theta); // depth z
-      const px = pt.x + pt.nx * (cosT * orbitR);
-      const py = pt.y + pt.ny * (cosT * orbitR);
-
-      // Approximate 3D surface normal pointing outward from the strand helix
-      const nx3 = pt.nx * cosT * 0.85 - 0.18 * (side === -1 ? 1 : -1);
-      const ny3 = pt.ny * cosT * 0.85 - 0.28 * (1 - Math.abs(sinT) * 0.3);
-      const nz3 = Math.max(0.1, 0.55 + sinT * 0.45);
-      const nLen = Math.hypot(nx3, ny3, nz3) || 1;
-
-      segments.push({
-        px,
-        py,
-        nx: pt.nx,
-        ny: pt.ny,
-        z: sinT,
-        r: plyR,
-        t,
-        ply,
-        angle: Math.atan2(pt.ty, pt.tx) + (twistDir * 0.42 * (0.45 + 0.55 * Math.abs(sinT))),
-        archAO,
-        cosTheta: cosT,
-        nx3: nx3 / nLen,
-        ny3: ny3 / nLen,
-        nz3: nz3 / nLen,
-      });
-    }
+    // Natural stockinette taper: slightly tucked at top, plump upper belly, tapered sharp V-tip at bottom
+    const arch = 0.78 + 0.3 * Math.sin(t * Math.PI * 0.92 + 0.12);
+    const tipTaper = t > 0.72 ? 1 - (t - 0.72) * 0.85 : 1;
+    const slub = 1 + 0.045 * Math.sin(t * Math.PI * 2.8 + slubPhase);
+    samples.push({ ...pt, hw: legHW * arch * tipTaper * slub, t });
   }
 
-  // Sort back-to-front so front plies cleanly occlude rear plies and cast crisp helical crevices!
-  segments.sort((a, b) => a.z - b.z);
-
-  // Studio softbox key light from upper-left-front
-  const lx = -0.56;
-  const ly = -0.62;
-  const lz = 0.55;
-
-  for (let i = 0; i < segments.length; i++) {
-    const seg = segments[i]!;
-    const pBase = plyTint[seg.ply]!;
-    const depthFactor = seg.z * 0.5 + 0.5; // 0 rear .. 1 front
-
-    // Wrapped matte wool Lambertian shading (soft rolloff, never harsh plastic specularity)
-    const ndl = seg.nx3 * lx + seg.ny3 * ly + seg.nz3 * lz;
-    const wrapped = Math.max(0, Math.min(1, (ndl + 0.62) / 1.48));
-    // Deepen tucked top/bottom ends where the yarn dives under adjacent loops
-    const endOcclusion = 1 - Math.pow(1 - seg.archAO, 1.75) * params.aoStrength * 0.88;
-    // Slight crease darkening right where one ply tucks beneath another
-    const tuckAO = 0.58 + 0.42 * depthFactor;
-    const shadeVal = Math.max(0, Math.min(1, wrapped * tuckAO * endOcclusion));
-
-    let fillCol: string;
-    if (shadeVal < 0.34) fillCol = mixHex(crevice, deepShade, shadeVal / 0.34);
-    else if (shadeVal < 0.62) fillCol = mixHex(deepShade, pBase, (shadeVal - 0.34) / 0.28);
-    else fillCol = mixHex(pBase, litTone, (shadeVal - 0.62) / 0.38);
-
-    // Draw dark inter-ply shadow halo underneath front-facing plies
-    ctx.save();
-    ctx.translate(seg.px, seg.py);
-    ctx.rotate(seg.angle);
-    if (seg.z > -0.15) {
-      ctx.fillStyle = rgba(crevice, (0.28 + 0.22 * depthFactor) * params.aoStrength);
-      ctx.beginPath();
-      ctx.ellipse(0.6, 0.9, seg.r * 1.24, seg.r * 1.12, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Main plump cylindrical wool ply segment
-    ctx.fillStyle = fillCol;
+  const traceCapsule = (offsetX = 0, offsetY = 0, widthScale = 1) => {
     ctx.beginPath();
-    ctx.ellipse(0, 0, seg.r * 1.14, seg.r * 0.96, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Soft velvety wool sheen (broad low-opacity matte crown — never sharp specular dot)
-    if (shadeVal > 0.52 && seg.z > 0.05 && pw >= 12) {
-      const sheenAlpha = Math.min(0.45, (shadeVal - 0.48) * 0.85 * seg.archAO);
-      ctx.fillStyle = rgba(rimTone, sheenAlpha);
-      ctx.beginPath();
-      ctx.ellipse(-seg.r * 0.14, -seg.r * 0.16, seg.r * 0.68, seg.r * 0.44, -0.25, 0, Math.PI * 2);
-      ctx.fill();
+    for (let i = 0; i <= steps; i++) {
+      const p = samples[i]!;
+      const px = p.x + offsetX + p.nx * p.hw * widthScale;
+      const py = p.y + offsetY + p.ny * p.hw * widthScale;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
     }
-    ctx.restore();
-  }
+    for (let i = steps; i >= 0; i--) {
+      const p = samples[i]!;
+      ctx.lineTo(p.x + offsetX - p.nx * p.hw * widthScale, p.y + offsetY - p.ny * p.hw * widthScale);
+    }
+    ctx.closePath();
+  };
 
-  // 5) Helical spun micro-filaments tracing along each individual ply strand (insane 6× macro detail!)
-  if (pw >= 13) {
+  // 1) Back halo wisps (delicate stray wool fibers peeking into adjacent seams / contrasting colors)
+  const backFuzz = Math.max(0, Math.min(20, Math.round(params.fuzzCount * (style === 'mohair' ? 0.9 : 0.34))));
+  if (backFuzz > 0 && pw >= 11) {
     ctx.save();
     ctx.lineCap = 'round';
-    const fibersPerPly = style === 'mohair' ? 5 : 4;
-    for (let ply = 0; ply < 3; ply++) {
-      for (let fl = 0; fl < fibersPerPly; fl++) {
-        const radialOff = ((fl / Math.max(1, fibersPerPly - 1)) - 0.5) * 0.88;
-        const isLight = fl % 2 === 0;
-        const fCol = isLight ? rimTone : crevice;
-        ctx.strokeStyle = rgba(fCol, isLight ? 0.28 : 0.24);
-        ctx.lineWidth = Math.max(0.42, pw * (style === 'mohair' ? 0.017 : 0.013));
-
-        let drawing = false;
-        ctx.beginPath();
-        const fSteps = Math.max(16, Math.round(steps * 0.9));
-        for (let s = 0; s <= fSteps; s++) {
-          const t = s / fSteps;
-          const theta = t * twistFreq + twistPhase + ply * ((Math.PI * 2) / 3);
-          const sinT = Math.sin(theta);
-          // Only trace filaments on the camera-facing front side of each ply!
-          if (sinT < 0.08) {
-            drawing = false;
-            continue;
-          }
-          const pt = cubicBezier(x0, y0, x1, y1, x2, y2, x3, y3, t);
-          const archAO = Math.sin(t * Math.PI);
-          const rLocal = rLeg * (0.86 + 0.16 * archAO);
-          const orbitR = rLocal * params.orbitScale;
-          const plyR = rLocal * params.plyRadiusScale;
-          const off = Math.cos(theta) * orbitR + radialOff * plyR;
-          const fx = pt.x + pt.nx * off;
-          const fy = pt.y + pt.ny * off;
-          if (!drawing) {
-            ctx.moveTo(fx, fy);
-            drawing = true;
-          } else {
-            ctx.lineTo(fx, fy);
-          }
-        }
-        ctx.stroke();
-      }
-    }
-    ctx.restore();
-  }
-
-  // 6) Crisp delicate stray wool wisps crossing the front silhouette of the yarn
-  if (style === 'mohair' || pw >= 18) {
-    ctx.save();
-    ctx.lineCap = 'round';
-    const wisps = style === 'mohair' ? 14 : 4;
-    for (let i = 0; i < wisps; i++) {
-      const t = 0.12 + rand() * 0.76;
-      const pt = cubicBezier(x0, y0, x1, y1, x2, y2, x3, y3, t);
-      const outSide = rand() > 0.42 ? side : -side;
-      const ang = Math.atan2(pt.ny * outSide, pt.nx * outSide) + (rand() - 0.5) * 1.2;
-      const len = pw * (style === 'mohair' ? 0.34 : 0.14) * (0.5 + rand() * 0.9);
-      const sx = pt.x + pt.nx * outSide * rLeg * (0.28 + rand() * 0.4);
-      const sy = pt.y + pt.ny * outSide * rLeg * (0.28 + rand() * 0.4);
-      ctx.strokeStyle = rgba(rimTone, style === 'mohair' ? 0.42 : 0.22);
-      ctx.lineWidth = Math.max(0.4, pw * 0.012);
+    for (let f = 0; f < backFuzz; f++) {
+      const idx = 1 + Math.floor(rand() * Math.max(1, steps - 2));
+      const p = samples[idx]!;
+      const outSide = rand() > 0.38 ? side : -side;
+      const sx = p.x + p.nx * outSide * p.hw * (0.65 + rand() * 0.25);
+      const sy = p.y + p.ny * outSide * p.hw * (0.65 + rand() * 0.25);
+      const ang = Math.atan2(p.ny * outSide, p.nx * outSide) + (rand() - 0.5) * 1.45;
+      const len = pw * params.fuzzLength * (0.4 + rand() * 0.9);
+      const bend = (rand() - 0.5) * 1.1;
+      ctx.strokeStyle = rgba(outSide === -1 ? rimTone : bodyTone, Math.min(0.45, params.fuzzAlpha * (0.55 + rand() * 0.55)));
+      ctx.lineWidth = Math.max(0.42, pw * (style === 'mohair' ? 0.02 : 0.013));
       ctx.beginPath();
       ctx.moveTo(sx, sy);
       ctx.quadraticCurveTo(
-        sx + Math.cos(ang + 0.4) * len * 0.55,
-        sy + Math.sin(ang + 0.4) * len * 0.55,
+        sx + Math.cos(ang + bend) * len * 0.55,
+        sy + Math.sin(ang + bend) * len * 0.55,
         sx + Math.cos(ang) * len,
         sy + Math.sin(ang) * len,
       );
@@ -505,6 +408,134 @@ function drawHelicalYarnLeg(
     }
     ctx.restore();
   }
+
+  // 2) Tight local contact shadow directly beneath this leg (never smears across the stitch!)
+  ctx.save();
+  traceCapsule(pw * 0.025, pw * 0.038, 1.1);
+  ctx.fillStyle = rgba(crevice, 0.42 * params.aoStrength + 0.14);
+  ctx.fill();
+  ctx.restore();
+
+  // 3) Smooth tapered cylindrical yarn body (clipped so shading & twist grooves stay razor sharp!)
+  ctx.save();
+  traceCapsule(0, 0, 1);
+  ctx.fillStyle = midShade;
+  ctx.fill();
+  ctx.clip();
+
+  // Cross-tube matte cylindrical shading: consistent upper-left daylight on BOTH legs!
+  // For vertical legs running top→bottom, +n points LEFT (lit side) and -n points RIGHT (shadow side).
+  const isHorizontal = Math.abs(x3 - x0) > Math.abs(y3 - y0) * 1.4;
+  const lightSign = isHorizontal ? -1 : 1;
+  const ribbons: Array<{ frac: number; width: number; color: string; alpha: number }> = [
+    { frac: -0.76 * lightSign, width: 0.62, color: deepShade, alpha: 0.78 },
+    { frac: 0.76 * lightSign, width: 0.56, color: midShade, alpha: 0.55 },
+    { frac: -0.26 * lightSign, width: 0.88, color: bodyTone, alpha: 0.94 },
+    { frac: 0.18 * lightSign, width: 0.92, color: bodyTone, alpha: 0.98 },
+    { frac: 0.28 * lightSign, width: 0.56, color: litTone, alpha: 0.84 },
+    { frac: 0.42 * lightSign, width: 0.26, color: rimTone, alpha: 0.46 },
+  ];
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  for (const rib of ribbons) {
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const p = samples[i]!;
+      const rx = p.x + p.nx * p.hw * rib.frac;
+      const ry = p.y + p.ny * p.hw * rib.frac;
+      if (i === 0) ctx.moveTo(rx, ry);
+      else ctx.lineTo(rx, ry);
+    }
+    ctx.strokeStyle = rgba(rib.color, rib.alpha);
+    ctx.lineWidth = legHW * rib.width;
+    ctx.stroke();
+  }
+
+  // 4) Soft diagonal spun-ply twist ridges wrapping across the leg (opposite slope on left vs right leg!)
+  const twistCount = Math.max(2, Math.min(5, Math.round(params.plyCount * 1.85 + 0.5)));
+  const slant = side === -1 ? 1 : -1;
+  ctx.lineCap = 'round';
+  for (let k = 0; k < twistCount + 1; k++) {
+    const tCenter = (k + 0.28 + 0.12 * Math.sin(twistOffset + k * 1.7)) / (twistCount + 0.3);
+    const idx = Math.max(1, Math.min(steps - 1, Math.round(tCenter * steps)));
+    const p = samples[idx]!;
+    const skew = p.hw * 0.68 * slant;
+
+    // Soft inter-ply twist groove
+    ctx.strokeStyle = rgba(crevice, 0.24 + params.aoStrength * 0.22);
+    ctx.lineWidth = Math.max(0.65, legHW * 0.3);
+    ctx.beginPath();
+    ctx.moveTo(p.x - p.nx * p.hw * 1.2 - p.tx * skew, p.y - p.ny * p.hw * 1.2 - p.ty * skew);
+    ctx.quadraticCurveTo(
+      p.x + p.tx * (skew * 0.16),
+      p.y + p.ty * (skew * 0.16),
+      p.x + p.nx * p.hw * 1.2 + p.tx * skew,
+      p.y + p.ny * p.hw * 1.2 + p.ty * skew,
+    );
+    ctx.stroke();
+
+    // Paired plush lit wool ply ridge directly beside the groove
+    ctx.strokeStyle = rgba(litTone, 0.26 + params.highlightStrength * 0.68);
+    ctx.lineWidth = Math.max(0.6, legHW * 0.28);
+    const ridgeShift = p.hw * 0.28;
+    ctx.beginPath();
+    ctx.moveTo(
+      p.x - p.nx * p.hw * 1.15 - p.tx * (skew + ridgeShift),
+      p.y - p.ny * p.hw * 1.15 - p.ty * (skew + ridgeShift),
+    );
+    ctx.quadraticCurveTo(
+      p.x + p.tx * (skew * 0.16 - ridgeShift),
+      p.y + p.ty * (skew * 0.16 - ridgeShift),
+      p.x + p.nx * p.hw * 1.15 + p.tx * (skew - ridgeShift),
+      p.y + p.ny * p.hw * 1.15 + p.ty * (skew - ridgeShift),
+    );
+    ctx.stroke();
+  }
+
+  // 5) Subtle spun micro-filaments gliding diagonally along the yarn crown (visible even in live previews!)
+  if (pw >= 12) {
+    const filamentCount = pw >= 22 ? 5 : 3;
+    for (let fl = 0; fl < filamentCount; fl++) {
+      const fNorm = filamentCount === 1 ? 0 : (fl / (filamentCount - 1)) * 2 - 1;
+      const fOff = fNorm * 0.44;
+      const isLit = fl === Math.floor(filamentCount / 2) || (filamentCount === 5 && fl === 1);
+      ctx.strokeStyle = rgba(isLit ? rimTone : deepShade, isLit ? (pw >= 22 ? 0.3 : 0.25) : 0.17);
+      ctx.lineWidth = Math.max(0.42, pw * (pw >= 22 ? 0.013 : 0.015));
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        const p = samples[i]!;
+        const wave = Math.sin(p.t * Math.PI * (twistCount + 1) + fl * 1.8) * 0.18;
+        const fx = p.x + p.nx * p.hw * (fOff + wave);
+        const fy = p.y + p.ny * p.hw * (fOff + wave);
+        if (i === 0) ctx.moveTo(fx, fy);
+        else ctx.lineTo(fx, fy);
+      }
+      ctx.stroke();
+    }
+  }
+
+  // 6) Gentle top & bottom tuck shading where the yarn dives under adjacent loops
+  const topFade = ctx.createLinearGradient(x0, y0, x0 + (x3 - x0) * 0.28, y0 + (y3 - y0) * 0.28);
+  topFade.addColorStop(0, rgba(crevice, 0.32 + params.aoStrength * 0.24));
+  topFade.addColorStop(1, rgba(crevice, 0));
+  ctx.fillStyle = topFade;
+  ctx.fillRect(Math.min(x0, x3) - legHW * 3, Math.min(y0, y3) - legHW * 2, Math.abs(x3 - x0) + legHW * 6, Math.abs(y3 - y0) + legHW * 4);
+
+  const botFade = ctx.createLinearGradient(x3, y3, x3 - (x3 - x0) * 0.24, y3 - (y3 - y0) * 0.24);
+  botFade.addColorStop(0, rgba(crevice, 0.28 + params.aoStrength * 0.2));
+  botFade.addColorStop(1, rgba(crevice, 0));
+  ctx.fillStyle = botFade;
+  ctx.fillRect(Math.min(x0, x3) - legHW * 3, Math.min(y0, y3) - legHW * 2, Math.abs(x3 - x0) + legHW * 6, Math.abs(y3 - y0) + legHW * 4);
+
+  ctx.restore();
+
+  // 7) Subtle crisp edge rim shadow so adjacent columns always stay sharply separated!
+  ctx.save();
+  traceCapsule(0, 0, 1);
+  ctx.strokeStyle = rgba(crevice, 0.38);
+  ctx.lineWidth = Math.max(0.45, pw * 0.022);
+  ctx.stroke();
+  ctx.restore();
 }
 
 /**
@@ -517,15 +548,17 @@ export function getStitchSprite(
   yarnHex: string,
   style: YarnStyle,
   variant: number,
+  overrideParams?: KnitShaderParams,
 ): StitchSprite {
   const v = ((variant % VARIANT_COUNT) + VARIANT_COUNT) % VARIANT_COUNT;
-  const key = `${pw}x${ph}|${yarnHex.toLowerCase()}|${style}|${v}`;
+  const calTag = overrideParams ? `ov:${calibrationKey(overrideParams)}` : `v:${calibrationVersion}`;
+  const key = `${pw}x${ph}|${yarnHex.toLowerCase()}|${style}|${v}|${calTag}`;
   const cached = spriteCache.get(key);
   if (cached) return cached;
 
-  const params = getStyleParams(style);
-  const marginX = Math.max(3, Math.ceil(pw * (style === 'mohair' ? 0.48 : 0.32)));
-  const marginY = Math.max(3, Math.ceil(ph * (style === 'mohair' ? 0.54 : 0.44)));
+  const params = getStyleParams(style, overrideParams);
+  const marginX = Math.max(3, Math.ceil(pw * (style === 'mohair' || params.fuzzLength > 0.3 ? 0.48 : 0.32)));
+  const marginY = Math.max(3, Math.ceil(ph * (style === 'mohair' || params.fuzzLength > 0.3 ? 0.54 : 0.44)));
   const cv = document.createElement('canvas');
   cv.width = pw + marginX * 2;
   cv.height = ph + marginY * 2;
@@ -535,95 +568,66 @@ export function getStitchSprite(
   const rand = mulberry32(Math.floor(seed * 1e9));
   const tintedHex = heatherTint(yarnHex, rand, params.heatherAmount);
 
-  // Subtle organic tension variation unique to each variant
-  const lean = (rand() - 0.5) * pw * 0.048;
-  const bow = (rand() - 0.5) * pw * 0.045;
+  // Subtle organic tension variation unique to each variant (like hand-knitted wool in IMG_3594)
+  const lean = (rand() - 0.5) * pw * 0.06;
+  const bow = (rand() - 0.5) * pw * 0.036;
   const spread = 1 + (rand() - 0.5) * 0.05;
   const ox = marginX;
   const oy = marginY;
 
-  // Soft radial wool backing under this stitch (replaces harsh square cell fillRect!)
-  const backGrad = ctx.createRadialGradient(
-    ox + pw * 0.5,
-    oy + ph * 0.48,
-    pw * 0.08,
-    ox + pw * 0.5,
-    oy + ph * 0.48,
-    pw * 0.72,
-  );
-  const backDark = mixHex(tintedHex, SHADOW_COLOR, 0.72);
-  backGrad.addColorStop(0, rgba(backDark, 0.65));
-  backGrad.addColorStop(1, rgba(backDark, 0));
-  ctx.fillStyle = backGrad;
-  ctx.fillRect(0, 0, cv.width, cv.height);
-
-  // True interlocking stockinette loop topology:
-  // Upper shoulders curve up behind row r-1; lower V-tips plunge down into row r+1!
+  // True crisp braided stockinette V-shape:
+  // Clean diagonal left ('\') and right ('/') legs interlocking continuously down each column
   const leftCurve: [number, number, number, number, number, number, number, number] = [
-    ox + pw * (0.21 - 0.01 * spread) + lean * 0.4,
-    oy - ph * 0.12,
-    ox + pw * (0.055 * spread) + bow,
-    oy + ph * 0.24,
-    ox + pw * 0.2 + lean * 0.6,
+    ox + pw * (0.21 - 0.01 * spread) + lean * 0.3,
+    oy - ph * 0.09,
+    ox + pw * (0.125 * spread) + bow,
+    oy + ph * 0.26,
+    ox + pw * 0.24 + lean * 0.65,
     oy + ph * 0.7,
-    ox + pw * 0.478 + lean,
-    oy + ph * 1.15,
+    ox + pw * 0.468 + lean,
+    oy + ph * 1.12,
   ];
   const rightCurve: [number, number, number, number, number, number, number, number] = [
-    ox + pw * (0.79 + 0.01 * spread) + lean * 0.4,
-    oy - ph * 0.12,
-    ox + pw * (1 - 0.055 * spread) - bow,
-    oy + ph * 0.24,
-    ox + pw * 0.8 + lean * 0.6,
+    ox + pw * (0.79 + 0.01 * spread) + lean * 0.3,
+    oy - ph * 0.09,
+    ox + pw * (1 - 0.125 * spread) - bow,
+    oy + ph * 0.26,
+    ox + pw * 0.76 + lean * 0.65,
     oy + ph * 0.7,
-    ox + pw * 0.522 + lean,
-    oy + ph * 1.15,
+    ox + pw * 0.532 + lean,
+    oy + ph * 1.12,
   ];
 
-  // Deep center V-cleft AO pocket nestled between the two legs
+  const vCrevice = deepenYarn(tintedHex, 0.76);
+
+  // Subtle dark center V-pocket directly between the two upper legs
   const cleftGrad = ctx.createRadialGradient(
-    ox + pw * 0.5,
-    oy + ph * 0.36,
+    ox + pw * 0.5 + lean * 0.3,
+    oy + ph * 0.28,
     pw * 0.02,
-    ox + pw * 0.5,
-    oy + ph * 0.46,
-    pw * 0.38,
+    ox + pw * 0.5 + lean * 0.3,
+    oy + ph * 0.38,
+    pw * 0.24,
   );
-  cleftGrad.addColorStop(0, rgba(SHADOW_COLOR, 0.58));
-  cleftGrad.addColorStop(0.6, rgba(SHADOW_COLOR, 0.22));
-  cleftGrad.addColorStop(1, rgba(SHADOW_COLOR, 0));
+  cleftGrad.addColorStop(0, rgba(vCrevice, 0.5 + params.aoStrength * 0.22));
+  cleftGrad.addColorStop(1, rgba(vCrevice, 0));
   ctx.fillStyle = cleftGrad;
-  ctx.fillRect(ox, oy - ph * 0.15, pw, ph * 1.3);
+  ctx.fillRect(ox + pw * 0.18, oy - ph * 0.08, pw * 0.64, ph * 0.88);
 
-  // Subtle head shadow under row r-1's V-tip peeking into the top center
-  drawHelicalYarnLeg(ctx, leftCurve, pw, tintedHex, style, -1, rand);
+  // Draw left leg, crisp center V-cleft seam, then right leg
+  drawHelicalYarnLeg(ctx, leftCurve, pw, tintedHex, style, -1, rand, overrideParams);
 
-  // Realistic contact seam shadow where the right leg kisses the left leg at the V-tip
   ctx.save();
-  ctx.strokeStyle = rgba(SHADOW_COLOR, 0.46);
-  ctx.lineWidth = Math.max(1, pw * 0.055);
+  ctx.strokeStyle = rgba(vCrevice, 0.6);
+  ctx.lineWidth = Math.max(0.85, pw * 0.068);
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(ox + pw * 0.492 + lean, oy + ph * 0.62);
-  ctx.lineTo(ox + pw * 0.498 + lean, oy + ph * 1.1);
+  ctx.moveTo(ox + pw * 0.5 + lean * 0.4, oy + ph * 0.08);
+  ctx.lineTo(ox + pw * 0.5 + lean, oy + ph * 0.98);
   ctx.stroke();
   ctx.restore();
 
-  drawHelicalYarnLeg(ctx, rightCurve, pw, tintedHex, style, 1, rand);
-
-  // Soft cast shadow beneath the stitch's V-tip (naturally shadows row r+1's shoulders!)
-  const tipShadow = ctx.createRadialGradient(
-    ox + pw * 0.5 + lean,
-    oy + ph * 1.06,
-    pw * 0.02,
-    ox + pw * 0.5 + lean,
-    oy + ph * 1.08,
-    pw * 0.36,
-  );
-  tipShadow.addColorStop(0, rgba(SHADOW_COLOR, 0.38));
-  tipShadow.addColorStop(1, rgba(SHADOW_COLOR, 0));
-  ctx.fillStyle = tipShadow;
-  ctx.fillRect(ox, oy + ph * 0.72, pw, ph * 0.65);
+  drawHelicalYarnLeg(ctx, rightCurve, pw, tintedHex, style, 1, rand, overrideParams);
 
   const sprite: StitchSprite = { canvas: cv, marginX, marginY, pw, ph };
   if (spriteCache.size > 1100) spriteCache.clear();
@@ -653,7 +657,7 @@ export function getPurlSprite(
 
   const seed = hash2(v * 67 + 11, yarnHex.charCodeAt(2) * 47, style.length * 431);
   const rand = mulberry32(Math.floor(seed * 1e9));
-  const recessedBase = mixHex(yarnHex, SHADOW_COLOR, 0.16);
+  const recessedBase = deepenYarn(yarnHex, 0.22);
   const tinted = heatherTint(recessedBase, rand, 0.045);
 
   const ox = marginX;
@@ -696,9 +700,10 @@ export function getWoolGrainCanvas(size = 180): HTMLCanvasElement {
     img.data[i + 3] = a;
   }
   ctx.putImageData(img, 0, 0);
-  // Subtle micro-fibers scattered across wool surface
+  // Subtle micro-fibers scattered across wool surface (scaled with tile size)
   ctx.lineCap = 'round';
-  for (let i = 0; i < 85; i++) {
+  const fiberCount = Math.round((size / 180) * (size / 180) * 85);
+  for (let i = 0; i < fiberCount; i++) {
     const x = rand() * size;
     const y = rand() * size;
     const ang = rand() * Math.PI * 2;
@@ -732,29 +737,31 @@ export function renderStockinetteGridCanvas(
   getHex: (r: number, c: number) => string,
   baseYarn: string,
   style: YarnStyle,
+  overrideParams?: KnitShaderParams,
 ): HTMLCanvasElement {
   const cv = document.createElement('canvas');
   cv.width = Math.max(1, Math.round(cols * pw));
   cv.height = Math.max(1, Math.round(rows * ph));
   const ctx = cv.getContext('2d')!;
-  const params = getStyleParams(style);
+  const params = getStyleParams(style, overrideParams);
 
-  // Deep shadow valley beneath the knit mesh
-  ctx.fillStyle = mixHex(baseYarn, SHADOW_COLOR, 0.78);
+  // Clean same-hue recessed seam color beneath the knit mesh (keeps column trenches crisp!)
+  ctx.fillStyle = deepenYarn(baseYarn, 0.52);
   ctx.fillRect(0, 0, cv.width, cv.height);
 
-  // Soft diffused yarn-color bleed underneath neighboring cells (NO harsh square cell boxes!)
+  // Tight cell-centered color backing so colorwork areas keep vivid true hues between stitches
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const hex = getHex(r, c);
       const cx = (c + 0.5) * pw;
       const cy = (r + 0.5) * ph;
-      const g = ctx.createRadialGradient(cx, cy, pw * 0.05, cx, cy, pw * 0.85);
-      const deep = mixHex(hex, SHADOW_COLOR, 0.58);
-      g.addColorStop(0, rgba(deep, 0.85));
+      const rad = Math.max(pw, ph) * 0.62;
+      const g = ctx.createRadialGradient(cx, cy, pw * 0.04, cx, cy, rad);
+      const deep = deepenYarn(hex, 0.48);
+      g.addColorStop(0, rgba(deep, 0.92));
       g.addColorStop(1, rgba(deep, 0));
       ctx.fillStyle = g;
-      ctx.fillRect(cx - pw * 0.85, cy - ph * 0.85, pw * 1.7, ph * 1.7);
+      ctx.fillRect(cx - rad, cy - rad, rad * 2, rad * 2);
     }
   }
 
@@ -765,7 +772,9 @@ export function renderStockinetteGridCanvas(
     let bank = bankMap.get(k);
     if (!bank) {
       bank = [];
-      for (let v = 0; v < VARIANT_COUNT; v++) bank.push(getStitchSprite(pw, ph, hex, style, v));
+      for (let v = 0; v < VARIANT_COUNT; v++) {
+        bank.push(getStitchSprite(pw, ph, hex, style, v, overrideParams));
+      }
       bankMap.set(k, bank);
     }
     return bank;
@@ -787,8 +796,46 @@ export function renderStockinetteGridCanvas(
     }
   }
 
-  // Subtle textile wool micro-grain unifying all stitches
-  const grain = ctx.createPattern(getWoolGrainCanvas(180), 'repeat');
+  // Continuous subtle vertical column trenches between adjacent stitch columns
+  ctx.save();
+  const trenchW = Math.max(1, pw * 0.14);
+  for (let c = 1; c < cols; c++) {
+    const seamX = c * pw;
+    const tg = ctx.createLinearGradient(seamX - trenchW, 0, seamX + trenchW, 0);
+    tg.addColorStop(0, rgba(SHADOW_COLOR, 0));
+    tg.addColorStop(0.5, rgba(SHADOW_COLOR, 0.22 + params.valleyDarkness * 0.18));
+    tg.addColorStop(1, rgba(SHADOW_COLOR, 0));
+    ctx.fillStyle = tg;
+    ctx.fillRect(seamX - trenchW, 0, trenchW * 2, cv.height);
+  }
+  ctx.restore();
+
+  // Subtle colorwork fuzz halo where contrasting yarn stitches meet
+  if (params.colorworkBleed > 0.06) {
+    ctx.save();
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const cur = getHex(r, c).toLowerCase();
+        const right = c + 1 < cols ? getHex(r, c + 1).toLowerCase() : cur;
+        if (right !== cur) {
+          const seamX = (c + 1) * pw;
+          const seamY = (r + 0.5) * ph;
+          const grad = ctx.createRadialGradient(seamX, seamY, 0, seamX, seamY, pw * (0.28 + params.colorworkBleed * 0.25));
+          const blend = mixHex(cur, right, 0.5);
+          grad.addColorStop(0, rgba(blend, Math.min(0.28, params.colorworkBleed * 0.55)));
+          grad.addColorStop(1, rgba(blend, 0));
+          ctx.fillStyle = grad;
+          ctx.beginPath();
+          ctx.arc(seamX, seamY, pw * (0.28 + params.colorworkBleed * 0.25), 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+    ctx.restore();
+  }
+
+  // Subtle textile wool micro-grain unifying all stitches (sharper tile in modal zoom)
+  const grain = ctx.createPattern(getWoolGrainCanvas(pw >= 22 ? 256 : 180), 'repeat');
   if (grain) {
     ctx.save();
     ctx.globalAlpha = 0.72;
@@ -801,7 +848,11 @@ export function renderStockinetteGridCanvas(
 }
 
 /**
- * Render realistic rib-knit fabric (1×1, 2×2, or 3×2 — deeply recessed purl valleys + protruding 3-ply knit ribs).
+ * Render photo-calibrated rib-knit fabric (1×1, 2×2, or 3×2).
+ * Calibrated from folded 1×1 rib beanie macro photos (IMG_3597–IMG_3605):
+ * deeply sculpted vertical knit V-columns with subtle left/right plied wool asymmetry,
+ * velvety same-hue recessed purl troughs, side-wall AO shadows, warm upper-left ridge sheen,
+ * pillowy folded bottom edge, and wool fiber micro-grain.
  */
 export function renderRibFabricCanvas(
   cols: number,
@@ -811,6 +862,8 @@ export function renderRibFabricCanvas(
   baseYarn: string,
   style: YarnStyle,
   ribType: '1x1' | '2x2' | '3x2' = '1x1',
+  getHex?: (r: number, c: number) => string,
+  ribParams: RibShaderParams = DEFAULT_RIB_CALIBRATION,
 ): HTMLCanvasElement {
   const cv = document.createElement('canvas');
   cv.width = Math.max(1, Math.round(cols * pw));
@@ -821,77 +874,117 @@ export function renderRibFabricCanvas(
   const pCount = ribType === '1x1' ? 1 : 2;
   const period = kCount + pCount;
   const isKnitCol = (c: number) => (c % period) < kCount;
+  const yarnAt = (r: number, c: number) => (getHex ? getHex(r, c) : baseYarn);
 
-  ctx.fillStyle = mixHex(baseYarn, SHADOW_COLOR, 0.76);
+  // Recessed same-hue wool backing
+  ctx.fillStyle = deepenYarn(baseYarn, ribParams.valleyDepth);
   ctx.fillRect(0, 0, cv.width, cv.height);
 
-  // Deep undulating background rib troughs
+  // 1) Deep sculpted alternating vertical ridge & trough shading (per cell so striped ribs stay crisp!)
   for (let c = 0; c < cols; c++) {
     const isKnit = isKnitCol(c);
     const x = c * pw;
-    if (isKnit) {
-      const grad = ctx.createLinearGradient(x, 0, x + pw, 0);
-      grad.addColorStop(0, mixHex(baseYarn, SHADOW_COLOR, 0.44));
-      grad.addColorStop(0.5, mixHex(baseYarn, SHADOW_COLOR, 0.14));
-      grad.addColorStop(1, mixHex(baseYarn, SHADOW_COLOR, 0.46));
-      ctx.fillStyle = grad;
-    } else {
-      ctx.fillStyle = mixHex(baseYarn, SHADOW_COLOR, 0.7);
+    for (let r = 0; r < rows; r++) {
+      const y = r * ph;
+      const cellYarn = yarnAt(r, c);
+      if (isKnit) {
+        const grad = ctx.createLinearGradient(x, 0, x + pw, 0);
+        grad.addColorStop(0, deepenYarn(cellYarn, ribParams.valleyDepth * 0.62));
+        grad.addColorStop(0.28, deepenYarn(cellYarn, 0.14));
+        grad.addColorStop(0.54, deepenYarn(cellYarn, 0.08));
+        grad.addColorStop(1, deepenYarn(cellYarn, ribParams.valleyDepth * 0.72));
+        ctx.fillStyle = grad;
+      } else {
+        const pGrad = ctx.createLinearGradient(x, 0, x + pw, 0);
+        pGrad.addColorStop(0, deepenYarn(cellYarn, Math.min(0.92, ribParams.valleyDepth * 1.06)));
+        pGrad.addColorStop(0.5, deepenYarn(cellYarn, Math.min(0.86, ribParams.valleyDepth * 0.92)));
+        pGrad.addColorStop(1, deepenYarn(cellYarn, Math.min(0.94, ribParams.valleyDepth * 1.08)));
+        ctx.fillStyle = pGrad;
+      }
+      ctx.fillRect(x, y, pw + 0.5, ph + 0.5);
     }
-    ctx.fillRect(x, 0, pw + 0.5, cv.height);
   }
 
-  // Draw recessed purl columns first
+  // 2) Recessed purl collar bumps nestled deeply inside the valleys
+  const purlScale = ribType === '1x1' ? 0.92 : 0.96;
+  const purlPw = Math.max(6, Math.round(pw * purlScale));
   for (let r = rows - 1; r >= 0; r--) {
     for (let c = 0; c < cols; c++) {
       if (isKnitCol(c)) continue;
+      const cellYarn = deepenYarn(yarnAt(r, c), 0.24);
       const vIdx = Math.floor(hash2(r, c, 211) * VARIANT_COUNT);
-      const sp = getPurlSprite(pw, ph, baseYarn, style, vIdx);
-      ctx.drawImage(sp.canvas, c * pw - sp.marginX, r * ph - sp.marginY);
+      const sp = getPurlSprite(purlPw, ph, cellYarn, style, vIdx);
+      const xOff = (pw - purlPw) * 0.5;
+      ctx.drawImage(sp.canvas, c * pw + xOff - sp.marginX, r * ph - sp.marginY);
     }
   }
 
-  // Strong valley ambient occlusion beside each protruding knit column
+  // 3) Deep velvety same-hue ambient occlusion along both trough walls (stronger on right wall for upper-left light!)
   for (let c = 0; c < cols; c++) {
     if (isKnitCol(c)) continue;
     const x = c * pw;
-    const vg = ctx.createLinearGradient(x, 0, x + pw, 0);
-    vg.addColorStop(0, rgba(SHADOW_COLOR, 0.54));
-    vg.addColorStop(0.28, rgba(SHADOW_COLOR, 0.18));
-    vg.addColorStop(0.72, rgba(SHADOW_COLOR, 0.2));
-    vg.addColorStop(1, rgba(SHADOW_COLOR, 0.56));
-    ctx.fillStyle = vg;
-    ctx.fillRect(x, 0, pw, cv.height);
-  }
-
-  // Draw protruding 3-ply knit ribs on top
-  const raisedBase = mixHex(baseYarn, WARM_LIGHT, 0.08);
-  for (let r = rows - 1; r >= 0; r--) {
-    for (let c = 0; c < cols; c++) {
-      if (!isKnitCol(c)) continue;
-      const vIdx = Math.floor(hash2(r, c, 503) * VARIANT_COUNT);
-      const sp = getStitchSprite(pw, ph, raisedBase, style, vIdx);
-      const jy = (hash2(r, c, 73) - 0.5) * ph * 0.025;
-      ctx.drawImage(sp.canvas, c * pw - sp.marginX, r * ph - sp.marginY + jy);
+    for (let r = 0; r < rows; r++) {
+      const y = r * ph;
+      const troughShade = deepenYarn(yarnAt(r, c), 0.9);
+      const vg = ctx.createLinearGradient(x, 0, x + pw, 0);
+      vg.addColorStop(0, rgba(troughShade, ribParams.wallAo * 1.02));
+      vg.addColorStop(0.24, rgba(troughShade, ribParams.wallAo * 0.42));
+      vg.addColorStop(0.55, rgba(troughShade, ribParams.wallAo * 0.24));
+      vg.addColorStop(0.82, rgba(troughShade, ribParams.wallAo * 0.48));
+      vg.addColorStop(1, rgba(troughShade, ribParams.wallAo * 0.92));
+      ctx.fillStyle = vg;
+      ctx.fillRect(x, y, pw + 0.3, ph + 0.3);
     }
   }
 
-  // Subtle sunlit rib crest line
+  // 4) Protruding, plump stacked knit V-columns (calibrated 1×1 ridge proportion + gentle ply skew!)
+  const knitW = Math.max(8, Math.round(pw * (ribType === '1x1' ? ribParams.ridgeWidthRatio : 1.0)));
+  const knitXOff = (pw - knitW) * 0.5;
+  for (let r = rows - 1; r >= 0; r--) {
+    for (let c = 0; c < cols; c++) {
+      if (!isKnitCol(c)) continue;
+      const baseCell = yarnAt(r, c);
+      const raised = mixHex(baseCell, WARM_LIGHT, ribParams.ridgeLift);
+      const vIdx = Math.floor(hash2(r, c, 503) * VARIANT_COUNT);
+      const sp = getStitchSprite(knitW, ph, raised, style, vIdx);
+      // Organic hand-knit column sway matching the real knitted ribs in IMG_3600–IMG_3605
+      const colLean = Math.sin(c * 0.9 + r * 0.28) * pw * ribParams.twistSkew * 0.35;
+      const jy = (hash2(r, c, 73) - 0.5) * ph * ribParams.tensionJitter;
+      // Draw with subtle dark contact seam under each raised column
+      ctx.drawImage(sp.canvas, c * pw + knitXOff + colLean - sp.marginX, r * ph - sp.marginY + jy);
+    }
+  }
+
+  // 5) Crisp sunlit upper-left crest + soft right-side self-shadow across each protruding ridge
   for (let c = 0; c < cols; c++) {
     if (!isKnitCol(c)) continue;
     const x = c * pw;
     const rg = ctx.createLinearGradient(x, 0, x + pw, 0);
-    rg.addColorStop(0, 'rgba(255,250,240,0)');
-    rg.addColorStop(0.42, 'rgba(255,250,240,0.14)');
-    rg.addColorStop(1, 'rgba(255,250,240,0)');
+    rg.addColorStop(0, rgba(SHADOW_COLOR, 0.08));
+    rg.addColorStop(0.28, rgba(WARM_LIGHT, ribParams.crestHighlight));
+    rg.addColorStop(0.5, rgba(WARM_LIGHT, ribParams.crestHighlight * 0.42));
+    rg.addColorStop(0.84, 'rgba(0,0,0,0)');
+    rg.addColorStop(1, rgba(deepenYarn(baseYarn, 0.85), 0.28));
     ctx.fillStyle = rg;
     ctx.fillRect(x, 0, pw, cv.height);
   }
 
-  const grain = ctx.createPattern(getWoolGrainCanvas(180), 'repeat');
+  // 6) Pillowy folded bottom edge rounding shadow (matches real folded beanie rims!)
+  if (rows >= 4 && ribParams.foldShadow > 0) {
+    const foldH = Math.max(ph * 1.4, cv.height * 0.2);
+    const fg = ctx.createLinearGradient(0, cv.height - foldH, 0, cv.height);
+    fg.addColorStop(0, 'rgba(0,0,0,0)');
+    fg.addColorStop(0.62, rgba(deepenYarn(baseYarn, 0.68), ribParams.foldShadow * 0.35));
+    fg.addColorStop(1, rgba(deepenYarn(baseYarn, 0.84), ribParams.foldShadow));
+    ctx.fillStyle = fg;
+    ctx.fillRect(0, cv.height - foldH, cv.width, foldH);
+  }
+
+  // 7) Fine wool fiber grain unifying ridges and valleys
+  const grain = ctx.createPattern(getWoolGrainCanvas(pw >= 20 ? 256 : 180), 'repeat');
   if (grain) {
     ctx.save();
-    ctx.globalAlpha = 0.58;
+    ctx.globalAlpha = ribParams.grainAlpha;
     ctx.fillStyle = grain;
     ctx.fillRect(0, 0, cv.width, cv.height);
     ctx.restore();
@@ -1040,8 +1133,8 @@ export function renderPomPomCanvas(radiusPx: number, baseYarn: string, style: Ya
 
 /** Recommended stitch resolution for live editing vs full-screen macro inspection. */
 export function knitPxPerStitch(maxSide: number, quality: 'live' | 'modal'): number {
-  const target = quality === 'modal' ? 1480 : 880;
-  return Math.max(quality === 'modal' ? 16 : 11, Math.min(quality === 'modal' ? 50 : 34, Math.floor(target / Math.max(1, maxSide))));
+  const target = quality === 'modal' ? 2200 : 880;
+  return Math.max(quality === 'modal' ? 22 : 11, Math.min(quality === 'modal' ? 72 : 34, Math.floor(target / Math.max(1, maxSide))));
 }
 
 /** Renders a chart alone as a stockinette stitch tile PNG data URL. */

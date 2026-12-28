@@ -13,6 +13,10 @@ import type {
   GarmentType,
   GaugeSpec,
   Instructions,
+  KnitCalibrationProfile,
+  KnitSampleMetrics,
+  KnitSampleRecord,
+  KnitShaderParams,
   PaletteInputColor,
   PatternCheckResult,
   PatternSettings,
@@ -34,6 +38,10 @@ export type {
   GarmentType,
   GaugeSpec,
   Instructions,
+  KnitCalibrationProfile,
+  KnitSampleMetrics,
+  KnitSampleRecord,
+  KnitShaderParams,
   PaletteInputColor,
   PatternCheckResult,
   PatternSettings,
@@ -356,6 +364,88 @@ export const api = {
     request<GarmentRecord>(`/garments/${id}/duplicate`, { method: 'POST' }),
   deleteGarment: (id: string) =>
     request<{ ok: true; id: string }>(`/garments/${id}`, { method: 'DELETE' }),
+  garmentAiFit: (input: {
+    prompt: string;
+    layout: GarmentLayoutState;
+    context: {
+      cols: number;
+      rows: number;
+      plannedCols: number;
+      plannedRows: number;
+      actualWidthCm: number;
+      actualHeightCm: number;
+      targetWidthCm: number;
+      targetHeightCm: number;
+      cellAspect: number;
+      crownRounds: number;
+      ribMultiple: number;
+      ribStartRow: number;
+      maxFloat: number;
+      floatThreshold: number;
+      sweaterGuides?: {
+        construction: string;
+        neckLeftCol: number;
+        neckRightCol: number;
+        neckDepthRows: number;
+        armholeInsetCols: number;
+        armholeBottomRow: number;
+        yokeBottomRow: number;
+        yokeDecreaseRows: number[];
+      } | null;
+      warnings: Array<{
+        id: string;
+        kind: string;
+        severity: 'warn' | 'info';
+        title: string;
+        detail: string;
+        motifId?: string;
+      }>;
+      motifsMeta: Array<{
+        id: string;
+        label: string;
+        sourceWidth: number;
+        sourceHeight: number;
+        sourceAspect: number;
+      }>;
+    };
+  }) =>
+    request<{
+      summary: string;
+      changes: string[];
+      layout: GarmentLayoutState;
+      skippedLockedIds: string[];
+    }>('/garment-studio/ai-fit', withJson('POST', input)),
+  getKnitCalibration: () =>
+    request<{ profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>('/knit-calibration'),
+  uploadKnitSample: (file: File, label?: string) => {
+    const form = new FormData();
+    form.append('file', file);
+    if (label?.trim()) form.append('label', label.trim());
+    return request<{ sample: KnitSampleRecord; profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>(
+      '/knit-calibration/samples',
+      { method: 'POST', body: form },
+    );
+  },
+  updateKnitSample: (id: string, patch: { label?: string; enabled?: boolean }) =>
+    request<{ sample: KnitSampleRecord; profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>(
+      `/knit-calibration/samples/${id}`,
+      withJson('PATCH', patch),
+    ),
+  deleteKnitSample: (id: string) =>
+    request<{ ok: true; id: string; profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>(
+      `/knit-calibration/samples/${id}`,
+      { method: 'DELETE' },
+    ),
+  updateKnitCalibration: (input: { mode?: 'default' | 'calibrated'; params?: Partial<KnitShaderParams>; retrain?: boolean }) =>
+    request<{ profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>(
+      '/knit-calibration',
+      withJson('PUT', input),
+    ),
+  resetKnitCalibration: () =>
+    request<{ profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>(
+      '/knit-calibration/reset',
+      { method: 'POST' },
+    ),
   systemStatus: () => request<SystemStatus>('/system/status'),
   listGaugePresets: () => request<{ presets: GaugePresetRecord[] }>('/gauge-presets'),
   createGaugePreset: (input: { name: string; swatchWidthCm: number; swatchHeightCm: number; stitches: number; rows: number }) =>

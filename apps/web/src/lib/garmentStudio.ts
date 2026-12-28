@@ -191,10 +191,32 @@ export interface GarmentWarningFix {
   label: string;
   action:
     | { type: 'set-cols'; cols: number }
+    | { type: 'set-grid'; cols: number; rows: number }
+    | { type: 'scale-motif-to-fit'; motifId: string; widthStitches: number; heightRounds: number }
     | { type: 'clamp-motif'; motifId: string }
     | { type: 'move-below-crown'; motifId: string }
     | { type: 'center-motif'; motifId: string }
     | { type: 'clear-overrides' };
+}
+
+export interface MotifOverflowInfo {
+  motifId: string;
+  label: string;
+  widthStitches: number;
+  heightRounds: number;
+  gridCols: number;
+  usableRows: number;
+  /** How many stitches wider the motif itself is than the full garment width. */
+  excessCols: number;
+  /** How many rows taller the motif itself is than the usable stockinette height. */
+  excessRows: number;
+  /** True if the motif dimensions exceed the garment grid capacity itself. */
+  exceedsSize: boolean;
+  /** Rendered overflow beyond each grid edge (in grid cells). */
+  overflowLeft: number;
+  overflowRight: number;
+  overflowTop: number;
+  overflowBottom: number;
 }
 
 export interface GarmentWarning {
@@ -229,8 +251,57 @@ export interface ComposedGarmentResult {
   paintedCounts: Record<string, number>;
   /** Number of painted stitches clipped outside the garment edges per motif. */
   clippedCounts: Record<string, number>;
+  /** Per-motif dimension & edge overflow info (for non-blocking banner + translucent excess preview). */
+  overflows: MotifOverflowInfo[];
   /** True if merged motif palette exceeded 64 colors (StitchGrid chart limit). */
   paletteOverflow: boolean;
+}
+
+/** Calculate expanded grid dimensions needed to fit a motif at 1:1 size above ribbing. */
+export function computeExpandedGridForMotif(
+  layout: GarmentLayoutState,
+  grid: ResolvedGarmentGrid,
+  motifW: number,
+  motifH: number,
+): {
+  cols: number;
+  rows: number;
+  widthCm: number;
+  heightCm: number;
+  capped: boolean;
+} {
+  const neededRows = Math.max(8, motifH + Math.max(0, layout.rib.rows));
+  const neededCols = Math.max(8, motifW);
+  const cols = Math.min(200, Math.max(grid.cols, neededCols));
+  const rows = Math.min(200, Math.max(grid.rows, neededRows));
+  return {
+    cols,
+    rows,
+    widthCm: round2(cols * grid.stitchWidthCm),
+    heightCm: round2(rows * grid.rowHeightCm),
+    capped: neededCols > 200 || neededRows > 200,
+  };
+}
+
+/** Calculate aspect-preserving dimensions that fit a motif inside the available grid. */
+export function computeScaledToFit(
+  srcW: number,
+  srcH: number,
+  maxW: number,
+  maxH: number,
+  cellAspect: number,
+): { widthStitches: number; heightRounds: number } {
+  const safeMaxW = Math.max(2, Math.floor(maxW));
+  const safeMaxH = Math.max(2, Math.floor(maxH));
+  const srcAspect = Math.max(1, srcW) / Math.max(1, srcH);
+  let w = Math.max(2, Math.min(srcW, safeMaxW));
+  let h = Math.max(2, motifHeightForWidth(w, srcAspect, cellAspect));
+  if (h > safeMaxH) {
+    const ratio = safeMaxH / h;
+    h = safeMaxH;
+    w = Math.max(2, Math.min(safeMaxW, Math.round(w * ratio)));
+  }
+  return { widthStitches: w, heightRounds: h };
 }
 
 export function makeMotifId(): string {
@@ -344,18 +415,18 @@ export function buildScaledMotifCells(motif: GarmentMotifItem, source: ChartReco
   return flipCells(scaled, motif.flipX, motif.flipY);
 }
 
-/** Create a starter GarmentLayoutState centered around the active chart. */
+/** Create a starter GarmentLayoutState centered around the active chart at native 1:1 size (never silently shrinks). */
 export function seedInitialGarmentLayout(sourceDoc: ChartRecord, garment: GarmentType = 'beanie'): GarmentLayoutState {
   const base = defaultGarmentLayout({ garment, gauge: sourceDoc.gauge ?? null });
   const grid = resolveGarmentGrid(base);
-  const srcAspect = sourceDoc.width / Math.max(1, sourceDoc.height);
-  const maxDefaultW = garment === 'beanie' ? Math.round(grid.cols * 0.28) : Math.round(grid.cols * 0.42);
-  const initialW = Math.max(6, Math.min(sourceDoc.width, maxDefaultW));
-  const initialH = Math.max(4, Math.min(grid.rows - base.rib.rows - (garment === 'beanie' ? grid.crownRounds : 4), motifHeightForWidth(initialW, srcAspect, grid.cellAspect)));
-  const safeH = Math.max(4, initialH);
-  const usableBottom = grid.rows - base.rib.rows;
-  const usableTop = garment === 'beanie' ? Math.min(usableBottom - safeH, grid.crownRounds + 1) : 2;
-  const centeredRow = Math.max(0, Math.round((Math.max(0, usableTop) + Math.max(0, usableBottom - safeH)) / 2));
+  const initialW = Math.max(1, sourceDoc.width);
+  const initialH = Math.max(1, sourceDoc.height);
+  const usableBottom = Math.max(1, grid.rows - base.rib.rows);
+  const usableTop = garment === 'beanie' ? Math.min(Math.max(0, usableBottom - initialH), grid.crownRounds + 1) : 0;
+  const centeredRow =
+    initialH <= usableBottom
+      ? Math.max(0, Math.round((Math.max(0, usableTop) + Math.max(0, usableBottom - initialH)) / 2))
+      : Math.max(0, Math.round((usableBottom - initialH) / 2));
   const centeredCol = Math.round((grid.cols - initialW) / 2);
 
   const motif: GarmentMotifItem = {
@@ -367,7 +438,7 @@ export function seedInitialGarmentLayout(sourceDoc: ChartRecord, garment: Garmen
     col: centeredCol,
     row: centeredRow,
     widthStitches: initialW,
-    heightRounds: safeH,
+    heightRounds: initialH,
     lockAspect: true,
     repeatX: 1,
     gapCols: 2,
@@ -477,6 +548,30 @@ export function applyWarningFix(
     return {
       ...layout,
       gridOverrides: { ...layout.gridOverrides, cols: a.cols },
+    };
+  }
+  if (a.type === 'set-grid') {
+    return {
+      ...layout,
+      gridOverrides: { cols: a.cols, rows: a.rows },
+    };
+  }
+  if (a.type === 'scale-motif-to-fit') {
+    const usableBottom = Math.max(1, grid.rows - layout.rib.rows);
+    return {
+      ...layout,
+      motifs: layout.motifs.map((m) =>
+        m.id === a.motifId
+          ? {
+              ...m,
+              widthStitches: a.widthStitches,
+              heightRounds: a.heightRounds,
+              col: Math.round((grid.cols - a.widthStitches) / 2),
+              row: Math.max(0, Math.round((usableBottom - a.heightRounds) / 2)),
+              presetZone: 'custom',
+            }
+          : m,
+      ),
     };
   }
   if (a.type === 'clear-overrides') {
@@ -621,6 +716,8 @@ export function composeGarmentStudio(
   const borWraps: Array<{ motifId: string; label: string }> = [];
 
   const ribStartRow = Math.max(0, rows - layout.rib.rows);
+  const usableRows = Math.max(1, rows - layout.rib.rows);
+  const overflows: MotifOverflowInfo[] = [];
 
   for (const motif of layout.motifs) {
     if (!motif.visible) continue;
@@ -706,6 +803,31 @@ export function composeGarmentStudio(
     }
 
     clippedCounts[motif.id] = clipped;
+    const excessCols = Math.max(0, motif.widthStitches - cols);
+    const excessRows = Math.max(0, motif.heightRounds - usableRows);
+    const overflowTop = Math.max(0, -Math.round(motif.row));
+    const overflowBottom = Math.max(0, Math.round(motif.row) + motif.heightRounds - rows);
+    const overflowLeft = layout.wrapX ? 0 : Math.max(0, -Math.round(motif.col));
+    const overflowRight = layout.wrapX
+      ? excessCols
+      : Math.max(0, Math.round(motif.col) + motif.widthStitches - cols);
+    if (excessCols > 0 || excessRows > 0 || overflowTop > 0 || overflowBottom > 0 || overflowLeft > 0 || overflowRight > 0) {
+      overflows.push({
+        motifId: motif.id,
+        label: motif.label,
+        widthStitches: motif.widthStitches,
+        heightRounds: motif.heightRounds,
+        gridCols: cols,
+        usableRows,
+        excessCols,
+        excessRows,
+        exceedsSize: excessCols > 0 || excessRows > 0,
+        overflowLeft,
+        overflowRight,
+        overflowTop,
+        overflowBottom,
+      });
+    }
     if (crossesBor) {
       borWraps.push({ motifId: motif.id, label: motif.label });
     }
@@ -759,38 +881,65 @@ export function composeGarmentStudio(
     });
   }
 
-  // 2. Finished size drift warning (> 0.5 cm off target)
+  // 2. Finished size drift warning (> 0.5 cm off target or manual grid override out of sync with gauge)
   const wDrift = Math.abs(grid.deltaWidthCm);
   const hDrift = Math.abs(grid.deltaHeightCm);
-  if (wDrift > 0.5 || hDrift > 0.5) {
+  const hasManualGridOverride = layout.gridOverrides.cols !== null || layout.gridOverrides.rows !== null;
+  const gridOutOfSync = hasManualGridOverride && (grid.cols !== grid.plannedCols || grid.rows !== grid.plannedRows);
+  if (wDrift > 0.5 || hDrift > 0.5 || gridOutOfSync) {
     const signW = grid.deltaWidthCm > 0 ? '+' : '';
     const signH = grid.deltaHeightCm > 0 ? '+' : '';
     warnings.push({
       id: 'size-drift',
       kind: 'size-drift',
-      severity: wDrift > 2 || hDrift > 2 ? 'warn' : 'info',
-      title: `Finished size is ${grid.actualWidthCm} × ${grid.actualHeightCm} cm`,
-      detail: `Target is ${grid.targetWidthCm} × ${grid.targetHeightCm} cm (${signW}${grid.deltaWidthCm} cm W, ${signH}${grid.deltaHeightCm} cm H). Usually fine with gentle blocking.`,
-      fixes:
-        layout.gridOverrides.cols !== null || layout.gridOverrides.rows !== null
-          ? [{ label: 'Reset to target', action: { type: 'clear-overrides' } }]
-          : [],
+      severity: wDrift > 2 || hDrift > 2 || gridOutOfSync ? 'warn' : 'info',
+      title: gridOutOfSync
+        ? `Grid is out of sync with gauge (${grid.cols}×${grid.rows} vs ${grid.plannedCols}×${grid.plannedRows} st)`
+        : `Finished size is ${grid.actualWidthCm} × ${grid.actualHeightCm} cm`,
+      detail: gridOutOfSync
+        ? `Manual stitch/row counts are locked, so changing gauge updates finished cm (${grid.actualWidthCm}×${grid.actualHeightCm} cm vs ${grid.targetWidthCm}×${grid.targetHeightCm} cm target).`
+        : `Target is ${grid.targetWidthCm} × ${grid.targetHeightCm} cm (${signW}${grid.deltaWidthCm} cm W, ${signH}${grid.deltaHeightCm} cm H). Usually fine with gentle blocking.`,
+      fixes: hasManualGridOverride
+        ? [{ label: 'Sync to gauge', action: { type: 'clear-overrides' } }]
+        : [],
     });
   }
 
-  // 3. Edge / rib clipping warnings
+  // 3. Edge / rib clipping warnings (offer explicit Expand Grid & Scale to Fit when motif exceeds garment size)
   for (const motif of layout.motifs) {
     if (!motif.visible) continue;
     const clipped = clippedCounts[motif.id] ?? 0;
-    if (clipped > 0) {
+    const ov = overflows.find((o) => o.motifId === motif.id);
+    if (clipped > 0 || ov?.exceedsSize) {
+      const fixes: GarmentWarningFix[] = [];
+      if (ov?.exceedsSize) {
+        const exp = computeExpandedGridForMotif(layout, grid, motif.widthStitches, motif.heightRounds);
+        fixes.push({
+          label: `Expand grid (${exp.cols}×${exp.rows})`,
+          action: { type: 'set-grid', cols: exp.cols, rows: exp.rows },
+        });
+        const fit = computeScaledToFit(motif.widthStitches, motif.heightRounds, cols, usableRows, grid.cellAspect);
+        fixes.push({
+          label: `Scale motif (${fit.widthStitches}×${fit.heightRounds})`,
+          action: { type: 'scale-motif-to-fit', motifId: motif.id, ...fit },
+        });
+      } else {
+        fixes.push({ label: 'Fit inside', action: { type: 'clamp-motif', motifId: motif.id } });
+      }
+      const title = ov?.exceedsSize
+        ? `“${motif.label}” is larger than this garment (${motif.widthStitches}×${motif.heightRounds} vs ${cols}×${usableRows})`
+        : `“${motif.label}” clips ${clipped} stitch${clipped === 1 ? '' : 'es'}`;
+      const detail = ov?.exceedsSize
+        ? 'Motif is kept at full size with excess stitches shown transparently outside the boundary.'
+        : `Part of this motif extends past the ${layout.wrapX ? 'top, bottom, or ribbed brim' : 'garment panel edge or ribbed hem'}.`;
       warnings.push({
         id: `clip-${motif.id}`,
         kind: 'clip',
         severity: 'warn',
-        title: `“${motif.label}” clips ${clipped} stitch${clipped === 1 ? '' : 'es'}`,
-        detail: `Part of this motif extends past the ${layout.wrapX ? 'top, bottom, or ribbed brim' : 'garment panel edge or ribbed hem'}.`,
+        title,
+        detail,
         motifId: motif.id,
-        fixes: [{ label: 'Fit inside', action: { type: 'clamp-motif', motifId: motif.id } }],
+        fixes,
       });
     }
   }
@@ -969,6 +1118,7 @@ export function composeGarmentStudio(
     warnings,
     paintedCounts: comp.paintedCounts,
     clippedCounts,
+    overflows,
     paletteOverflow,
   };
 }

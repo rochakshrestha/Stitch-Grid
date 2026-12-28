@@ -1,18 +1,17 @@
 import { useState } from 'react';
 import {
   AlertTriangle,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Info,
-  Plus,
-  RotateCcw,
+  Maximize2,
   Sparkles,
-  X,
 } from 'lucide-react';
-import type { GarmentLayoutState } from '@stitchgrid/core';
+import type { ChartRecord, GarmentLayoutState } from '@stitchgrid/core';
 import { KnitwearStage } from '@/components/editor/KnitwearStage';
+import { GarmentLivePreviewModal } from '@/components/garment/GarmentLivePreviewModal';
+import { GarmentAiFitPanel } from '@/components/garment/GarmentAiFitPanel';
 import {
   SWEATER_CONSTRUCTION_OPTIONS,
   type ComposedGarmentResult,
@@ -20,8 +19,14 @@ import {
   type GarmentWarningFix,
 } from '@/lib/garmentStudio';
 import {
-  DEFAULT_BASE_YARNS,
+  BEANIE_CONSTRUCTION_OPTIONS,
+  MITTEN_CONSTRUCTION_OPTIONS,
+  loadPanelPrefs,
+  savePanelPrefs,
   type BaseYarnSwatch,
+  type BeanieConstruction,
+  type MittenConstruction,
+  type StoredMittenOptions,
   type StudioGarmentMode,
   type YarnWeightEstimate,
 } from '@/lib/garmentPrefs';
@@ -29,8 +34,12 @@ import { cn } from '@/lib/utils';
 
 interface GarmentRightRailProps {
   layout: GarmentLayoutState;
+  previewLayout: GarmentLayoutState | null;
   garmentMode: StudioGarmentMode;
   composed: ComposedGarmentResult;
+  displayComposed: ComposedGarmentResult;
+  primaryDoc: ChartRecord;
+  sourcesById: Record<string, ChartRecord>;
   highlightedWarningId: string | null;
   baseYarns: BaseYarnSwatch[];
   weightEstimate: YarnWeightEstimate | null;
@@ -40,6 +49,13 @@ interface GarmentRightRailProps {
   onPatchLayout: (patch: Partial<GarmentLayoutState>) => void;
   onHighlightWarning: (warning: GarmentWarning | null) => void;
   onApplyFix: (fix: GarmentWarningFix) => void;
+  onSetPreviewLayout: (next: GarmentLayoutState | null) => void;
+  onApplyAiLayout: (next: GarmentLayoutState) => void;
+  beanieConstruction?: BeanieConstruction;
+  mittenConstruction?: MittenConstruction;
+  mittenOptions?: StoredMittenOptions;
+  brimColor?: string | null;
+  beaniePom?: boolean | null;
 }
 
 function AccordionHeading({
@@ -60,46 +76,62 @@ function AccordionHeading({
       type="button"
       onClick={onToggle}
       className={cn(
-        'flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition',
-        open ? 'bg-[#fafbfc]' : 'bg-white hover:bg-[#f6f7f9]',
+        'flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition-colors',
+        open
+          ? 'bg-[#e6f2f0] text-[#143733]'
+          : 'bg-white text-[#161e24] hover:bg-[#f6f7f9]',
       )}
       aria-expanded={open}
     >
-      <span className="flex min-w-0 items-baseline gap-2">
-        <span className="text-[13px] font-semibold tracking-[-0.01em] text-[#161e24] whitespace-nowrap">{title}</span>
-        {meta && (
+      <span className="flex min-w-0 items-center gap-2">
+        {open && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#22736c]" aria-hidden="true" />}
+        <span className="flex min-w-0 items-baseline gap-2">
           <span
             className={cn(
-              'truncate text-[11px] font-medium tabular-nums',
-              metaTone === 'warn'
-                ? 'text-[#a16207]'
-                : metaTone === 'ok'
-                  ? 'text-[#22736c]'
-                  : 'text-[#667085]',
+              'text-[13px] font-semibold tracking-[-0.01em] whitespace-nowrap',
+              open ? 'text-[#143733]' : 'text-[#161e24]',
             )}
           >
-            {meta}
+            {title}
           </span>
+          {meta && (
+            <span
+              className={cn(
+                'truncate text-[11px] font-medium tabular-nums',
+                metaTone === 'warn'
+                  ? 'text-[#a16207]'
+                  : metaTone === 'ok'
+                    ? 'text-[#22736c]'
+                    : open
+                      ? 'text-[#2f6660]'
+                      : 'text-[#667085]',
+              )}
+            >
+              {meta}
+            </span>
+          )}
+        </span>
+      </span>
+      <span className="flex shrink-0 items-center gap-1.5">
+        {open && <span className="text-[9.5px] font-semibold tracking-[0.04em] text-[#22736c] uppercase">Editing</span>}
+        {open ? (
+          <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#22736c]" />
+        ) : (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8c95a3]" />
         )}
       </span>
-      {open ? (
-        <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#667085]" />
-      ) : (
-        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8c95a3]" />
-      )}
     </button>
   );
 }
 
-function isSameYarnList(a: BaseYarnSwatch[], b: BaseYarnSwatch[]): boolean {
-  if (a.length !== b.length) return false;
-  return a.every((item, i) => item.hex.toLowerCase() === b[i]?.hex.toLowerCase() && item.label === b[i]?.label);
-}
-
 export function GarmentRightRail({
   layout,
+  previewLayout,
   garmentMode,
   composed,
+  displayComposed,
+  primaryDoc,
+  sourcesById,
   highlightedWarningId,
   baseYarns,
   weightEstimate,
@@ -109,15 +141,20 @@ export function GarmentRightRail({
   onPatchLayout,
   onHighlightWarning,
   onApplyFix,
+  onSetPreviewLayout,
+  onApplyAiLayout,
+  beanieConstruction = 'cuffed',
+  mittenConstruction = 'fingerless',
+  mittenOptions,
+  brimColor = null,
+  beaniePom = null,
 }: GarmentRightRailProps) {
-  // All accordions closed by default
-  const [openPreview, setOpenPreview] = useState(false);
-  const [openChecks, setOpenChecks] = useState(false);
-  const [openYarn, setOpenYarn] = useState(false);
+  const [openPreview, setOpenPreview] = useState(() => loadPanelPrefs().rightPreview);
+  const [openAiFit, setOpenAiFit] = useState(() => loadPanelPrefs().rightAiFit);
+  const [openChecks, setOpenChecks] = useState(() => loadPanelPrefs().rightChecks);
+  const [openYarn, setOpenYarn] = useState(() => loadPanelPrefs().rightYarn);
 
-  const [addingYarn, setAddingYarn] = useState(false);
-  const [newYarnHex, setNewYarnHex] = useState('#5a7d7c');
-  const [newYarnLabel, setNewYarnLabel] = useState('');
+  const [previewModalOpen, setPreviewModalOpen] = useState(false);
 
   const { warnings, grid, maxFloat } = composed;
   const warnCount = warnings.filter((w) => w.severity === 'warn').length;
@@ -131,9 +168,9 @@ export function GarmentRightRail({
       garmentMode === 'sweater'
         ? `Sweater · ${SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop'}`
         : garmentMode === 'beanie'
-          ? 'Beanie'
+          ? `Beanie · ${BEANIE_CONSTRUCTION_OPTIONS.find((o) => o.id === beanieConstruction)?.shortLabel ?? 'Cuffed'}`
           : garmentMode === 'mittens'
-            ? 'Mittens'
+            ? `Mittens · ${MITTEN_CONSTRUCTION_OPTIONS.find((o) => o.id === mittenConstruction)?.shortLabel ?? 'Open'}`
             : `${grid.actualWidthCm}×${grid.actualHeightCm} cm`;
     return layout.wrapX ? `${base} · ${isBackFocused ? 'Back' : 'Front'}` : base;
   })();
@@ -146,15 +183,10 @@ export function GarmentRightRail({
         : `${warnings.length} note${warnings.length === 1 ? '' : 's'}`;
 
   const yarnMeta = weightEstimate ? `~${weightEstimate.totalGrams} g` : 'Add swatch g';
-  const showResetYarns = !isSameYarnList(baseYarns, DEFAULT_BASE_YARNS);
-
-  const handleCommitNewYarn = () => {
-    const label = newYarnLabel.trim().slice(0, 32) || newYarnHex.toUpperCase();
-    onAddBaseYarn({ hex: newYarnHex.toLowerCase(), label });
-    onPatchLayout({ baseYarnHex: newYarnHex.toLowerCase() });
-    setNewYarnLabel('');
-    setAddingYarn(false);
-  };
+  void baseYarns;
+  void onAddBaseYarn;
+  void onRemoveBaseYarn;
+  void onResetBaseYarns;
 
   return (
     <aside
@@ -162,30 +194,50 @@ export function GarmentRightRail({
       aria-label="Live knit preview and checks"
     >
       {/* 1. Live Knit Preview */}
-      <section className="border-b border-[#e4e7ec]">
+      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors', openPreview ? 'border-l-[#22736c]' : 'border-l-transparent')}>
         <AccordionHeading
           title="Live knit preview"
           open={openPreview}
-          onToggle={() => setOpenPreview((v) => !v)}
+          onToggle={() =>
+            setOpenPreview((v) => {
+              savePanelPrefs({ rightPreview: !v });
+              return !v;
+            })
+          }
           meta={previewMeta}
         />
         {openPreview && (
-          <div className="space-y-3 bg-[#fafbfc] px-4 pb-4 pt-1">
+          <div className="space-y-3 bg-[#f3f9f8] px-4 pb-4 pt-2">
             <KnitwearStage
-              doc={composed.doc}
+              doc={displayComposed.doc}
               garment={garmentMode}
               quality="live"
-              baseYarn={layout.baseYarnHex}
+              baseYarn={previewLayout?.baseYarnHex ?? layout.baseYarnHex}
               placement="exact"
-              construction={layout.sweater.construction}
-              ribType={layout.rib.type}
-              ribRows={layout.rib.rows}
+              construction={(previewLayout ?? layout).sweater.construction}
+              beanieConstruction={beanieConstruction}
+              mittenConstruction={mittenConstruction}
+              mittenOptions={mittenOptions}
+              ribType={(previewLayout ?? layout).rib.type}
+              ribRows={(previewLayout ?? layout).rib.rows}
+              brimColor={brimColor}
+              showPom={beaniePom}
+              borShiftCols={(previewLayout ?? layout).wrapX ? (previewLayout ?? layout).borShiftCols : 0}
               viewSide={isBackFocused ? 'back' : 'front'}
-              widthCm={grid.actualWidthCm}
-              heightCm={grid.actualHeightCm}
+              widthCm={displayComposed.grid.actualWidthCm}
+              heightCm={displayComposed.grid.actualHeightCm}
               neutralBackdrop={true}
               initialZoom={1}
             />
+
+            <button
+              type="button"
+              onClick={() => setPreviewModalOpen(true)}
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#dce1e8] bg-white px-2.5 py-1.5 text-[11.5px] font-semibold text-[#161e24] transition hover:border-[#22736c] hover:text-[#1b5c56]"
+            >
+              <Maximize2 className="h-3.5 w-3.5 text-[#22736c]" />
+              Open large preview
+            </button>
 
             {/* Front / Back sync toggle for wrapped garments */}
             {layout.wrapX && (
@@ -223,122 +275,69 @@ export function GarmentRightRail({
               </div>
             )}
 
-            {/* Add / Remove Base Yarn Swatches */}
-            <div className="space-y-2 border-t border-[#e4e7ec] pt-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-[#667085]">Base yarn</span>
-                <div className="flex items-center gap-2">
-                  {showResetYarns && (
-                    <button
-                      type="button"
-                      onClick={onResetBaseYarns}
-                      className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[#8c95a3] hover:text-[#161e24] whitespace-nowrap"
-                      title="Restore default base yarn swatches"
-                    >
-                      <RotateCcw className="h-3 w-3" /> Reset
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setAddingYarn((v) => !v)}
-                    className="inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-[#22736c] hover:underline whitespace-nowrap"
-                  >
-                    {addingYarn ? (
-                      <>
-                        <X className="h-3 w-3" /> Cancel
-                      </>
-                    ) : (
-                      <>
-                        <Plus className="h-3 w-3" /> Add
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {baseYarns.map((sw) => {
-                  const active = layout.baseYarnHex.toLowerCase() === sw.hex.toLowerCase();
-                  return (
-                    <div key={sw.id} className="group relative">
-                      <button
-                        type="button"
-                        onClick={() => onPatchLayout({ baseYarnHex: sw.hex })}
-                        aria-label={sw.label}
-                        title={`${sw.label} (${sw.hex.toUpperCase()})`}
-                        className={cn(
-                          'h-6 w-6 rounded-full border transition',
-                          active
-                            ? 'scale-110 border-[#161e24] ring-2 ring-[#22736c]/35'
-                            : 'border-[#161e24]/20 hover:scale-105',
-                        )}
-                        style={{ backgroundColor: sw.hex }}
-                      />
-                      {baseYarns.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onRemoveBaseYarn(sw.id);
-                          }}
-                          aria-label={`Remove ${sw.label}`}
-                          title={`Remove ${sw.label}`}
-                          className="absolute -right-1 -top-1 flex h-3.5 w-3.5 items-center justify-center rounded-full border border-white bg-[#161e24] text-white opacity-0 shadow-sm transition group-hover:opacity-100 focus:opacity-100"
-                        >
-                          <X className="h-2 w-2" />
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-
-              {addingYarn && (
-                <div className="flex items-center gap-1.5 rounded-lg border border-[#dce1e8] bg-white p-2">
-                  <input
-                    type="color"
-                    value={newYarnHex}
-                    onChange={(e) => setNewYarnHex(e.target.value)}
-                    className="h-7 w-7 shrink-0 cursor-pointer rounded border border-[#dce1e8] bg-transparent p-0"
-                    aria-label="Pick base yarn color"
-                  />
-                  <input
-                    type="text"
-                    value={newYarnLabel}
-                    onChange={(e) => setNewYarnLabel(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') handleCommitNewYarn();
-                      if (e.key === 'Escape') setAddingYarn(false);
-                    }}
-                    placeholder="Yarn name (optional)"
-                    maxLength={32}
-                    className="min-w-0 flex-1 rounded-md border border-[#dce1e8] bg-[#f6f7f9] px-2 py-1 text-[11px] font-medium text-[#161e24] outline-none focus:border-[#22736c] focus:bg-white"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleCommitNewYarn}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md bg-[#22736c] px-2 py-1 text-[11px] font-semibold text-white transition hover:bg-[#1b5c56] whitespace-nowrap"
-                  >
-                    <Check className="h-3 w-3" /> Add
-                  </button>
-                </div>
-              )}
-            </div>
           </div>
         )}
       </section>
 
-      {/* 2. Fit & Knit Check */}
-      <section className="border-b border-[#e4e7ec]">
+      <GarmentLivePreviewModal
+        open={previewModalOpen}
+        onClose={() => setPreviewModalOpen(false)}
+        garmentMode={garmentMode}
+        layout={previewLayout ?? layout}
+        displayComposed={displayComposed}
+        isBackFocused={isBackFocused}
+        halfCols={halfCols}
+        beanieConstruction={beanieConstruction}
+        mittenConstruction={mittenConstruction}
+        mittenOptions={mittenOptions}
+        brimColor={brimColor}
+        beaniePom={beaniePom}
+        onPatchLayout={onPatchLayout}
+      />
+
+      {/* 2. AI Fit */}
+      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors', openAiFit ? 'border-l-[#22736c]' : 'border-l-transparent')}>
+        <AccordionHeading
+          title="AI fit"
+          open={openAiFit}
+          onToggle={() =>
+            setOpenAiFit((v) => {
+              savePanelPrefs({ rightAiFit: !v });
+              return !v;
+            })
+          }
+          meta={previewLayout ? 'Previewing' : 'Beta'}
+          metaTone={previewLayout ? 'ok' : 'muted'}
+        />
+        {openAiFit && (
+          <GarmentAiFitPanel
+            layout={layout}
+            composed={composed}
+            primaryDoc={primaryDoc}
+            sourcesById={sourcesById}
+            isPreviewing={Boolean(previewLayout)}
+            onSetPreviewLayout={onSetPreviewLayout}
+            onApplyLayout={onApplyAiLayout}
+          />
+        )}
+      </section>
+
+      {/* 3. Fit & Knit Check */}
+      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors', openChecks ? 'border-l-[#22736c]' : 'border-l-transparent')}>
         <AccordionHeading
           title="Fit & knit check"
           open={openChecks}
-          onToggle={() => setOpenChecks((v) => !v)}
+          onToggle={() =>
+            setOpenChecks((v) => {
+              savePanelPrefs({ rightChecks: !v });
+              return !v;
+            })
+          }
           meta={checksMeta}
           metaTone={warnings.length === 0 ? 'ok' : warnCount > 0 ? 'warn' : 'muted'}
         />
         {openChecks && (
-          <div className="space-y-3 bg-[#fafbfc] px-4 pb-4 pt-1">
+          <div className="space-y-3 bg-[#f3f9f8] px-4 pb-4 pt-2">
             {/* Quick stats strip */}
             <div className="grid grid-cols-3 gap-2 border-y border-[#e4e7ec] py-2 text-[11px] tabular-nums">
               <div>
@@ -421,15 +420,20 @@ export function GarmentRightRail({
       </section>
 
       {/* 3. Estimated Yarn Weight Breakdown */}
-      <section className="border-b border-[#e4e7ec]">
+      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors', openYarn ? 'border-l-[#22736c]' : 'border-l-transparent')}>
         <AccordionHeading
           title="Estimated yarn"
           open={openYarn}
-          onToggle={() => setOpenYarn((v) => !v)}
+          onToggle={() =>
+            setOpenYarn((v) => {
+              savePanelPrefs({ rightYarn: !v });
+              return !v;
+            })
+          }
           meta={yarnMeta}
         />
         {openYarn && (
-          <div className="space-y-3 bg-[#fafbfc] px-4 pb-4 pt-1">
+          <div className="space-y-3 bg-[#f3f9f8] px-4 pb-4 pt-2">
             {!weightEstimate ? (
               <p className="text-[11px] leading-relaxed text-[#667085]">
                 Enter your gauge swatch weight (g) inside <strong className="font-semibold text-[#161e24]">Yarn gauge</strong> to estimate total finished yarn weight and per-color usage.

@@ -121,6 +121,23 @@ CREATE TABLE IF NOT EXISTS project_parts (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_project_parts_project ON project_parts(project_id, sort_order);
+CREATE TABLE IF NOT EXISTS knit_calibration_samples (
+  id TEXT PRIMARY KEY,
+  label TEXT NOT NULL,
+  width INTEGER NOT NULL,
+  height INTEGER NOT NULL,
+  thumbnail_data_url TEXT NOT NULL,
+  metrics TEXT NOT NULL,
+  derived_params TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS knit_calibration_profiles (
+  id TEXT PRIMARY KEY,
+  mode TEXT NOT NULL DEFAULT 'default',
+  params TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 `;
 
 function ensureColumn(sqlite: Database, table: string, column: string, definition: string) {

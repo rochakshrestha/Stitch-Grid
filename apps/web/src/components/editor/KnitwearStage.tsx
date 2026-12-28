@@ -3,6 +3,7 @@ import { Maximize2, Minus, Plus } from 'lucide-react';
 import type { ChartRecord, RibType, SweaterConstruction } from '@stitchgrid/core';
 import { KnitwearSvg, type Garment } from './KnitwearSvg';
 import type { KnitPlacement, YarnStyle } from '@/lib/knitTile';
+import type { BeanieConstruction, MittenConstruction, StoredMittenOptions } from '@/lib/garmentPrefs';
 import { cn } from '@/lib/utils';
 
 const VB_W = 640;
@@ -25,8 +26,14 @@ interface KnitwearStageProps {
   baseYarn?: string;
   placement?: KnitPlacement;
   construction?: SweaterConstruction;
+  beanieConstruction?: BeanieConstruction;
+  mittenConstruction?: MittenConstruction;
+  mittenOptions?: StoredMittenOptions;
   ribType?: RibType;
   ribRows?: number;
+  brimColor?: string | null;
+  showPom?: boolean | null;
+  borShiftCols?: number;
   viewSide?: 'front' | 'back';
   widthCm?: number;
   heightCm?: number;
@@ -49,8 +56,14 @@ export function KnitwearStage({
   baseYarn,
   placement,
   construction,
+  beanieConstruction,
+  mittenConstruction,
+  mittenOptions,
   ribType,
   ribRows,
+  brimColor,
+  showPom,
+  borShiftCols,
   viewSide,
   widthCm,
   heightCm,
@@ -179,8 +192,14 @@ export function KnitwearStage({
           baseYarn={baseYarn}
           placement={placement}
           construction={construction}
+          beanieConstruction={beanieConstruction}
+          mittenConstruction={mittenConstruction}
+          mittenOptions={mittenOptions}
           ribType={ribType}
           ribRows={ribRows}
+          brimColor={brimColor}
+          showPom={showPom}
+          borShiftCols={borShiftCols}
           viewSide={viewSide}
           widthCm={widthCm}
           heightCm={heightCm}

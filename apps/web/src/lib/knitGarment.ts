@@ -1,7 +1,7 @@
 import type { ChartRecord, RibType, SweaterConstruction } from '@stitchgrid/core';
 import {
   KNIT_BASE_YARN,
-  STITCH_ASPECT,
+  getActiveStitchAspect,
   hash2,
   luminance,
   mixHex,
@@ -9,9 +9,11 @@ import {
   renderRibFabricCanvas,
   renderStockinetteGridCanvas,
   rgba,
+  subscribeKnitCalibration,
   type KnitPlacement,
   type YarnStyle,
 } from './knitTile';
+import type { BeanieConstruction, MittenConstruction, StoredMittenOptions } from './garmentPrefs';
 import type { Garment } from '@/components/editor/KnitwearSvg';
 
 export const GARMENT_W = 640;
@@ -25,6 +27,13 @@ const pomCache = new Map<string, HTMLCanvasElement>();
 const plainSleeveCache = new Map<string, HTMLCanvasElement>();
 let linenTileCache: HTMLCanvasElement | null = null;
 let filmGrainCache: HTMLCanvasElement | null = null;
+
+// Clear derived fabric/rib/pom caches whenever the global photo calibration changes.
+subscribeKnitCalibration(() => {
+  ribCache.clear();
+  pomCache.clear();
+  plainSleeveCache.clear();
+});
 
 function getLinenTile(): HTMLCanvasElement {
   if (linenTileCache) return linenTileCache;
@@ -125,6 +134,89 @@ function chartColorAt(doc: ChartRecord, r: number, c: number, baseYarn: string):
   return baseYarn;
 }
 
+function normalizeHex(hex: string | undefined | null): string {
+  return (hex || '').trim().toLowerCase();
+}
+
+function sampleExactZoneHex(
+  doc: ChartRecord,
+  r: number,
+  c: number,
+  cols: number,
+  rows: number,
+  srcRowStart: number,
+  srcRowEnd: number,
+  baseYarn: string,
+  emptyFallbackHex: string,
+  viewSide: 'front' | 'back' = 'front',
+  borShiftCols?: number,
+): string {
+  const startR = Math.max(0, Math.min(doc.height - 1, Math.floor(srcRowStart)));
+  const endR = Math.max(startR + 1, Math.min(doc.height, Math.ceil(srcRowEnd)));
+  const spanR = Math.max(1, endR - startR);
+  const sr = Math.max(startR, Math.min(endR - 1, startR + Math.floor((r / Math.max(1, rows)) * spanR)));
+  const rawC = Math.floor((c / Math.max(1, cols)) * doc.width);
+  const baseShift =
+    typeof borShiftCols === 'number'
+      ? ((Math.round(borShiftCols) % doc.width) + doc.width) % doc.width
+      : 0;
+  const backOffset = viewSide === 'back' ? Math.floor(doc.width / 2) : 0;
+  const sc = ((rawC + baseShift + backOffset) % doc.width + doc.width) % doc.width;
+  const idx = doc.cells[sr]?.[sc] ?? -1;
+  if (idx < 0 || idx >= doc.palette.length) return emptyFallbackHex;
+  const hex = doc.palette[idx]!.hex;
+  return normalizeHex(hex) === normalizeHex(baseYarn) ? emptyFallbackHex : hex;
+}
+
+function hasPatternInRowRange(doc: ChartRecord, startR: number, endR: number, baseYarn: string): boolean {
+  const base = normalizeHex(baseYarn);
+  const s = Math.max(0, Math.min(doc.height, Math.floor(startR)));
+  const e = Math.max(s, Math.min(doc.height, Math.ceil(endR)));
+  for (let r = s; r < e; r++) {
+    const row = doc.cells[r];
+    if (!row) continue;
+    for (let c = 0; c < doc.width; c++) {
+      const idx = row[c] ?? -1;
+      if (idx >= 0 && idx < doc.palette.length && normalizeHex(doc.palette[idx]!.hex) !== base) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function buildTrimRibCanvas(
+  doc: ChartRecord,
+  cols: number,
+  rows: number,
+  pw: number,
+  ph: number,
+  baseYarn: string,
+  trimColor: string,
+  style: YarnStyle,
+  ribType: RibType,
+  srcRowStart: number,
+  srcRowEnd: number,
+  viewSide: 'front' | 'back',
+  borShiftCols?: number,
+  isExact = false,
+): HTMLCanvasElement {
+  if (isExact && hasPatternInRowRange(doc, srcRowStart, srcRowEnd, baseYarn)) {
+    return renderRibFabricCanvas(
+      cols,
+      rows,
+      pw,
+      ph,
+      trimColor,
+      style,
+      ribType,
+      (r, c) =>
+        sampleExactZoneHex(doc, r, c, cols, rows, srcRowStart, srcRowEnd, baseYarn, trimColor, viewSide, borShiftCols),
+    );
+  }
+  return getCachedRib(cols, rows, pw, ph, trimColor, style, ribType);
+}
+
 function sampleExactStockinetteHex(
   doc: ChartRecord,
   r: number,
@@ -134,13 +226,9 @@ function sampleExactStockinetteHex(
   stockinetteRows: number,
   baseYarn: string,
   viewSide: 'front' | 'back' = 'front',
+  borShiftCols?: number,
 ): string {
-  const clampedStockRows = Math.max(1, Math.min(doc.height, stockinetteRows));
-  const sr = Math.max(0, Math.min(clampedStockRows - 1, Math.floor((r / Math.max(1, rows)) * clampedStockRows)));
-  const rawC = Math.floor((c / Math.max(1, cols)) * doc.width);
-  const shift = viewSide === 'back' ? Math.floor(doc.width / 2) : 0;
-  const sc = ((rawC + shift) % doc.width + doc.width) % doc.width;
-  return chartColorAt(doc, sr, sc, baseYarn);
+  return sampleExactZoneHex(doc, r, c, cols, rows, 0, Math.max(1, Math.min(doc.height, stockinetteRows)), baseYarn, baseYarn, viewSide, borShiftCols);
 }
 
 function samplePlacementHex(
@@ -477,34 +565,40 @@ function drawSweater(
   ribType: RibType = '1x1',
   ribRows = 12,
   viewSide: 'front' | 'back' = 'front',
+  brimColor?: string | null,
+  borShiftCols?: number,
 ) {
+  const trimColor = brimColor || baseYarn;
   const maxSide = Math.max(doc.width, doc.height);
-  // Target display stitch height (in 640×560 SVG units)
+  // Match mittens' crisp, well-defined stockinette V-stitch clarity across all garments
   const stitchDispH = placement === 'exact'
-    ? Math.max(3.6, Math.min(8.6, 372 / Math.max(16, doc.height)))
-    : Math.max(4.6, Math.min(9.4, 152 / Math.max(12, maxSide)));
-  const stitchDispW = stitchDispH * STITCH_ASPECT;
+    ? Math.max(4.6, Math.min(9.5, 372 / Math.max(16, doc.height)))
+    : Math.max(5.0, Math.min(9.8, 168 / Math.max(12, maxSide)));
+  const stitchAspect = getActiveStitchAspect();
+  const stitchDispW = stitchDispH * stitchAspect;
 
-  // Higher internal stitch pixel resolution in modal for crisp 6× wool macro zoom
-  const pxScale = quality === 'modal' ? 2.45 : 1.75;
-  const ph = Math.max(8, Math.min(30, Math.round(stitchDispH * pxScale)));
-  const pw = Math.max(10, Math.round(ph * STITCH_ASPECT));
+  // Consistent crisp internal stitch pixel resolution matching mittens
+  const pxScale = quality === 'modal' ? 4.6 : 2.15;
+  const ph = Math.max(quality === 'modal' ? 24 : 18, Math.min(quality === 'modal' ? 62 : 42, Math.round(stitchDispH * pxScale)));
+  const pw = Math.max(quality === 'modal' ? 19 : 14, Math.round(ph * stitchAspect));
 
   // Torso bounding box (in 640×560 logical coordinates)
   // Align stockinette body strictly between top shoulder/neckline and top edge of the ribbed hem!
   const effectiveRibRows = Math.max(0, Math.min(doc.height - 1, Math.round(ribRows)));
   const stockinetteRows = placement === 'exact' ? Math.max(1, doc.height - effectiveRibRows) : doc.height;
   const hasRibHem = effectiveRibRows > 0 || placement !== 'exact';
+  const hemVisualH = hasRibHem ? Math.round(32 + Math.max(4, Math.min(24, ribRows || 10)) * 2.1) : 0;
+  const hemTopY = hasRibHem ? Math.max(398, Math.min(460, 492 - hemVisualH)) : 472;
 
   const torsoLeft = 188;
   const torsoRight = 452;
   const torsoTop = placement === 'exact' ? 98 : 88;
-  const torsoBottom = placement === 'exact' ? (hasRibHem ? 434 : 472) : 460;
+  const torsoBottom = placement === 'exact' ? (hasRibHem ? hemTopY : 472) : Math.min(466, hemTopY + 26);
   const torsoW = torsoRight - torsoLeft;
   const torsoH = torsoBottom - torsoTop;
 
-  const torsoCols = placement === 'exact' ? Math.max(12, Math.min(84, doc.width)) : Math.ceil(torsoW / stitchDispW) + 2;
-  const torsoRows = placement === 'exact' ? Math.max(12, Math.min(104, stockinetteRows)) : Math.ceil(torsoH / stitchDispH) + 2;
+  const torsoCols = placement === 'exact' ? Math.max(12, Math.min(120, doc.width)) : Math.ceil(torsoW / stitchDispW) + 2;
+  const torsoRows = placement === 'exact' ? Math.max(12, Math.min(120, stockinetteRows)) : Math.ceil(torsoH / stitchDispH) + 2;
   const centerR = torsoRows * 0.44;
   const centerC = torsoCols * 0.5;
 
@@ -516,7 +610,7 @@ function drawSweater(
     ph,
     (r, c) =>
       placement === 'exact'
-        ? sampleExactStockinetteHex(doc, r, c, torsoCols, torsoRows, stockinetteRows, baseYarn, viewSide)
+        ? sampleExactStockinetteHex(doc, r, c, torsoCols, torsoRows, stockinetteRows, baseYarn, viewSide, borShiftCols)
         : samplePlacementHex(doc, r, c, torsoCols, torsoRows, centerR, centerC, placement, baseYarn, 'sweater', viewSide),
     baseYarn,
     style,
@@ -560,10 +654,26 @@ function drawSweater(
   // Build dense rib-knit canvas matching user's exact ribType (1x1 / 2x2 / 3x2)
   const ribPh = Math.max(12, Math.round(ph * 0.92));
   const ribPw = Math.max(10, Math.round(ribPh * 0.88));
-  const hemRibRows = Math.max(6, Math.min(18, ribRows > 0 ? Math.round(ribRows) : 8));
-  const hemRib = getCachedRib(54, hemRibRows, ribPw, ribPh, baseYarn, style, ribType);
-  const cuffRib = getCachedRib(26, 10, ribPw, ribPh, baseYarn, style, ribType);
-  const neckRib = getCachedRib(18, 8, ribPw, ribPh, baseYarn, style, ribType);
+  const hemRibRows = Math.max(4, Math.min(30, ribRows > 0 ? Math.round(ribRows) : 8));
+  const hemRibCols = placement === 'exact' ? Math.max(24, Math.min(120, doc.width)) : 54;
+  const hemRib = buildTrimRibCanvas(
+    doc,
+    hemRibCols,
+    hemRibRows,
+    ribPw,
+    ribPh,
+    baseYarn,
+    trimColor,
+    style,
+    ribType,
+    stockinetteRows,
+    doc.height,
+    viewSide,
+    borShiftCols,
+    placement === 'exact' && effectiveRibRows > 0,
+  );
+  const cuffRib = getCachedRib(26, 10, ribPw, ribPh, trimColor, style, ribType);
+  const neckRib = getCachedRib(18, 8, ribPw, ribPh, trimColor, style, ribType);
 
   // Organic garment paths
   const leftSleevePath = (c: CanvasRenderingContext2D) => {
@@ -606,8 +716,8 @@ function drawSweater(
 
   const hemPath = (c: CanvasRenderingContext2D) => {
     c.beginPath();
-    c.moveTo(203, 434);
-    c.quadraticCurveTo(320, 444, 437, 434);
+    c.moveTo(203, hemTopY);
+    c.quadraticCurveTo(320, hemTopY + 10, 437, hemTopY);
     c.lineTo(431, 480);
     c.quadraticCurveTo(429, 490, 418, 492);
     c.quadraticCurveTo(320, 502, 222, 492);
@@ -806,8 +916,8 @@ function drawSweater(
     ctx.strokeStyle = rgba(SHADOW_INK, 0.34);
     ctx.lineWidth = 7;
     ctx.beginPath();
-    ctx.moveTo(200, 435);
-    ctx.quadraticCurveTo(320, 445, 440, 435);
+    ctx.moveTo(200, hemTopY + 1);
+    ctx.quadraticCurveTo(320, hemTopY + 11, 440, hemTopY + 1);
     ctx.stroke();
     ctx.restore();
   }
@@ -836,10 +946,12 @@ function drawSweater(
 
   // --- 7. Ribbed Waistband / Hem (cinched tubular rib-knit, skipped when ribRows === 0 in exact mode) ---
   if (hasRibHem) {
+    const hemDrawTop = hemTopY - 2;
+    const hemDrawH = Math.max(36, 502 - hemDrawTop);
     ctx.save();
     hemPath(ctx);
     ctx.clip();
-    drawCylindricalFabric(ctx, hemRib, 200, 432, 240, 70, 0.28, 5, 1.1);
+    drawCylindricalFabric(ctx, hemRib, 200, hemDrawTop, 240, hemDrawH, 0.28, 5, 1.1);
     const hemCyl = ctx.createLinearGradient(200, 0, 440, 0);
     hemCyl.addColorStop(0, rgba(SHADOW_INK, 0.28));
     hemCyl.addColorStop(0.18, rgba(SHADOW_INK, 0.06));
@@ -847,15 +959,15 @@ function drawSweater(
     hemCyl.addColorStop(0.8, rgba(SHADOW_INK, 0.08));
     hemCyl.addColorStop(1, rgba(SHADOW_INK, 0.30));
     ctx.fillStyle = hemCyl;
-    ctx.fillRect(198, 428, 244, 80);
+    ctx.fillRect(198, hemDrawTop - 4, 244, hemDrawH + 10);
 
-    const hemV = ctx.createLinearGradient(0, 434, 0, 496);
+    const hemV = ctx.createLinearGradient(0, hemTopY, 0, 496);
     hemV.addColorStop(0, rgba(SHADOW_INK, 0.34));
     hemV.addColorStop(0.18, rgba(WARM_KEY, 0.10));
     hemV.addColorStop(0.75, 'rgba(0,0,0,0)');
     hemV.addColorStop(1, rgba(SHADOW_INK, 0.36));
     ctx.fillStyle = hemV;
-    ctx.fillRect(198, 428, 244, 80);
+    ctx.fillRect(198, hemDrawTop - 4, 244, hemDrawH + 10);
     ctx.restore();
 
     // Subtle rolled highlight right at top of ribbed hem transition
@@ -863,8 +975,8 @@ function drawSweater(
     ctx.strokeStyle = rgba(WARM_KEY, 0.24);
     ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.moveTo(205, 435.5);
-    ctx.quadraticCurveTo(320, 445.5, 435, 435.5);
+    ctx.moveTo(205, hemTopY + 1.5);
+    ctx.quadraticCurveTo(320, hemTopY + 11.5, 435, hemTopY + 1.5);
     ctx.stroke();
     ctx.restore();
   }
@@ -894,7 +1006,7 @@ function drawSweater(
   ctx.save();
   outerCollarPath(ctx);
   ctx.clip();
-  ctx.fillStyle = mixHex(baseYarn, SHADOW_INK, 0.14);
+  ctx.fillStyle = mixHex(trimColor, SHADOW_INK, 0.14);
   ctx.fillRect(240, 66, 160, 88);
 
   const collarSegments = 36;
@@ -1011,27 +1123,44 @@ function drawBeanie(
   ribType: RibType = '2x2',
   ribRows = 10,
   viewSide: 'front' | 'back' = 'front',
+  beanieConstruction: BeanieConstruction = 'cuffed',
+  brimColor?: string | null,
+  showPomOverride?: boolean | null,
+  borShiftCols?: number,
 ) {
+  const trimColor = brimColor || baseYarn;
   const maxSide = Math.max(doc.width, doc.height);
   const stitchDispH = placement === 'exact'
-    ? Math.max(4.0, Math.min(10.0, 260 / Math.max(12, doc.height)))
+    ? Math.max(4.6, Math.min(9.6, 260 / Math.max(12, doc.height)))
     : Math.max(5.6, Math.min(11.4, 198 / Math.max(12, maxSide)));
-  const stitchDispW = stitchDispH * STITCH_ASPECT;
-  const pxScale = quality === 'modal' ? 2.55 : 1.8;
-  const ph = Math.max(9, Math.min(32, Math.round(stitchDispH * pxScale)));
-  const pw = Math.max(11, Math.round(ph * STITCH_ASPECT));
+  const stitchAspect = getActiveStitchAspect();
+  const stitchDispW = stitchDispH * stitchAspect;
+  // Match mittens' crisp stockinette resolution floor so every beanie V-stitch stays sharp
+  const pxScale = quality === 'modal' ? 4.6 : 2.15;
+  const ph = Math.max(quality === 'modal' ? 24 : 18, Math.min(quality === 'modal' ? 62 : 42, Math.round(stitchDispH * pxScale)));
+  const pw = Math.max(quality === 'modal' ? 19 : 14, Math.round(ph * stitchAspect));
 
   const effectiveRibRows = Math.max(0, Math.min(doc.height - 1, Math.round(ribRows)));
   const stockinetteRows = placement === 'exact' ? Math.max(1, doc.height - effectiveRibRows) : doc.height;
   const hasRibBrim = effectiveRibRows > 0 || placement !== 'exact';
 
-  const crownTop = 128;
-  const crownBottom = hasRibBrim ? 388 : 478;
+  // Adjust crown & brim silhouette dynamically by beanie construction + brim size (ribRows)
+  const crownTop = beanieConstruction === 'slouchy' ? 98 : beanieConstruction === 'watch' ? 148 : 128;
+  const totalHeightForScale = Math.max(24, doc.height);
+  const rawBrimPx = (Math.max(4, effectiveRibRows || 8) / totalHeightForScale) * (496 - crownTop);
+  const constructionBias = beanieConstruction === 'watch' ? 24 : beanieConstruction === 'cuffed' ? 12 : -4;
+  const minBrimPx = beanieConstruction === 'watch' ? 76 : beanieConstruction === 'cuffed' ? 58 : 38;
+  const targetBrimPx = Math.max(minBrimPx, Math.min(196, Math.round(rawBrimPx + constructionBias)));
+  const crownBottom = !hasRibBrim ? 478 : Math.max(crownTop + 112, Math.min(448, 492 - targetBrimPx));
   const crownH = crownBottom - crownTop;
-  const crownMaxW = 344;
+  const crownMaxW = beanieConstruction === 'slouchy' ? 364 : 344;
+  const showPom =
+    showPomOverride !== null && showPomOverride !== undefined
+      ? showPomOverride
+      : beanieConstruction === 'cuffed' || beanieConstruction === 'stockinette';
 
-  const crownCols = placement === 'exact' ? Math.max(12, Math.min(84, doc.width)) : Math.ceil(crownMaxW / stitchDispW) + 2;
-  const crownRows = placement === 'exact' ? Math.max(12, Math.min(84, stockinetteRows)) : Math.ceil(crownH / stitchDispH) + 2;
+  const crownCols = placement === 'exact' ? Math.max(12, Math.min(120, doc.width)) : Math.ceil(crownMaxW / stitchDispW) + 2;
+  const crownRows = placement === 'exact' ? Math.max(12, Math.min(120, stockinetteRows)) : Math.ceil(crownH / stitchDispH) + 2;
   const centerR = crownRows * 0.56;
   const centerC = crownCols * 0.5;
 
@@ -1042,35 +1171,71 @@ function drawBeanie(
     ph,
     (r, c) =>
       placement === 'exact'
-        ? sampleExactStockinetteHex(doc, r, c, crownCols, crownRows, stockinetteRows, baseYarn, viewSide)
+        ? sampleExactStockinetteHex(doc, r, c, crownCols, crownRows, stockinetteRows, baseYarn, viewSide, borShiftCols)
         : samplePlacementHex(doc, r, c, crownCols, crownRows, centerR, centerC, placement, baseYarn, 'beanie', viewSide),
     baseYarn,
     style,
   );
 
-  const ribPh = Math.max(14, Math.round(ph * 1.0));
-  const ribPw = Math.max(12, Math.round(ribPh * 0.9));
-  const brimRows = Math.max(8, Math.min(20, ribRows > 0 ? Math.round(ribRows) : 10));
-  const brimRib = getCachedRib(42, brimRows, ribPw, ribPh, baseYarn, style, ribType);
+  const ribPh = Math.max(quality === 'modal' ? 24 : 16, Math.round(ph * 1.0));
+  const ribPw = Math.max(quality === 'modal' ? 20 : 14, Math.round(ribPh * 0.88));
+  const brimRows =
+    ribRows > 0
+      ? Math.max(4, Math.min(36, Math.round(ribRows)))
+      : beanieConstruction === 'watch'
+        ? 14
+        : beanieConstruction === 'slouchy' || beanieConstruction === 'stockinette'
+          ? 6
+          : 10;
+  const brimCols = placement === 'exact' ? Math.max(24, Math.min(120, doc.width)) : 42;
+  const brimRib = buildTrimRibCanvas(
+    doc,
+    brimCols,
+    brimRows,
+    ribPw,
+    ribPh,
+    baseYarn,
+    trimColor,
+    style,
+    ribType,
+    stockinetteRows,
+    doc.height,
+    viewSide,
+    borShiftCols,
+    placement === 'exact' && effectiveRibRows > 0,
+  );
 
   const crownPath = (c: CanvasRenderingContext2D) => {
+    const baseSideX = beanieConstruction === 'slouchy' ? 138 : 148;
+    const rightSideX = 640 - baseSideX;
+    const brimJoinY = hasRibBrim ? crownBottom + 4 : 478;
     c.beginPath();
-    c.moveTo(148, hasRibBrim ? 392 : 478);
-    c.bezierCurveTo(146, 252, 186, 134, 320, 128);
-    c.bezierCurveTo(454, 134, 494, 252, 492, hasRibBrim ? 392 : 478);
-    c.quadraticCurveTo(320, hasRibBrim ? 412 : 494, 148, hasRibBrim ? 392 : 478);
+    c.moveTo(baseSideX, brimJoinY);
+    if (beanieConstruction === 'slouchy') {
+      c.bezierCurveTo(118, 260, 162, 106, 320, crownTop);
+      c.bezierCurveTo(478, 106, 522, 260, rightSideX, brimJoinY);
+    } else {
+      c.bezierCurveTo(146, crownTop + crownH * 0.48, 186, crownTop + 6, 320, crownTop);
+      c.bezierCurveTo(454, crownTop + 6, 494, crownTop + crownH * 0.48, rightSideX, brimJoinY);
+    }
+    c.quadraticCurveTo(320, hasRibBrim ? brimJoinY + 18 : 494, baseSideX, brimJoinY);
     c.closePath();
   };
 
   const brimPath = (c: CanvasRenderingContext2D) => {
+    const brimTopY = crownBottom - 4;
+    const isFolded = beanieConstruction === 'cuffed' || beanieConstruction === 'watch';
+    const leftX = isFolded ? 138 : 148;
+    const rightX = 640 - leftX;
+    const outX = isFolded ? 130 : 144;
     c.beginPath();
-    c.moveTo(138, 384);
-    c.quadraticCurveTo(320, 399, 502, 384); // soft upward-hugging front curve
-    c.bezierCurveTo(510, 422, 506, 456, 494, 474);
+    c.moveTo(leftX, brimTopY);
+    c.quadraticCurveTo(320, brimTopY + 15, rightX, brimTopY);
+    c.bezierCurveTo(640 - outX, brimTopY + 34, 640 - outX - 4, 456, 494, 474);
     c.quadraticCurveTo(488, 483, 476, 484);
     c.quadraticCurveTo(320, 500, 164, 484);
     c.quadraticCurveTo(152, 483, 146, 474);
-    c.bezierCurveTo(134, 456, 130, 422, 138, 384);
+    c.bezierCurveTo(outX + 4, 456, outX, brimTopY + 34, leftX, brimTopY);
     c.closePath();
   };
 
@@ -1100,21 +1265,22 @@ function drawBeanie(
   ctx.fillStyle = mixHex(baseYarn, SHADOW_INK, 0.12);
   ctx.fillRect(130, 118, 380, 290);
 
-  // Render row-by-row from top to bottom with gentle dome width taper & horizontal curvature!
-  const rowSlices = 84;
+  // Crisp spherical crown decrease warp (clean minimal overlap so V-stitches stay as sharp as mittens!)
+  const rowSlices = 36;
   const sliceH = crownH / rowSlices;
   for (let s = 0; s < rowSlices; s++) {
     const v = s / rowSlices; // 0 apex .. 1 brim line
     const y = crownTop + v * crownH;
-    // Width of beanie dome at height v (follows organic crown decrease curvature)
-    const domeWidthFactor = Math.pow(Math.sin(Math.min(1, v * 0.95 + 0.05) * Math.PI * 0.5), 0.65);
+    const domeWidthFactor =
+      beanieConstruction === 'slouchy'
+        ? Math.pow(Math.sin(Math.min(1, v * 0.92 + 0.08) * Math.PI * 0.5), 0.55)
+        : Math.pow(Math.sin(Math.min(1, v * 0.95 + 0.05) * Math.PI * 0.5), 0.65);
     const drawW = 48 + (crownMaxW - 48) * domeWidthFactor;
     const xLeft = 320 - drawW / 2;
     const sy = v * crownFabric.height;
-    const sh = Math.max(1, crownFabric.height / rowSlices + 1.2);
+    const sh = Math.max(1, crownFabric.height / rowSlices);
 
-    // Sub-slice horizontally for subtle cylinder wrap around the curved sides of the head
-    const hSlices = 42;
+    const hSlices = 28;
     const hW = drawW / hSlices;
     for (let i = 0; i < hSlices; i++) {
       const u0 = i / hSlices;
@@ -1122,13 +1288,12 @@ function drawBeanie(
       const mapU = (u: number) => {
         const z = u * 2 - 1;
         const curved = Math.sin(z * Math.PI * 0.5) * 0.52 + z * 0.48;
-        return (z * 0.64 + curved * 0.36) * 0.5 + 0.5;
+        return (z * 0.66 + curved * 0.34) * 0.5 + 0.5;
       };
       const su0 = mapU(u0);
       const su1 = mapU(u1);
-      // Slight gentle downward arch across the center front of the crown
       const uMid = (u0 + u1) * 0.5;
-      const latBow = Math.sin(uMid * Math.PI) * 9 * (1 - v * 0.45);
+      const latBow = Math.sin(uMid * Math.PI) * 8 * (1 - v * 0.45);
       ctx.drawImage(
         crownFabric,
         su0 * crownFabric.width,
@@ -1137,8 +1302,8 @@ function drawBeanie(
         sh,
         xLeft + i * hW,
         placement === 'exact' ? y + latBow : y + latBow - 4,
-        hW + 0.75,
-        sliceH + 1.2,
+        hW + 0.35,
+        sliceH + 0.35,
       );
     }
   }
@@ -1176,24 +1341,26 @@ function drawBeanie(
   ctx.fillStyle = pomShadow;
   ctx.fillRect(250, 118, 140, 90);
 
-  // Upward cast shadow from the thick turned-up brim fold
+  // Upward cast shadow from the turned-up brim fold
   if (hasRibBrim) {
-    const brimCast = ctx.createLinearGradient(0, 362, 0, 398);
+    const brimCast = ctx.createLinearGradient(0, crownBottom - 26, 0, crownBottom + 10);
     brimCast.addColorStop(0, 'rgba(0,0,0,0)');
-    brimCast.addColorStop(1, rgba(SHADOW_INK, 0.34));
+    brimCast.addColorStop(1, rgba(SHADOW_INK, beanieConstruction === 'cuffed' || beanieConstruction === 'watch' ? 0.34 : 0.18));
     ctx.fillStyle = brimCast;
-    ctx.fillRect(140, 358, 360, 44);
+    ctx.fillRect(128, crownBottom - 30, 384, 44);
   }
   ctx.restore();
 
   // --- 3. Thick Folded Ribbed Brim / Cuff (skipped when ribRows === 0 in exact mode) ---
   if (hasRibBrim) {
+  const brimDrawTop = crownBottom - 10;
+  const brimDrawH = 496 - brimDrawTop;
   ctx.save();
   ctx.shadowColor = rgba(SHADOW_INK, 0.24);
   ctx.shadowBlur = 22;
   ctx.shadowOffsetX = 4;
   ctx.shadowOffsetY = 12;
-  ctx.fillStyle = baseYarn;
+  ctx.fillStyle = trimColor;
   brimPath(ctx);
   ctx.fill();
   ctx.restore();
@@ -1201,11 +1368,11 @@ function drawBeanie(
   ctx.save();
   brimPath(ctx);
   ctx.clip();
-  ctx.fillStyle = mixHex(baseYarn, SHADOW_INK, 0.1);
-  ctx.fillRect(128, 376, 384, 130);
+  ctx.fillStyle = mixHex(trimColor, SHADOW_INK, 0.1);
+  ctx.fillRect(124, brimDrawTop - 4, 392, brimDrawH + 16);
 
   // Cylindrically foreshortened vertical rib-knit wrapping smoothly around the cuff!
-  drawCylindricalFabric(ctx, brimRib, 132, 378, 376, 118, 0.34, 8, 1.6);
+  drawCylindricalFabric(ctx, brimRib, 132, brimDrawTop, 376, brimDrawH, 0.34, 8, 1.6);
 
   // Cuff horizontal cylindrical lighting
   const brimCyl = ctx.createLinearGradient(132, 0, 508, 0);
@@ -1216,16 +1383,16 @@ function drawBeanie(
   brimCyl.addColorStop(0.86, rgba(SHADOW_INK, 0.16));
   brimCyl.addColorStop(1, rgba(SHADOW_INK, 0.38));
   ctx.fillStyle = brimCyl;
-  ctx.fillRect(128, 376, 384, 130);
+  ctx.fillRect(124, brimDrawTop - 4, 392, brimDrawH + 16);
 
   // Plush top rounded roll highlight & bottom cast-on shadow
-  const brimV = ctx.createLinearGradient(0, 382, 0, 492);
+  const brimV = ctx.createLinearGradient(0, brimDrawTop, 0, 492);
   brimV.addColorStop(0, rgba(WARM_KEY, 0.20));
   brimV.addColorStop(0.22, 'rgba(0,0,0,0)');
   brimV.addColorStop(0.76, 'rgba(0,0,0,0)');
   brimV.addColorStop(1, rgba(SHADOW_INK, 0.38));
   ctx.fillStyle = brimV;
-  ctx.fillRect(128, 376, 384, 130);
+  ctx.fillRect(124, brimDrawTop - 4, 392, brimDrawH + 16);
   ctx.restore();
 
   // Subtle top-fold crease highlight along the brim roll
@@ -1233,8 +1400,8 @@ function drawBeanie(
   ctx.strokeStyle = rgba(WARM_KEY, 0.30);
   ctx.lineWidth = 1.6;
   ctx.beginPath();
-  ctx.moveTo(144, 386.5);
-  ctx.quadraticCurveTo(320, 401.5, 496, 386.5);
+  ctx.moveTo(144, crownBottom - 1.5);
+  ctx.quadraticCurveTo(320, crownBottom + 13.5, 496, crownBottom - 1.5);
   ctx.stroke();
   ctx.restore();
 
@@ -1302,18 +1469,20 @@ function drawBeanie(
     1.15,
   );
 
-  // --- 5. Fluffy Radiating Wool Pom-Pom ---
-  const pomScale = quality === 'modal' ? 2.25 : 1.55;
-  const pomRadius = 40;
-  const pomCv = getCachedPom(Math.round(pomRadius * pomScale), baseYarn, style);
-  const pomDrawSize = pomCv.width / pomScale;
-  ctx.save();
-  ctx.shadowColor = rgba(SHADOW_INK, 0.24);
-  ctx.shadowBlur = 16;
-  ctx.shadowOffsetX = 3;
-  ctx.shadowOffsetY = 9;
-  ctx.drawImage(pomCv, 320 - pomDrawSize / 2, 114 - pomDrawSize / 2, pomDrawSize, pomDrawSize);
-  ctx.restore();
+  // --- 5. Fluffy Radiating Wool Pom-Pom (for cuffed & single brim constructions) ---
+  if (showPom) {
+    const pomScale = quality === 'modal' ? 3.0 : 1.55;
+    const pomRadius = 40;
+    const pomCv = getCachedPom(Math.round(pomRadius * pomScale), baseYarn, style);
+    const pomDrawSize = pomCv.width / pomScale;
+    ctx.save();
+    ctx.shadowColor = rgba(SHADOW_INK, 0.24);
+    ctx.shadowBlur = 16;
+    ctx.shadowOffsetX = 3;
+    ctx.shadowOffsetY = 9;
+    ctx.drawImage(pomCv, 320 - pomDrawSize / 2, crownTop - 14 - pomDrawSize / 2, pomDrawSize, pomDrawSize);
+    ctx.restore();
+  }
 }
 
 /**
@@ -1330,34 +1499,112 @@ function drawMittens(
   ribType: RibType = '1x1',
   ribRows = 10,
   viewSide: 'front' | 'back' = 'front',
+  mittenConstruction: MittenConstruction = 'fingerless',
+  brimColor?: string | null,
+  borShiftCols?: number,
+  mittenOptions?: StoredMittenOptions,
 ) {
+  const trimColor = brimColor || baseYarn;
+  const hasThumb = mittenOptions ? mittenOptions.hasThumb : true;
+  const hasFingers = mittenOptions ? mittenOptions.hasFingers : mittenConstruction !== 'classic';
+  const thumbHex = mittenOptions?.thumbColor || null;
+  const fingerHex = mittenOptions?.fingerColor || trimColor;
   const effectiveRibRows = Math.max(0, Math.min(doc.height - 1, Math.round(ribRows)));
   const stockinetteRows = placement === 'exact' ? Math.max(1, doc.height - effectiveRibRows) : doc.height;
   const hasRibCuff = effectiveRibRows > 0 || placement !== 'exact';
+  const cuffTopY = hasRibCuff ? Math.max(76, Math.min(152, 198 - Math.round(42 + Math.max(4, Math.min(24, ribRows || 10)) * 2.8))) : 196;
+  const rawTopRows =
+    mittenOptions && hasFingers
+      ? mittenOptions.fingerLengthRows
+      : Math.max(2, Math.round(doc.height * 0.08));
+  const topTrimRows =
+    placement === 'exact' && hasFingers && mittenConstruction !== 'classic'
+      ? Math.min(Math.max(1, stockinetteRows - 1), Math.max(2, Math.round(rawTopRows)))
+      : 0;
 
-  const cols = Math.max(12, Math.min(64, doc.width));
-  const rows = Math.max(12, Math.min(72, stockinetteRows));
-  const stitchDispH = Math.max(4.4, Math.min(9.5, 250 / Math.max(12, rows)));
-  const pxScale = quality === 'modal' ? 2.4 : 1.75;
-  const ph = Math.max(9, Math.min(28, Math.round(stitchDispH * pxScale)));
-  const pw = Math.max(11, Math.round(ph * STITCH_ASPECT));
+  const cols = Math.max(12, Math.min(120, doc.width));
+  const bodyRows = Math.max(12, Math.min(120, Math.max(1, stockinetteRows - topTrimRows)));
+  const stitchDispH = Math.max(4.6, Math.min(9.6, 250 / Math.max(12, bodyRows)));
+  const pxScale = quality === 'modal' ? 4.6 : 2.15;
+  const ph = Math.max(quality === 'modal' ? 24 : 18, Math.min(quality === 'modal' ? 62 : 42, Math.round(stitchDispH * pxScale)));
+  const pw = Math.max(quality === 'modal' ? 19 : 14, Math.round(ph * getActiveStitchAspect()));
 
   const fabric = renderStockinetteGridCanvas(
     cols,
-    rows,
+    bodyRows,
     pw,
     ph,
     (r, c) =>
       placement === 'exact'
-        ? sampleExactStockinetteHex(doc, r, c, cols, rows, stockinetteRows, baseYarn, viewSide)
-        : samplePlacementHex(doc, r, c, cols, rows, rows * 0.5, cols * 0.5, placement, baseYarn, 'mittens', viewSide),
+        ? sampleExactZoneHex(doc, r, c, cols, bodyRows, topTrimRows, stockinetteRows, baseYarn, baseYarn, viewSide, borShiftCols)
+        : samplePlacementHex(doc, r, c, cols, bodyRows, bodyRows * 0.5, cols * 0.5, placement, baseYarn, 'mittens', viewSide),
     baseYarn,
     style,
   );
   const ribPh = Math.max(12, Math.round(ph * 0.95));
   const ribPw = Math.max(10, Math.round(ribPh * 0.9));
-  const wristRib = getCachedRib(26, Math.max(6, Math.min(16, ribRows || 10)), ribPw, ribPh, baseYarn, style, ribType);
-  const topRib = getCachedRib(22, 6, ribPw, ribPh, baseYarn, style, ribType);
+  const wristCols = placement === 'exact' ? Math.max(16, Math.min(120, doc.width)) : 26;
+  const wristRows = Math.max(4, Math.min(36, ribRows || 10));
+  const wristRib = buildTrimRibCanvas(
+    doc,
+    wristCols,
+    wristRows,
+    ribPw,
+    ribPh,
+    baseYarn,
+    trimColor,
+    style,
+    ribType,
+    stockinetteRows,
+    doc.height,
+    viewSide,
+    borShiftCols,
+    placement === 'exact' && effectiveRibRows > 0,
+  );
+  const topCols = placement === 'exact' ? Math.max(16, Math.min(120, doc.width)) : 22;
+  const topRib = buildTrimRibCanvas(
+    doc,
+    topCols,
+    Math.max(3, topTrimRows || 6),
+    ribPw,
+    ribPh,
+    baseYarn,
+    fingerHex,
+    style,
+    ribType,
+    0,
+    Math.max(1, topTrimRows),
+    viewSide,
+    borShiftCols,
+    placement === 'exact' && topTrimRows > 0 && !mittenOptions?.fingerColor,
+  );
+
+  // Normalized thumb / finger vertical geometry driven by mittenOptions
+  const totalRows = Math.max(8, doc.height);
+  const autoThumbStart = Math.max(1, Math.round(totalRows * 0.44));
+  const thumbStartRow1 = mittenOptions?.thumbStartRow
+    ? Math.max(1, Math.min(totalRows - 1, mittenOptions.thumbStartRow))
+    : autoThumbStart;
+  const thumbLenRows = mittenOptions?.thumbLengthRows ?? 10;
+  const thumbWidthScale = mittenOptions ? Math.max(0.55, Math.min(1.55, mittenOptions.thumbWidthSt / 9)) : 1;
+  const thumbLenScale = mittenOptions ? Math.max(0.55, Math.min(1.6, thumbLenRows / 10)) : 1;
+  // Map 1-based bottom row into local mitten Y (cuff bottom 198 -> top -150)
+  const bottomLimitY = hasRibCuff ? 196 : 196;
+  const topLimitY = -148;
+  const rowToY = (r1: number) => {
+    const frac = Math.max(0, Math.min(1, (r1 - 1) / Math.max(1, totalRows - 1)));
+    return bottomLimitY + (topLimitY - bottomLimitY) * frac;
+  };
+  const thumbBaseY = Math.max(-75, Math.min(130, rowToY(thumbStartRow1)));
+  const thumbTopY = Math.max(-128, Math.min(thumbBaseY - 22, rowToY(thumbStartRow1 + thumbLenRows)));
+  const thumbMidY = (thumbBaseY + thumbTopY) * 0.5;
+  const thumbOutX = 70 + 54 * thumbWidthScale;
+
+  // Finger / flap geometry
+  const flapRows = mittenOptions?.fingerLengthRows ?? Math.round(totalRows * 0.24);
+  const flapFrac = Math.max(0.14, Math.min(0.46, flapRows / totalRows));
+  const flapSeamY = topLimitY + (bottomLimitY - topLimitY) * flapFrac;
+  const trimHeightPx = Math.max(18, Math.min(72, 24 + (mittenOptions?.fingerLengthRows ?? 6) * (mittenConstruction === 'convertible' ? 2.6 : 1.6)));
 
   const drawOne = (cx: number, mirror: 1 | -1, tilt: number) => {
     ctx.save();
@@ -1366,15 +1613,41 @@ function drawMittens(
     ctx.scale(mirror, 1);
 
     const bodyPath = (c: CanvasRenderingContext2D) => {
-      const bottomY = hasRibCuff ? 128 : 196;
+      const bottomY = hasRibCuff ? cuffTopY + 4 : 196;
+      const isClosed = mittenConstruction === 'classic' && !hasFingers;
+      const hasThumbBump = hasThumb && mittenConstruction !== 'wrist-warmer';
       c.beginPath();
       c.moveTo(-66, bottomY);
-      c.bezierCurveTo(-72, 42, -74, -44, -64, -148);
-      c.quadraticCurveTo(0, -162, 64, -148);
-      c.bezierCurveTo(72, -104, 72, -56, 70, -18);
-      // Curved thumb gusset silhouette
-      c.bezierCurveTo(106, -42, 126, -30, 124, -4);
-      c.bezierCurveTo(122, 26, 98, 56, 72, 76);
+      if (isClosed) {
+        c.bezierCurveTo(-74, 42, -74, -54, -62, -112);
+        c.bezierCurveTo(-50, -168, 50, -168, 62, -112);
+        c.bezierCurveTo(72, -74, 72, Math.min(-34, thumbTopY - 12), 70, thumbTopY);
+      } else {
+        c.bezierCurveTo(-72, 42, -74, -44, -64, -148);
+        c.quadraticCurveTo(0, -162, 64, -148);
+        c.bezierCurveTo(72, -104, 72, Math.min(-40, thumbTopY - 12), 70, thumbTopY);
+      }
+      if (hasThumbBump) {
+        // Curved thumb gusset silhouette scaled by user thumb size & start row
+        c.bezierCurveTo(
+          70 + 36 * thumbWidthScale,
+          thumbTopY - 16 * thumbLenScale,
+          thumbOutX,
+          thumbMidY - 12,
+          thumbOutX - 2,
+          thumbMidY + 8,
+        );
+        c.bezierCurveTo(
+          thumbOutX - 6,
+          thumbBaseY - 8,
+          70 + 28 * thumbWidthScale,
+          thumbBaseY + 6,
+          70,
+          Math.min(bottomY - 8, thumbBaseY + 18),
+        );
+      } else {
+        c.bezierCurveTo(72, 20, 70, 56, 68, 84);
+      }
       c.lineTo(66, bottomY);
       if (!hasRibCuff) {
         c.quadraticCurveTo(0, 206, -66, bottomY);
@@ -1384,19 +1657,20 @@ function drawMittens(
 
     const cuffPath = (c: CanvasRenderingContext2D) => {
       c.beginPath();
-      c.moveTo(-62, 124);
-      c.quadraticCurveTo(0, 134, 62, 124);
+      c.moveTo(-62, cuffTopY);
+      c.quadraticCurveTo(0, cuffTopY + 10, 62, cuffTopY);
       c.lineTo(58, 198);
       c.quadraticCurveTo(0, 208, -58, 198);
       c.closePath();
     };
 
     const trimPath = (c: CanvasRenderingContext2D) => {
+      const trimBotY = -148 + trimHeightPx;
       c.beginPath();
       c.moveTo(-64, -148);
       c.quadraticCurveTo(0, -160, 64, -148);
-      c.lineTo(62, -120);
-      c.quadraticCurveTo(0, -130, -62, -120);
+      c.lineTo(62, trimBotY);
+      c.quadraticCurveTo(0, trimBotY - 10, -62, trimBotY);
       c.closePath();
     };
 
@@ -1418,8 +1692,37 @@ function drawMittens(
     bodyPath(ctx);
     ctx.clip();
     const bodyDrawTop = -125;
-    const bodyDrawH = hasRibCuff ? 249 : 322;
+    const bodyDrawH = hasRibCuff ? Math.max(160, cuffTopY + 125) : 322;
     drawCylindricalFabric(ctx, fabric, -76, bodyDrawTop, 204, bodyDrawH, 0.28, 3, 0.8);
+
+    // Optional contrast thumb overlay tint
+    if (hasThumb && thumbHex && mittenConstruction !== 'wrist-warmer') {
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(64, thumbTopY - 10);
+      ctx.bezierCurveTo(
+        70 + 38 * thumbWidthScale,
+        thumbTopY - 22 * thumbLenScale,
+        thumbOutX + 6,
+        thumbMidY - 14,
+        thumbOutX + 4,
+        thumbMidY + 10,
+      );
+      ctx.bezierCurveTo(
+        thumbOutX - 4,
+        thumbBaseY - 4,
+        70 + 28 * thumbWidthScale,
+        thumbBaseY + 10,
+        64,
+        thumbBaseY + 22,
+      );
+      ctx.closePath();
+      ctx.globalAlpha = 0.72;
+      ctx.fillStyle = thumbHex;
+      ctx.fill();
+      ctx.restore();
+    }
+
     const bodyLight = ctx.createLinearGradient(-72, 0, 118, 0);
     bodyLight.addColorStop(0, rgba(SHADOW_INK, 0.28));
     bodyLight.addColorStop(0.22, rgba(WARM_KEY, 0.14));
@@ -1427,36 +1730,75 @@ function drawMittens(
     bodyLight.addColorStop(1, rgba(SHADOW_INK, 0.34));
     ctx.fillStyle = bodyLight;
     ctx.fillRect(-84, -170, 224, 320);
-    drawFoldCrease(ctx, 48, 8, 96, -14, 18, 0.16, 0.05);
+    if (hasThumb && mittenConstruction !== 'wrist-warmer') {
+      drawFoldCrease(ctx, 50, thumbMidY + 10, 88, thumbTopY + 12, 16, 0.16, 0.05);
+    }
     ctx.restore();
 
     // Ribbed wrist cuff
     if (hasRibCuff) {
+      const cuffH = Math.max(48, 208 - cuffTopY);
       ctx.save();
       cuffPath(ctx);
       ctx.clip();
-      drawCylindricalFabric(ctx, wristRib, -64, 122, 128, 86, 0.32, 4, 0.8);
+      drawCylindricalFabric(ctx, wristRib, -64, cuffTopY - 2, 128, cuffH + 2, 0.32, 4, 0.8);
       const cuffLight = ctx.createLinearGradient(-64, 0, 64, 0);
       cuffLight.addColorStop(0, rgba(SHADOW_INK, 0.3));
       cuffLight.addColorStop(0.35, rgba(WARM_KEY, 0.14));
       cuffLight.addColorStop(1, rgba(SHADOW_INK, 0.34));
       ctx.fillStyle = cuffLight;
-      ctx.fillRect(-70, 118, 140, 96);
+      ctx.fillRect(-70, cuffTopY - 6, 140, cuffH + 14);
       ctx.restore();
     }
 
-    // Ribbed finger opening trim
-    ctx.save();
-    trimPath(ctx);
-    ctx.clip();
-    drawCylindricalFabric(ctx, topRib, -66, -158, 132, 42, 0.3, 2, 0.5);
-    const topLight = ctx.createLinearGradient(-66, 0, 66, 0);
-    topLight.addColorStop(0, rgba(SHADOW_INK, 0.24));
-    topLight.addColorStop(0.4, rgba(WARM_KEY, 0.14));
-    topLight.addColorStop(1, rgba(SHADOW_INK, 0.3));
-    ctx.fillStyle = topLight;
-    ctx.fillRect(-70, -166, 140, 52);
-    ctx.restore();
+    // Ribbed finger opening trim / flap hood (shown when hasFingers is enabled)
+    if (hasFingers) {
+      ctx.save();
+      trimPath(ctx);
+      ctx.clip();
+      drawCylindricalFabric(ctx, topRib, -66, -158, 132, trimHeightPx + 18, 0.3, 2, 0.5);
+      if (mittenOptions?.fingerColor) {
+        ctx.globalAlpha = 0.25;
+        ctx.fillStyle = mittenOptions.fingerColor;
+        ctx.fillRect(-70, -166, 140, trimHeightPx + 30);
+        ctx.globalAlpha = 1;
+      }
+      const topLight = ctx.createLinearGradient(-66, 0, 66, 0);
+      topLight.addColorStop(0, rgba(SHADOW_INK, 0.24));
+      topLight.addColorStop(0.4, rgba(WARM_KEY, 0.14));
+      topLight.addColorStop(1, rgba(SHADOW_INK, 0.3));
+      ctx.fillStyle = topLight;
+      ctx.fillRect(-70, -166, 140, trimHeightPx + 30);
+      ctx.restore();
+    }
+
+    if (mittenConstruction === 'convertible' && hasFingers) {
+      // Fold-over mitten cap seam line across upper hand + subtle finger dividers
+      drawSeamWelt(ctx, -68, flapSeamY, 0, flapSeamY + 8, 68, flapSeamY, mittenOptions?.fingerColor || baseYarn, 2.4);
+      ctx.save();
+      ctx.strokeStyle = rgba(SHADOW_INK, 0.18);
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([3, 3]);
+      for (const fx of [-30, 0, 30]) {
+        ctx.beginPath();
+        ctx.moveTo(fx, -148);
+        ctx.lineTo(fx, flapSeamY);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.restore();
+    } else if (mittenConstruction === 'wrist-warmer' && hasThumb) {
+      // Configurable vertical thumb slot slit
+      ctx.save();
+      ctx.strokeStyle = thumbHex || rgba(SHADOW_INK, 0.58);
+      ctx.lineWidth = Math.max(3.5, Math.min(7, (mittenOptions?.thumbWidthSt ?? 4) * 1.0));
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(64, thumbTopY);
+      ctx.lineTo(66, Math.min(cuffTopY - 8, thumbBaseY));
+      ctx.stroke();
+      ctx.restore();
+    }
 
     ctx.restore();
   };
@@ -1479,12 +1821,15 @@ function drawFreePanel(
   ribRows = 0,
   widthCm?: number,
   heightCm?: number,
+  brimColor?: string | null,
 ) {
-  const cols = Math.max(8, Math.min(90, doc.width));
+  const trimColor = brimColor || baseYarn;
+  const cols = Math.max(8, Math.min(120, doc.width));
   const effectiveRibRows = Math.max(0, Math.min(doc.height - 1, Math.round(ribRows)));
   const stockinetteRows = Math.max(1, doc.height - effectiveRibRows);
-  const rows = Math.max(8, Math.min(90, stockinetteRows));
-  const aspect = widthCm && heightCm ? widthCm / Math.max(1, heightCm) : (cols * STITCH_ASPECT) / Math.max(1, doc.height);
+  const rows = Math.max(8, Math.min(120, stockinetteRows));
+  const stitchAspect = getActiveStitchAspect();
+  const aspect = widthCm && heightCm ? widthCm / Math.max(1, heightCm) : (cols * stitchAspect) / Math.max(1, doc.height);
 
   const maxW = 430;
   const maxH = 380;
@@ -1498,9 +1843,9 @@ function drawFreePanel(
   const ribH = drawH * ribFrac;
   const stockH = drawH - ribH;
 
-  const pxScale = quality === 'modal' ? 2.4 : 1.75;
-  const ph = Math.max(9, Math.min(30, Math.round((stockH / rows) * pxScale)));
-  const pw = Math.max(10, Math.round(ph * STITCH_ASPECT));
+  const pxScale = quality === 'modal' ? 4.6 : 2.15;
+  const ph = Math.max(quality === 'modal' ? 24 : 18, Math.min(quality === 'modal' ? 62 : 42, Math.round((stockH / rows) * pxScale)));
+  const pw = Math.max(quality === 'modal' ? 19 : 14, Math.round(ph * stitchAspect));
 
   const fabric = renderStockinetteGridCanvas(
     cols,
@@ -1538,9 +1883,24 @@ function drawFreePanel(
   ctx.clip();
   ctx.drawImage(fabric, x, y, drawW, stockH);
 
-  // Optional bottom rib band proportional to ribRows
+  // Optional bottom rib band proportional to ribRows (now reflects patterns & stripes on bottom rows!)
   if (ribH > 0) {
-    const ribCv = getCachedRib(Math.min(60, cols), Math.max(4, Math.min(18, effectiveRibRows)), pw, ph, baseYarn, style, ribType);
+    const ribCv = buildTrimRibCanvas(
+      doc,
+      Math.min(120, cols),
+      Math.max(4, Math.min(36, effectiveRibRows)),
+      pw,
+      ph,
+      baseYarn,
+      trimColor,
+      style,
+      ribType,
+      stockinetteRows,
+      doc.height,
+      'front',
+      0,
+      true,
+    );
     ctx.drawImage(ribCv, x, y + stockH, drawW, ribH);
     ctx.strokeStyle = rgba(SHADOW_INK, 0.25);
     ctx.lineWidth = 2;
@@ -1620,8 +1980,14 @@ export function renderGarmentDataUrl(
     yarnStyle?: YarnStyle;
     placement?: KnitPlacement;
     construction?: SweaterConstruction;
+    beanieConstruction?: BeanieConstruction;
+    mittenConstruction?: MittenConstruction;
+    mittenOptions?: StoredMittenOptions;
     ribType?: RibType;
     ribRows?: number;
+    brimColor?: string | null;
+    showPom?: boolean | null;
+    borShiftCols?: number;
     viewSide?: 'front' | 'back';
     widthCm?: number;
     heightCm?: number;
@@ -1635,24 +2001,26 @@ export function renderGarmentDataUrl(
   const placement = opts.placement ?? 'motif';
   const neutral = opts.neutralBackdrop ?? true;
 
-  const dpr = quality === 'modal' ? 2.25 : 1.55;
+  const dpr = quality === 'modal' ? 3.2 : 1.75;
   const cv = document.createElement('canvas');
   cv.width = Math.round(GARMENT_W * dpr);
   cv.height = Math.round(GARMENT_H * dpr);
   const ctx = cv.getContext('2d');
   if (!ctx) return '';
 
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.scale(dpr, dpr);
   drawStudioBackdrop(ctx, neutral);
 
   if (garment === 'sweater') {
-    drawSweater(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.construction, opts.ribType, opts.ribRows, opts.viewSide);
+    drawSweater(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.construction, opts.ribType, opts.ribRows, opts.viewSide, opts.brimColor, opts.borShiftCols);
   } else if (garment === 'mittens') {
-    drawMittens(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.ribType, opts.ribRows, opts.viewSide);
+    drawMittens(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.ribType, opts.ribRows, opts.viewSide, opts.mittenConstruction, opts.brimColor, opts.borShiftCols, opts.mittenOptions);
   } else if (garment === 'free') {
-    drawFreePanel(ctx, doc, baseYarn, yarnStyle, quality, opts.ribType, opts.ribRows, opts.widthCm, opts.heightCm);
+    drawFreePanel(ctx, doc, baseYarn, yarnStyle, quality, opts.ribType, opts.ribRows, opts.widthCm, opts.heightCm, opts.brimColor);
   } else {
-    drawBeanie(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.ribType, opts.ribRows, opts.viewSide);
+    drawBeanie(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.ribType, opts.ribRows, opts.viewSide, opts.beanieConstruction, opts.brimColor, opts.showPom, opts.borShiftCols);
   }
 
   applyCameraGrade(ctx);

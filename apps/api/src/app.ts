@@ -40,6 +40,8 @@ import { gaugePresets } from './db/schema.ts';
 import * as auth from './auth.ts';
 import * as charts from './charts.ts';
 import * as garments from './garments.ts';
+import * as garmentAiFit from './garmentAiFit.ts';
+import * as knitCalibration from './knitCalibration.ts';
 import * as projects from './projects.ts';
 import { agentGuide } from './agent-guide.ts';
 import { analyzeImportRequest, IMPORT_FIELDS_DOC } from './image-import.ts';
@@ -164,6 +166,10 @@ function publicBaseUrl(request: Request): string {
 }
 
 function handleError(set: { status?: number | string }, err: unknown) {
+  if (err instanceof garmentAiFit.AiFitError) {
+    set.status = err.status;
+    return { error: err.message };
+  }
   if (err instanceof auth.AuthError) {
     set.status = err.status;
     return { error: err.message };
@@ -309,6 +315,7 @@ export function createApi(opts: ApiOptions = {}) {
             { name: 'Charts', description: 'Create, read, edit, render and export charts' },
             { name: 'Import', description: 'Image → pattern import and one-shot grid import' },
             { name: 'Projects', description: 'Multi-part projects: separate charts with independent grids edited separately or together' },
+            { name: 'Knit Calibration', description: 'Global stockinette stitch photo ingestion and live preview shader calibration' },
             { name: 'History', description: 'Version snapshots and restore' },
           ],
         },
@@ -341,6 +348,10 @@ export function createApi(opts: ApiOptions = {}) {
       }
     })
     .onError(({ code, error, set }) => {
+      if (error instanceof garmentAiFit.AiFitError) {
+        set.status = error.status;
+        return { error: error.message };
+      }
       if (error instanceof auth.AuthError) {
         set.status = error.status;
         return { error: error.message };
@@ -1590,6 +1601,34 @@ export function createApi(opts: ApiOptions = {}) {
         detail: { tags: ['Garments'], summary: 'Delete a standalone Garment Studio project' },
       },
     )
+    .post(
+      '/api/garment-studio/ai-fit',
+      async ({ body, set, authCtx }) => {
+        try {
+          requireAuthCtx(authCtx);
+          return await garmentAiFit.suggestGarmentAiFit({
+            prompt: body.prompt,
+            layout: body.layout,
+            context: body.context as garmentAiFit.AiFitContext,
+          });
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        body: t.Object({
+          prompt: t.String({ minLength: 1, maxLength: 600 }),
+          layout: t.Any(),
+          context: t.Any(),
+        }),
+        detail: {
+          tags: ['Garments'],
+          summary: 'Suggest motif placement, scaling, and repeat adjustments using Gemini API',
+          description:
+            'Takes the current GarmentLayoutState, resolved grid metrics, active warnings, and a natural-language fitting goal, and returns a normalized proposed layout plus a plain-English summary of changes.',
+        },
+      },
+    )
     .get(
       '/api/system/status',
       ({ authCtx, set }) => {
@@ -2002,6 +2041,158 @@ export function createApi(opts: ApiOptions = {}) {
         params: t.Object({ id: t.String() }),
         query: t.Object({ format: t.Optional(t.String({ description: 'markdown (default), text or json' })) }),
         detail: { tags: ['Projects'], summary: 'Written instructions for every part with project totals' },
+      },
+    )
+
+    /* ---------------------- Knit Calibration ------------------------ */
+    .get(
+      '/api/knit-calibration',
+      ({ authCtx, set }) => {
+        try {
+          requireAuthCtx(authCtx);
+          return knitCalibration.getCalibrationSnapshot(db);
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        detail: {
+          tags: ['Knit Calibration'],
+          summary: 'Get the global stockinette knit shader calibration profile and training samples',
+        },
+      },
+    )
+    .post(
+      '/api/knit-calibration/samples',
+      async ({ body, set, authCtx }) => {
+        try {
+          requireAuthCtx(authCtx);
+          const obj = (body && typeof body === 'object' ? body : {}) as {
+            file?: unknown;
+            image?: unknown;
+            label?: unknown;
+          };
+          const fileEntry = obj.file ?? (obj.image instanceof Blob ? obj.image : null);
+          let bytes: Uint8Array | null = null;
+          let label: string | undefined =
+            typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : undefined;
+
+          if (fileEntry instanceof Blob) {
+            if (fileEntry.size > knitCalibration.MAX_KNIT_SAMPLE_BYTES) {
+              throw new ChartError('Image exceeds the 10 MB upload limit.');
+            }
+            bytes = new Uint8Array(await fileEntry.arrayBuffer());
+            if (!label && fileEntry instanceof File && fileEntry.name) {
+              label = fileEntry.name.replace(/\.[^.]+$/, '');
+            }
+          } else if (typeof obj.image === 'string' && obj.image.trim()) {
+            bytes = knitCalibration.decodeImageBase64(obj.image);
+          } else {
+            throw new ChartError('Provide a multipart "file" upload or JSON "image" base64/data URL.');
+          }
+
+          const result = await knitCalibration.ingestKnitSample(db, { bytes, label });
+          set.status = 201;
+          return result;
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        detail: {
+          tags: ['Knit Calibration'],
+          summary: 'Ingest a real stockinette knitwear photo, extract stitch metrics, and retrain the global shader',
+          description:
+            'Accepts multipart form data (`file` + optional `label`) or JSON (`{ image: "<dataUrl or base64>", label?: "..." }`). ' +
+            'Decodes the photo safely in memory, measures stitch periodicity, valley AO, diagonal twist, fuzz halo, and lighting spread, ' +
+            'stores a sanitized 128×128 thumbnail with the extracted metrics, and recomputes the shared app-wide shader calibration.',
+        },
+      },
+    )
+    .patch(
+      '/api/knit-calibration/samples/:id',
+      ({ params, body, set, authCtx }) => {
+        try {
+          requireAuthCtx(authCtx);
+          return knitCalibration.updateKnitSample(db, params.id, {
+            label: body.label,
+            enabled: body.enabled,
+          });
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        body: t.Object({
+          label: t.Optional(t.String({ maxLength: 60 })),
+          enabled: t.Optional(t.Boolean()),
+        }),
+        detail: {
+          tags: ['Knit Calibration'],
+          summary: 'Rename or enable/disable a training sample and recompute global calibration',
+        },
+      },
+    )
+    .delete(
+      '/api/knit-calibration/samples/:id',
+      ({ params, set, authCtx }) => {
+        try {
+          requireAuthCtx(authCtx);
+          return knitCalibration.deleteKnitSample(db, params.id);
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        detail: {
+          tags: ['Knit Calibration'],
+          summary: 'Delete a training sample and recompute global calibration',
+        },
+      },
+    )
+    .put(
+      '/api/knit-calibration',
+      ({ body, set, authCtx }) => {
+        try {
+          requireAuthCtx(authCtx);
+          return knitCalibration.updateCalibrationProfile(db, {
+            mode: body.mode as 'default' | 'calibrated' | undefined,
+            params: body.params as Record<string, number> | undefined,
+            retrain: body.retrain,
+          });
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        body: t.Object({
+          mode: t.Optional(t.Union([t.Literal('default'), t.Literal('calibrated')])),
+          params: t.Optional(t.Record(t.String(), t.Number())),
+          retrain: t.Optional(t.Boolean()),
+        }),
+        detail: {
+          tags: ['Knit Calibration'],
+          summary: 'Update the global stockinette shader profile or retrain from all enabled photos',
+        },
+      },
+    )
+    .post(
+      '/api/knit-calibration/reset',
+      ({ set, authCtx }) => {
+        try {
+          requireAuthCtx(authCtx);
+          return knitCalibration.resetCalibrationProfile(db);
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        detail: {
+          tags: ['Knit Calibration'],
+          summary: 'Reset global stockinette shader parameters to built-in defaults (keeps uploaded samples)',
+        },
       },
     )
 

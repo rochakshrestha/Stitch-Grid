@@ -1,7 +1,14 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ChartRecord, RibType, SweaterConstruction } from '@stitchgrid/core';
 import { GARMENT_H, GARMENT_W, renderGarmentDataUrl } from '@/lib/knitGarment';
-import { KNIT_BASE_YARN, type KnitPlacement, type YarnStyle } from '@/lib/knitTile';
+import {
+  KNIT_BASE_YARN,
+  getKnitCalibrationVersion,
+  subscribeKnitCalibration,
+  type KnitPlacement,
+  type YarnStyle,
+} from '@/lib/knitTile';
+import type { BeanieConstruction, MittenConstruction, StoredMittenOptions } from '@/lib/garmentPrefs';
 
 export type Garment = 'sweater' | 'beanie' | 'mittens' | 'free';
 
@@ -15,8 +22,14 @@ interface KnitwearSvgProps {
   baseYarn?: string;
   placement?: KnitPlacement;
   construction?: SweaterConstruction;
+  beanieConstruction?: BeanieConstruction;
+  mittenConstruction?: MittenConstruction;
+  mittenOptions?: StoredMittenOptions;
   ribType?: RibType;
   ribRows?: number;
+  brimColor?: string | null;
+  showPom?: boolean | null;
+  borShiftCols?: number;
   viewSide?: 'front' | 'back';
   widthCm?: number;
   heightCm?: number;
@@ -38,8 +51,14 @@ export function KnitwearSvg({
   baseYarn = KNIT_BASE_YARN,
   placement = 'motif',
   construction,
+  beanieConstruction,
+  mittenConstruction,
+  mittenOptions,
   ribType,
   ribRows,
+  brimColor,
+  showPom,
+  borShiftCols,
   viewSide = 'front',
   widthCm,
   heightCm,
@@ -47,6 +66,9 @@ export function KnitwearSvg({
   className,
   svgRef,
 }: KnitwearSvgProps) {
+  const [calVersion, setCalVersion] = useState(() => getKnitCalibrationVersion());
+  useEffect(() => subscribeKnitCalibration(() => setCalVersion(getKnitCalibrationVersion())), []);
+
   const imageUrl = useMemo(
     () =>
       renderGarmentDataUrl(doc, garment, {
@@ -55,14 +77,41 @@ export function KnitwearSvg({
         baseYarn,
         placement,
         construction,
+        beanieConstruction,
+        mittenConstruction,
+        mittenOptions,
         ribType,
         ribRows,
+        brimColor,
+        showPom,
+        borShiftCols,
         viewSide,
         widthCm,
         heightCm,
         neutralBackdrop,
       }),
-    [doc, garment, quality, yarnStyle, baseYarn, placement, construction, ribType, ribRows, viewSide, widthCm, heightCm, neutralBackdrop],
+    [
+      doc,
+      garment,
+      quality,
+      yarnStyle,
+      baseYarn,
+      placement,
+      construction,
+      beanieConstruction,
+      mittenConstruction,
+      mittenOptions,
+      ribType,
+      ribRows,
+      brimColor,
+      showPom,
+      borShiftCols,
+      viewSide,
+      widthCm,
+      heightCm,
+      neutralBackdrop,
+      calVersion,
+    ],
   );
 
   return (

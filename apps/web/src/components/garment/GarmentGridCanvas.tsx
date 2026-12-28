@@ -9,13 +9,22 @@ import {
 } from '@stitchgrid/core';
 import {
   SWEATER_CONSTRUCTION_OPTIONS,
+  buildScaledMotifCells,
   raglanLeftColAtRow,
   raglanRightColAtRow,
   setInArmholeInsetAtRow,
   type ComposedGarmentResult,
   type GarmentWarning,
 } from '@/lib/garmentStudio';
-import type { StudioGarmentMode } from '@/lib/garmentPrefs';
+import {
+  BEANIE_CONSTRUCTION_OPTIONS,
+  MITTEN_CONSTRUCTION_OPTIONS,
+  MITTEN_FINGER_RATIOS,
+  type BeanieConstruction,
+  type MittenConstruction,
+  type StoredMittenOptions,
+  type StudioGarmentMode,
+} from '@/lib/garmentPrefs';
 import { cn, contrastText } from '@/lib/utils';
 
 interface GarmentGridCanvasProps {
@@ -31,6 +40,10 @@ interface GarmentGridCanvasProps {
   onPatchLayout?: (patch: Partial<GarmentLayoutState>) => void;
   onBeginDrag?: () => void;
   onClearHighlight?: () => void;
+  beanieConstruction?: BeanieConstruction;
+  mittenConstruction?: MittenConstruction;
+  mittenOptions?: StoredMittenOptions;
+  brimColor?: string | null;
 }
 
 const GUTTER_LEFT = 34;
@@ -79,19 +92,31 @@ function drawBadge(
   align: 'left' | 'center' | 'right',
   bg: string,
   fg: string,
+  opts?: { border?: string; shadow?: boolean; font?: string; height?: number; padX?: number },
 ) {
   ctx.save();
-  ctx.font = '700 9px "DM Sans Variable", sans-serif';
-  const padX = 5;
-  const h = 15;
+  ctx.font = opts?.font ?? '700 9px "DM Sans Variable", sans-serif';
+  const padX = opts?.padX ?? 5;
+  const h = opts?.height ?? 15;
   const w = ctx.measureText(text).width + padX * 2;
   let bx = x;
   if (align === 'center') bx = x - w / 2;
   else if (align === 'right') bx = x - w;
+  if (opts?.shadow) {
+    ctx.shadowColor = 'rgba(16, 24, 40, 0.22)';
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 2;
+  }
   ctx.fillStyle = bg;
   ctx.beginPath();
-  ctx.roundRect(bx, y, w, h, 4);
+  ctx.roundRect(bx, y, w, h, 5);
   ctx.fill();
+  ctx.shadowColor = 'transparent';
+  if (opts?.border) {
+    ctx.strokeStyle = opts.border;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
   ctx.fillStyle = fg;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -122,9 +147,29 @@ export function GarmentGridCanvas({
   onPatchLayout,
   onBeginDrag,
   onClearHighlight,
+  beanieConstruction = 'cuffed',
+  mittenConstruction = 'fingerless',
+  mittenOptions,
+  brimColor = null,
 }: GarmentGridCanvasProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hatchCacheRef = useRef<Map<string, CanvasPattern | null>>(new Map());
+  const prevCanvasSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
+  const prevOverlaySizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
+  const animRafRef = useRef<number | null>(null);
+  const dragRafRef = useRef<number | null>(null);
+  const lastHoverKeyRef = useRef<string>('');
+  const prevTransitionRef = useRef<{
+    key: string;
+    ox: number;
+    oy: number;
+    gridW: number;
+    gridH: number;
+    motif: { x: number; y: number; w: number; h: number } | null;
+  } | null>(null);
+
   const [cellW, setCellW] = useState<number>(12);
   const [hasAutoFit, setHasAutoFit] = useState(false);
   const [showGuides, setShowGuides] = useState(true);
@@ -141,13 +186,16 @@ export function GarmentGridCanvas({
     clientX: number;
     clientY: number;
   } | null>(null);
-  const [snappedCenter, setSnappedCenter] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [draggingMotifId, setDraggingMotifId] = useState<string | null>(null);
 
   const dragRef = useRef<{
     mode: 'move' | 'resize';
     motifId: string;
     startClientX: number;
     startClientY: number;
+    lastClientX: number;
+    lastClientY: number;
     origCol: number;
     origRow: number;
     origW: number;
@@ -155,24 +203,66 @@ export function GarmentGridCanvas({
     srcAspect: number;
     lockAspect: boolean;
     moved: boolean;
+    nextCol: number;
+    nextRow: number;
+    nextW: number;
+    nextH: number;
+    snappedCenter: boolean;
+    motifSprite: HTMLCanvasElement | null;
+    spriteW: number;
+    spriteH: number;
+    repeatX: number;
+    gapCols: number;
+    wrapX: boolean;
+    shiftCols: number;
   } | null>(null);
 
   const { grid, doc, owner } = composed;
   const shiftCols = layout.wrapX ? mod(Math.round(layout.borShiftCols || 0), grid.cols) : 0;
   const cellH = Math.max(4, Math.round(cellW / grid.cellAspect));
-  const boardW = GUTTER_LEFT + grid.cols * cellW;
-  const boardH = GUTTER_TOP + grid.rows * cellH;
+
+  // Reserve light drafting margin around the garment grid whenever any visible motif overflows
+  const { padLeftCols, padRightCols, padTopRows, padBottomRows } = useMemo(() => {
+    const MAX_PAD = 48;
+    let left = 0;
+    let right = 0;
+    let top = 0;
+    let bottom = 0;
+    for (const ov of composed.overflows ?? []) {
+      left = Math.max(left, ov.overflowLeft);
+      right = Math.max(right, ov.overflowRight);
+      top = Math.max(top, ov.overflowTop);
+      bottom = Math.max(bottom, ov.overflowBottom);
+    }
+    return {
+      padLeftCols: Math.min(MAX_PAD, left),
+      padRightCols: Math.min(MAX_PAD, right),
+      padTopRows: Math.min(MAX_PAD, top),
+      padBottomRows: Math.min(MAX_PAD, bottom),
+    };
+  }, [composed.overflows]);
+
+  const hasOverflow = padLeftCols > 0 || padRightCols > 0 || padTopRows > 0 || padBottomRows > 0;
+  const tailLeft = padLeftCols > 0 ? 16 : 0;
+  const tailRight = padRightCols > 0 ? 20 : 0;
+  const tailTop = padTopRows > 0 ? 22 : 0;
+  const tailBottom = padBottomRows > 0 ? 22 : 0;
+
+  const originX = GUTTER_LEFT + tailLeft + padLeftCols * cellW;
+  const originY = GUTTER_TOP + tailTop + padTopRows * cellH;
+  const boardW = originX + grid.cols * cellW + padRightCols * cellW + tailRight;
+  const boardH = originY + grid.rows * cellH + padBottomRows * cellH + tailBottom;
 
   const isBackFocused = layout.wrapX && shiftCols > 0 && Math.abs(shiftCols - Math.round(grid.cols / 2)) <= 2;
 
   const constructionLabel =
     garmentMode === 'sweater'
       ? (SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.label ?? 'Drop shoulder')
-      : garmentMode === 'mittens'
-        ? 'Mittens / handwarmer'
-        : garmentMode === 'free'
-          ? 'Free size boundary'
-          : null;
+      : garmentMode === 'beanie'
+        ? (BEANIE_CONSTRUCTION_OPTIONS.find((o) => o.id === beanieConstruction)?.label ?? 'Folded cuff')
+        : garmentMode === 'mittens'
+          ? (MITTEN_CONSTRUCTION_OPTIONS.find((o) => o.id === mittenConstruction)?.label ?? 'Fingerless')
+          : 'Free size boundary';
 
   const computeFit = useCallback(() => {
     const el = viewportRef.current;
@@ -224,39 +314,69 @@ export function GarmentGridCanvas({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.round(boardW * dpr);
-    canvas.height = Math.round(boardH * dpr);
+    const targetW = Math.round(boardW * dpr);
+    const targetH = Math.round(boardH * dpr);
+    if (prevCanvasSizeRef.current.w !== targetW || prevCanvasSizeRef.current.h !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+      prevCanvasSizeRef.current = { w: targetW, h: targetH };
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    const getHatch = (stroke: string, bg: string): CanvasPattern | null => {
+      const k = `${stroke}|${bg}`;
+      if (!hatchCacheRef.current.has(k)) {
+        hatchCacheRef.current.set(k, makeHatchPattern(ctx, stroke, bg));
+      }
+      return hatchCacheRef.current.get(k) ?? null;
+    };
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, boardW, boardH);
 
-    // Crisp white canvas background
-    ctx.fillStyle = '#ffffff';
+    // Soft drafting table backdrop for overflow margins; crisp white inside the garment grid
+    ctx.fillStyle = hasOverflow ? '#edf0f4' : '#ffffff';
     ctx.fillRect(0, 0, boardW, boardH);
 
-    const ox = GUTTER_LEFT;
-    const oy = GUTTER_TOP;
+    const ox = originX;
+    const oy = originY;
     const gridW = grid.cols * cellW;
     const gridH = grid.rows * cellH;
 
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(ox, oy, gridW, gridH);
+
     const realToDispCol = (rc: number) => (layout.wrapX ? mod(rc - shiftCols, grid.cols) : rc);
     const dispToRealCol = (dc: number) => (layout.wrapX ? mod(dc + shiftCols, grid.cols) : dc);
+
+    // Precompute underlying base/stripe hex per row so picking up a motif reveals the true background underneath
+    const rowBaseHex = new Array<string>(grid.rows).fill(layout.baseYarnHex);
+    if (draggingMotifId && layout.stripes && layout.stripes.length > 0) {
+      for (const s of layout.stripes) {
+        const r0 = Math.max(0, Math.min(grid.rows - 1, Math.min(s.startRow, s.endRow)));
+        const r1 = Math.max(0, Math.min(grid.rows - 1, Math.max(s.startRow, s.endRow)));
+        for (let r = r0; r <= r1; r++) {
+          rowBaseHex[r] = s.hex;
+        }
+      }
+    }
 
     // 1. Base stitch cells (rotated by shiftCols when wrapX is enabled)
     for (let r = 0; r < grid.rows; r++) {
       const y = oy + r * cellH;
       const row = doc.cells[r];
+      const baseHex = rowBaseHex[r] ?? layout.baseYarnHex;
       for (let dc = 0; dc < grid.cols; dc++) {
         const rc = dispToRealCol(dc);
         const x = ox + dc * cellW;
-        const idx = row?.[rc] ?? -1;
+        const lifted = Boolean(draggingMotifId && owner[r]?.[rc] === draggingMotifId);
+        const idx = lifted ? -1 : (row?.[rc] ?? -1);
         const colDef = idx >= 0 ? doc.palette[idx] : null;
-        ctx.fillStyle = colDef?.hex ?? layout.baseYarnHex;
+        ctx.fillStyle = lifted ? baseHex : (colDef?.hex ?? layout.baseYarnHex);
         ctx.fillRect(x, y, cellW, cellH);
 
-        if (showSymbols && cellW >= 13 && cellH >= 13 && idx > 0 && colDef?.symbol) {
+        if (!lifted && showSymbols && cellW >= 13 && cellH >= 13 && idx > 0 && colDef?.symbol) {
           ctx.fillStyle = contrastText(colDef.hex);
           ctx.font = `700 ${Math.max(8, Math.min(12, Math.floor(Math.min(cellW, cellH) * 0.56)))}px "DM Sans Variable", sans-serif`;
           ctx.textAlign = 'center';
@@ -309,17 +429,27 @@ export function GarmentGridCanvas({
 
     // 3. Shaping & knitting zone guides with crisp hatching
     if (showGuides) {
-      const coralHatch = makeHatchPattern(ctx, 'rgba(194, 76, 43, 0.34)', 'rgba(224, 96, 60, 0.10)');
-      const tealHatch = makeHatchPattern(ctx, 'rgba(24, 88, 83, 0.22)', 'rgba(34, 115, 108, 0.08)');
+      const coralHatch = getHatch('rgba(194, 76, 43, 0.34)', 'rgba(224, 96, 60, 0.10)');
+      const tealHatch = getHatch('rgba(24, 88, 83, 0.22)', 'rgba(34, 115, 108, 0.08)');
 
       // Ribbed brim / hem / cuff zone
       if (layout.rib.rows > 0) {
         const ribY = oy + Math.max(0, grid.rows - layout.rib.rows) * cellH;
         const ribH = Math.min(grid.rows, layout.rib.rows) * cellH;
+        const ribCm =
+          grid.rows > 0 && grid.actualHeightCm > 0
+            ? Math.round(((Math.min(grid.rows, layout.rib.rows) / grid.rows) * grid.actualHeightCm) * 10) / 10
+            : 0;
         ctx.save();
+        if (brimColor) {
+          ctx.globalAlpha = 0.28;
+          ctx.fillStyle = brimColor;
+          ctx.fillRect(ox, ribY, gridW, ribH);
+          ctx.globalAlpha = 1;
+        }
         ctx.fillStyle = tealHatch ?? 'rgba(34, 115, 108, 0.09)';
         ctx.fillRect(ox, ribY, gridW, ribH);
-        ctx.strokeStyle = 'rgba(24, 88, 83, 0.65)';
+        ctx.strokeStyle = brimColor || 'rgba(24, 88, 83, 0.65)';
         ctx.setLineDash([4, 3]);
         ctx.lineWidth = 1.5;
         ctx.beginPath();
@@ -328,7 +458,18 @@ export function GarmentGridCanvas({
         ctx.stroke();
         ctx.setLineDash([]);
         if (ribH >= 15) {
-          drawBadge(ctx, `${layout.rib.type.replace('x', '×')} rib · ${layout.rib.rows} rnds`, ox + 6, ribY + 3, 'left', 'rgba(24,88,83,0.9)', '#ffffff');
+          const trimLabel =
+            garmentMode === 'beanie'
+              ? 'Brim'
+              : garmentMode === 'sweater'
+                ? 'Hem'
+                : garmentMode === 'mittens'
+                  ? 'Cuff'
+                  : 'Rib';
+          const badgeText = `${trimLabel} · ${layout.rib.type.replace('x', '×')} · ${layout.rib.rows} rnds${ribCm > 0 ? ` (~${ribCm} cm)` : ''}`;
+          const badgeBg = brimColor || 'rgba(24,88,83,0.9)';
+          const badgeFg = brimColor ? contrastText(brimColor) : '#ffffff';
+          drawBadge(ctx, badgeText, ox + 6, ribY + 3, 'left', badgeBg, badgeFg);
         }
         ctx.restore();
       }
@@ -366,38 +507,175 @@ export function GarmentGridCanvas({
         ctx.restore();
       }
 
-      // Mittens / Handwarmer thumb gusset & top rib trim guide
+      // Mittens / Handwarmer construction-specific shaping guides
       if (garmentMode === 'mittens') {
-        const trimH = Math.max(2, Math.round(grid.rows * 0.08)) * cellH;
-        const gussetTop = Math.round(grid.rows * 0.38) * cellH;
-        const gussetH = Math.round(grid.rows * 0.28) * cellH;
-        const gussetW = Math.max(3, Math.round(grid.cols * 0.22)) * cellW;
-        const gussetX = ox + Math.round(grid.cols * 0.62) * cellW;
+        const hasThumb = mittenOptions ? mittenOptions.hasThumb : true;
+        const hasFingers = mittenOptions ? mittenOptions.hasFingers : mittenConstruction !== 'classic';
+        const thumbHex = mittenOptions?.thumbColor || '#c24c2b';
+        const fingerHex = mittenOptions?.fingerColor || null;
+        const fingerRowsRaw = mittenOptions ? mittenOptions.fingerLengthRows : Math.max(2, Math.round(grid.rows * 0.08));
+        const trimRowsClamped = Math.max(2, Math.min(grid.rows - 1, Math.round(fingerRowsRaw)));
+        const trimH = trimRowsClamped * cellH;
 
         ctx.save();
-        ctx.fillStyle = tealHatch ?? 'rgba(34, 115, 108, 0.08)';
-        ctx.fillRect(ox, oy, gridW, trimH);
-        ctx.strokeStyle = 'rgba(24, 88, 83, 0.65)';
-        ctx.setLineDash([4, 3]);
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(ox, oy + trimH + 0.5);
-        ctx.lineTo(ox + gridW, oy + trimH + 0.5);
-        ctx.stroke();
-        if (trimH >= 14) {
-          drawBadge(ctx, 'Top trim', ox + 6, oy + 3, 'left', 'rgba(24,88,83,0.88)', '#ffffff');
+        if (mittenConstruction === 'classic' && !hasFingers) {
+          const tipH = Math.max(3, Math.round(grid.rows * 0.14)) * cellH;
+          ctx.fillStyle = coralHatch ?? 'rgba(224, 96, 60, 0.12)';
+          ctx.fillRect(ox, oy, gridW, tipH);
+          ctx.strokeStyle = '#c24c2b';
+          ctx.setLineDash([5, 3]);
+          ctx.lineWidth = 1.75;
+          ctx.beginPath();
+          ctx.moveTo(ox, oy + tipH + 0.5);
+          ctx.lineTo(ox + gridW, oy + tipH + 0.5);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          if (tipH >= 14) {
+            drawBadge(ctx, 'Top decreases', ox + 6, oy + 3, 'left', 'rgba(194,76,43,0.9)', '#ffffff');
+          }
+        } else if (hasFingers) {
+          if (mittenConstruction === 'convertible') {
+            // Flap mitten: show full flap zone + all 4 proportional fingers
+            const flapH = trimH;
+            if (fingerHex) {
+              ctx.globalAlpha = 0.24;
+              ctx.fillStyle = fingerHex;
+              ctx.fillRect(ox, oy, gridW, flapH);
+              ctx.globalAlpha = 1;
+            }
+            ctx.fillStyle = tealHatch ?? 'rgba(34, 115, 108, 0.08)';
+            ctx.fillRect(ox, oy, gridW, flapH);
+
+            // Proportional finger columns (Pinky -> Ring -> Middle -> Index)
+            const fingerOrder = [...MITTEN_FINGER_RATIOS].reverse();
+            const colW = gridW / fingerOrder.length;
+            fingerOrder.forEach((f, idx) => {
+              const fx = ox + idx * colW;
+              const fRows = Math.max(1, Math.round(trimRowsClamped * f.ratio));
+              const fTopY = oy + (trimRowsClamped - fRows) * cellH;
+              if (idx > 0) {
+                ctx.strokeStyle = fingerHex || 'rgba(24, 88, 83, 0.45)';
+                ctx.setLineDash([3, 3]);
+                ctx.lineWidth = 1.25;
+                ctx.beginPath();
+                ctx.moveTo(fx, oy);
+                ctx.lineTo(fx, oy + flapH);
+                ctx.stroke();
+              }
+              if (flapH >= 28 && colW >= 34) {
+                ctx.strokeStyle = fingerHex || 'rgba(24, 88, 83, 0.55)';
+                ctx.setLineDash([2, 2]);
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(fx + 2, fTopY);
+                ctx.lineTo(fx + colW - 2, fTopY);
+                ctx.stroke();
+                ctx.setLineDash([]);
+                const badgeBg = fingerHex || 'rgba(24,88,83,0.88)';
+                const badgeFg = fingerHex ? contrastText(fingerHex) : '#ffffff';
+                drawBadge(ctx, `${f.label[0]} ${fRows}r`, fx + colW / 2, Math.max(oy + 2, fTopY + 3), 'center', badgeBg, badgeFg);
+              }
+            });
+
+            // Flap fold seam line at bottom of finger zone
+            ctx.strokeStyle = fingerHex || '#c24c2b';
+            ctx.setLineDash([6, 3]);
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(ox, oy + flapH + 0.5);
+            ctx.lineTo(ox + gridW, oy + flapH + 0.5);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            const seamBg = fingerHex || 'rgba(194,76,43,0.9)';
+            const seamFg = fingerHex ? contrastText(fingerHex) : '#ffffff';
+            drawBadge(ctx, `Flap seam · ${trimRowsClamped}r`, ox + gridW - 6, oy + flapH + 4, 'right', seamBg, seamFg);
+          } else {
+            if (fingerHex) {
+              ctx.globalAlpha = 0.25;
+              ctx.fillStyle = fingerHex;
+              ctx.fillRect(ox, oy, gridW, trimH);
+              ctx.globalAlpha = 1;
+            }
+            ctx.fillStyle = tealHatch ?? 'rgba(34, 115, 108, 0.08)';
+            ctx.fillRect(ox, oy, gridW, trimH);
+            ctx.strokeStyle = fingerHex || 'rgba(24, 88, 83, 0.65)';
+            ctx.setLineDash([4, 3]);
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(ox, oy + trimH + 0.5);
+            ctx.lineTo(ox + gridW, oy + trimH + 0.5);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            if (trimH >= 14) {
+              const badgeBg = fingerHex || 'rgba(24,88,83,0.88)';
+              const badgeFg = fingerHex ? contrastText(fingerHex) : '#ffffff';
+              drawBadge(ctx, `Fingers / trim · ${trimRowsClamped}r`, ox + 6, oy + 3, 'left', badgeBg, badgeFg);
+            }
+          }
         }
 
-        // Thumb gusset marker window
-        ctx.fillStyle = coralHatch ?? 'rgba(224, 96, 60, 0.12)';
-        ctx.strokeStyle = '#c24c2b';
-        ctx.lineWidth = 1.75;
-        ctx.setLineDash([4, 3]);
-        ctx.fillRect(gussetX, oy + gussetTop, Math.min(gussetW, ox + gridW - gussetX), gussetH);
-        ctx.strokeRect(gussetX, oy + gussetTop, Math.min(gussetW, ox + gridW - gussetX), gussetH);
-        ctx.setLineDash([]);
-        if (gussetH >= 20) {
-          drawBadge(ctx, 'Thumb gusset', gussetX + Math.min(gussetW, ox + gridW - gussetX) / 2, oy + gussetTop + 4, 'center', 'rgba(194,76,43,0.9)', '#ffffff');
+        if (hasThumb) {
+          const thumbLen = Math.max(2, Math.min(grid.rows - 1, Math.round(mittenOptions?.thumbLengthRows ?? Math.round(grid.rows * 0.26))));
+          const autoStart1 = Math.max(1, Math.round(grid.rows * 0.44));
+          const thumbStart1 = mittenOptions?.thumbStartRow
+            ? Math.max(1, Math.min(grid.rows, Math.round(mittenOptions.thumbStartRow)))
+            : autoStart1;
+          const thumbEnd1 = Math.min(grid.rows, thumbStart1 + thumbLen - 1);
+          const thumbTopIdx = Math.max(0, grid.rows - thumbEnd1);
+          const thumbBotIdx = Math.min(grid.rows, grid.rows - (thumbStart1 - 1));
+          const thumbTopY = oy + thumbTopIdx * cellH;
+          const thumbH = Math.max(cellH, (thumbBotIdx - thumbTopIdx) * cellH);
+          const thumbFg = mittenOptions?.thumbColor ? contrastText(thumbHex) : '#ffffff';
+
+          if (mittenConstruction === 'wrist-warmer') {
+            const slitX = ox + Math.round(grid.cols * 0.72) * cellW;
+            const slitBotY = oy + thumbBotIdx * cellH;
+            ctx.strokeStyle = thumbHex;
+            ctx.lineWidth = Math.max(3, Math.min(6, (mittenOptions?.thumbWidthSt ?? 4) * 0.9));
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(slitX, thumbTopY);
+            ctx.lineTo(slitX, slitBotY);
+            ctx.stroke();
+            drawBadge(
+              ctx,
+              `Thumb slit · r${thumbStart1}–${thumbEnd1}`,
+              slitX - 6,
+              (thumbTopY + slitBotY) / 2 - 7,
+              'right',
+              thumbHex,
+              thumbFg,
+            );
+          } else {
+            // Thumb gusset marker window
+            const gussetSt = Math.max(2, Math.min(grid.cols - 1, Math.round(mittenOptions?.thumbWidthSt ?? Math.round(grid.cols * 0.22))));
+            const gussetW = gussetSt * cellW;
+            const gussetX = ox + Math.max(0, Math.min(grid.cols - gussetSt, Math.round(grid.cols * 0.62))) * cellW;
+            if (mittenOptions?.thumbColor) {
+              ctx.globalAlpha = 0.28;
+              ctx.fillStyle = thumbHex;
+              ctx.fillRect(gussetX, thumbTopY, Math.min(gussetW, ox + gridW - gussetX), thumbH);
+              ctx.globalAlpha = 1;
+            }
+            ctx.fillStyle = coralHatch ?? 'rgba(224, 96, 60, 0.12)';
+            ctx.strokeStyle = thumbHex;
+            ctx.lineWidth = 1.75;
+            ctx.setLineDash([4, 3]);
+            ctx.fillRect(gussetX, thumbTopY, Math.min(gussetW, ox + gridW - gussetX), thumbH);
+            ctx.strokeRect(gussetX, thumbTopY, Math.min(gussetW, ox + gridW - gussetX), thumbH);
+            ctx.setLineDash([]);
+            if (thumbH >= 20) {
+              drawBadge(
+                ctx,
+                `Thumb · r${thumbStart1}–${thumbEnd1} · ${gussetSt}st`,
+                gussetX + Math.min(gussetW, ox + gridW - gussetX) / 2,
+                thumbTopY + 4,
+                'center',
+                thumbHex,
+                thumbFg,
+              );
+            }
+          }
         }
         ctx.restore();
       }
@@ -696,7 +974,7 @@ export function GarmentGridCanvas({
     ctx.restore();
 
     // 6. Selected motif outline(s) including wrapped horizontal copies
-    if (selectedMotif && selectedMotif.visible) {
+    if (selectedMotif && selectedMotif.visible && selectedMotif.id !== draggingMotifId) {
       const step = selectedMotif.widthStitches + selectedMotif.gapCols;
       const topY = oy + selectedMotif.row * cellH;
       const hPx = selectedMotif.heightRounds * cellH;
@@ -720,7 +998,7 @@ export function GarmentGridCanvas({
           const visBot = Math.min(oy + gridH, topY + hPx);
           if (visBot <= visTop) continue;
           ctx.strokeStyle = rep === 0 ? '#161e24' : 'rgba(22,30,36,0.48)';
-          ctx.lineWidth = rep === 0 ? 2 : 1.25;
+          ctx.lineWidth = rep === 0 ? 1.75 : 1.25;
           ctx.setLineDash(rep === 0 ? [] : [4, 3]);
           ctx.strokeRect(sx + 0.5, visTop + 0.5, sw - 1, visBot - visTop - 1);
 
@@ -730,40 +1008,244 @@ export function GarmentGridCanvas({
           ctx.strokeRect(sx + 2, visTop + 2, Math.max(0, sw - 4), Math.max(0, visBot - visTop - 4));
         }
       }
+      ctx.restore();
+    }
 
-      const rawLeft = ox + (layout.wrapX ? selectedMotif.col - shiftCols : selectedMotif.col) * cellW;
-      const rawW = selectedMotif.widthStitches * cellW;
-      if (
-        selectedMotif.row < 0 ||
-        selectedMotif.row + selectedMotif.heightRounds > grid.rows ||
-        (!layout.wrapX && (selectedMotif.col < 0 || selectedMotif.col + selectedMotif.widthStitches > grid.cols))
-      ) {
-        ctx.strokeStyle = 'rgba(224,96,60,0.75)';
+    // 6a. Polished excess / overflow motif preview + garment-size crop overlay sitting ON TOP
+    if (hasOverflow) {
+      const rowWord = garmentMode === 'beanie' || garmentMode === 'mittens' ? 'rnds' : 'rows';
+      const garmentName =
+        garmentMode === 'beanie'
+          ? 'Beanie'
+          : garmentMode === 'sweater'
+            ? 'Sweater'
+            : garmentMode === 'mittens'
+              ? 'Mittens'
+              : 'Free size';
+
+      ctx.save();
+      const overflowHatch = getHatch('rgba(22, 30, 36, 0.045)', 'rgba(248, 250, 252, 0.25)');
+
+      // Draw translucent motif excess cells in the outer margins
+      for (const m of layout.motifs) {
+        if (!m.visible || m.id === draggingMotifId) continue;
+        const src = sourcesById[m.sourceChartId] ?? (m.sourceChartId === primaryDoc.id ? primaryDoc : null);
+        if (!src) continue;
+        const scaled = buildScaledMotifCells(m, src);
+        const cmap = m.colorMap ?? {};
+        const step = m.widthStitches + m.gapCols;
+
+        const drawExcessCell = (x: number, y: number, hex: string) => {
+          if (x + cellW <= GUTTER_LEFT || x >= boardW || y + cellH <= GUTTER_TOP || y >= boardH) return;
+          ctx.save();
+          ctx.globalAlpha = 0.42;
+          ctx.fillStyle = hex;
+          ctx.fillRect(x, y, cellW, cellH);
+          ctx.restore();
+          if (cellW >= 6 && cellH >= 5) {
+            ctx.strokeStyle = 'rgba(22, 30, 36, 0.12)';
+            ctx.lineWidth = 0.5;
+            ctx.strokeRect(x + 0.25, y + 0.25, cellW - 0.5, cellH - 0.5);
+          }
+        };
+
+        const cellHexAt = (v: number): string | null => {
+          if (v < 0 || v >= src.palette.length) return null;
+          const origHex = src.palette[v]!.hex.toLowerCase();
+          const mapped = cmap[origHex];
+          if (mapped === 'transparent') return null;
+          return mapped && /^#[0-9a-f]{6}$/.test(mapped) ? mapped : origHex;
+        };
+
+        for (let rep = 0; rep < Math.max(1, m.repeatX); rep++) {
+          const startCol = Math.round(m.col) + rep * step;
+          const startRow = Math.round(m.row);
+          for (let mr = 0; mr < scaled.length; mr++) {
+            const targetR = startRow + mr;
+            const rowArr = scaled[mr]!;
+            for (let mc = 0; mc < rowArr.length; mc++) {
+              const hex = cellHexAt(rowArr[mc] ?? -1);
+              if (!hex) continue;
+              const rawC = startCol + mc;
+              if (!layout.wrapX) {
+                const out = targetR < 0 || targetR >= grid.rows || rawC < 0 || rawC >= grid.cols;
+                if (out) {
+                  drawExcessCell(ox + rawC * cellW, oy + targetR * cellH, hex);
+                }
+              } else {
+                if (mc >= grid.cols) {
+                  const excessCol = grid.cols + (mc - grid.cols);
+                  drawExcessCell(ox + excessCol * cellW, oy + targetR * cellH, hex);
+                } else if (targetR < 0 || targetR >= grid.rows) {
+                  const dc = mod(rawC - shiftCols, grid.cols);
+                  drawExcessCell(ox + dc * cellW, oy + targetR * cellH, hex);
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Soft translucent frost hatch across the 4 outer crop bands so garment frame reads crisply on top
+      if (overflowHatch) {
+        ctx.fillStyle = overflowHatch;
+        if (oy > GUTTER_TOP) ctx.fillRect(GUTTER_LEFT, GUTTER_TOP, boardW - GUTTER_LEFT, oy - GUTTER_TOP);
+        if (oy + gridH < boardH) ctx.fillRect(GUTTER_LEFT, oy + gridH, boardW - GUTTER_LEFT, boardH - (oy + gridH));
+        if (ox > GUTTER_LEFT) ctx.fillRect(GUTTER_LEFT, oy, ox - GUTTER_LEFT, gridH);
+        if (ox + gridW < boardW) ctx.fillRect(ox + gridW, oy, boardW - (ox + gridW), gridH);
+      }
+
+      // Dashed coral outline around the full selected motif footprint (including overflow)
+      if (selectedMotif && selectedMotif.visible && selectedMotif.id !== draggingMotifId) {
+        const topY = oy + selectedMotif.row * cellH;
+        const hPx = selectedMotif.heightRounds * cellH;
+        ctx.strokeStyle = 'rgba(194, 76, 43, 0.78)';
         ctx.lineWidth = 1.5;
-        ctx.setLineDash([4, 3]);
-        ctx.strokeRect(
-          Math.max(0, rawLeft),
-          Math.max(0, topY),
-          Math.min(boardW, rawLeft + rawW) - Math.max(0, rawLeft),
-          Math.min(boardH, topY + hPx) - Math.max(0, topY),
-        );
+        ctx.setLineDash([5, 3]);
+        if (!layout.wrapX) {
+          const rawLeft = ox + selectedMotif.col * cellW;
+          const rawW = selectedMotif.widthStitches * cellW;
+          ctx.strokeRect(
+            Math.max(GUTTER_LEFT + 1, rawLeft),
+            Math.max(GUTTER_TOP + 1, topY),
+            Math.min(boardW - 1, rawLeft + rawW) - Math.max(GUTTER_LEFT + 1, rawLeft),
+            Math.min(boardH - 1, topY + hPx) - Math.max(GUTTER_TOP + 1, topY),
+          );
+        } else {
+          const excessRightCols = Math.min(padRightCols, Math.max(0, selectedMotif.widthStitches - grid.cols));
+          if (excessRightCols > 0) {
+            ctx.strokeRect(
+              ox + gridW + 0.5,
+              Math.max(GUTTER_TOP + 1, topY) + 0.5,
+              excessRightCols * cellW - 1,
+              Math.min(boardH - 1, topY + hPx) - Math.max(GUTTER_TOP + 1, topY) - 1,
+            );
+          }
+        }
+        ctx.setLineDash([]);
       }
 
-      if (!selectedMotif.locked) {
-        const handleCol = layout.wrapX
-          ? mod(selectedMotif.col + selectedMotif.widthStitches - shiftCols, grid.cols) || grid.cols
-          : selectedMotif.col + selectedMotif.widthStitches;
-        const hx = clamp(ox + handleCol * cellW, ox + 8, ox + gridW - 4);
-        const hy = clamp(topY + hPx, oy + 8, oy + gridH - 4);
-        ctx.setLineDash([]);
-        ctx.fillStyle = '#e0603c';
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2;
+      // Garment size artboard frame floating cleanly ON TOP of the motif (crop overlay!)
+      ctx.save();
+      ctx.shadowColor = 'rgba(16, 24, 40, 0.16)';
+      ctx.shadowBlur = 12;
+      ctx.strokeStyle = '#185853';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(ox + 0.5, oy + 0.5, gridW - 1, gridH - 1);
+      ctx.restore();
+
+      // Subtle crisp corner crop brackets at all 4 corners of the garment boundary
+      const arm = Math.min(12, Math.max(7, Math.min(gridW, gridH) * 0.12));
+      ctx.strokeStyle = '#161e24';
+      ctx.lineWidth = 2.5;
+      ctx.lineCap = 'square';
+      ctx.beginPath();
+      // TL
+      ctx.moveTo(ox - 1, oy + arm); ctx.lineTo(ox - 1, oy - 1); ctx.lineTo(ox + arm, oy - 1);
+      // TR
+      ctx.moveTo(ox + gridW - arm, oy - 1); ctx.lineTo(ox + gridW + 1, oy - 1); ctx.lineTo(ox + gridW + 1, oy + arm);
+      // BL
+      ctx.moveTo(ox - 1, oy + gridH - arm); ctx.lineTo(ox - 1, oy + gridH + 1); ctx.lineTo(ox + arm, oy + gridH + 1);
+      // BR
+      ctx.moveTo(ox + gridW - arm, oy + gridH + 1); ctx.lineTo(ox + gridW + 1, oy + gridH + 1); ctx.lineTo(ox + gridW + 1, oy + gridH - arm);
+      ctx.stroke();
+
+      // Garment size label sitting prominently ON TOP of the overlapping motif along the top edge
+      const frameLabel = `${garmentName} · ${grid.cols} st × ${grid.rows} ${rowWord} · ${grid.actualWidthCm}×${grid.actualHeightCm} cm`;
+      const labelY = Math.max(GUTTER_TOP + 4, oy - 9);
+      drawBadge(ctx, frameLabel, ox + gridW / 2, labelY, 'center', '#161e24', '#ffffff', {
+        border: 'rgba(255,255,255,0.85)',
+        shadow: true,
+        font: '700 10px "DM Sans Variable", sans-serif',
+        height: 19,
+        padX: 8,
+      });
+
+      // Crisp caliper bracket lines showing exact excess stitches / rows
+      const drawHBracket = (x0: number, x1: number, y: number, label: string) => {
+        if (x1 - x0 < 10) return;
+        ctx.strokeStyle = '#c24c2b';
+        ctx.lineWidth = 1.25;
         ctx.beginPath();
-        ctx.arc(hx, hy, 6, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.moveTo(x0, y);
+        ctx.lineTo(x1, y);
+        ctx.moveTo(x0, y - 4);
+        ctx.lineTo(x0, y + 4);
+        ctx.moveTo(x1, y - 4);
+        ctx.lineTo(x1, y + 4);
         ctx.stroke();
+        drawBadge(ctx, label, (x0 + x1) / 2, y - 8, 'center', '#c24c2b', '#ffffff', {
+          shadow: true,
+          font: '700 9px "DM Sans Variable", sans-serif',
+          height: 16,
+          padX: 5,
+        });
+      };
+
+      const drawVBracket = (y0: number, y1: number, x: number, label: string) => {
+        if (y1 - y0 < 10) return;
+        ctx.strokeStyle = '#c24c2b';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.moveTo(x, y0);
+        ctx.lineTo(x, y1);
+        ctx.moveTo(x - 4, y0);
+        ctx.lineTo(x + 4, y0);
+        ctx.moveTo(x - 4, y1);
+        ctx.lineTo(x + 4, y1);
+        ctx.stroke();
+        drawBadge(ctx, label, x + 6, (y0 + y1) / 2 - 8, 'left', '#c24c2b', '#ffffff', {
+          shadow: true,
+          font: '700 9px "DM Sans Variable", sans-serif',
+          height: 16,
+          padX: 5,
+        });
+      };
+
+      const excessWidth = Math.max(0, ...(composed.overflows ?? []).map((o) => o.excessCols));
+      const excessHeight = Math.max(0, ...(composed.overflows ?? []).map((o) => o.excessRows));
+      if (padRightCols > 0) {
+        const rightEnd = ox + gridW + padRightCols * cellW;
+        const label = excessWidth > 0 ? `+${excessWidth} st` : `+${padRightCols} st`;
+        drawHBracket(ox + gridW + 1, rightEnd - 1, Math.max(oy + 28, oy + gridH / 2), label);
       }
+      if (padLeftCols > 0) {
+        const leftStart = ox - padLeftCols * cellW;
+        const label = excessWidth > 0 && padRightCols === 0 ? `+${excessWidth} st` : `+${padLeftCols} st`;
+        drawHBracket(leftStart + 1, ox - 1, Math.max(oy + 28, oy + gridH / 2), label);
+      }
+      if (padTopRows > 0) {
+        const topStart = oy - padTopRows * cellH;
+        const label = excessHeight > 0 && padBottomRows === 0 ? `+${excessHeight} ${rowWord}` : `+${padTopRows} ${rowWord}`;
+        drawVBracket(topStart + 1, oy - 1, ox + gridW + 10 <= boardW - 60 ? ox + gridW + 10 : Math.max(GUTTER_LEFT + 8, ox + gridW - 76), label);
+      }
+      if (padBottomRows > 0) {
+        const botEnd = oy + gridH + padBottomRows * cellH;
+        const label = excessHeight > 0 ? `+${excessHeight} ${rowWord}` : `+${padBottomRows} ${rowWord}`;
+        drawVBracket(oy + gridH + 1, botEnd - 1, ox + gridW + 10 <= boardW - 60 ? ox + gridW + 10 : Math.max(GUTTER_LEFT + 8, ox + gridW - 76), label);
+      }
+      ctx.restore();
+    }
+
+    // Draw selected motif's orange resize handle last so it sits crisply above the crop overlay
+    if (selectedMotif && selectedMotif.visible && !selectedMotif.locked && selectedMotif.id !== draggingMotifId) {
+      const topY = oy + selectedMotif.row * cellH;
+      const hPx = selectedMotif.heightRounds * cellH;
+      const handleCol = layout.wrapX
+        ? selectedMotif.widthStitches > grid.cols
+          ? grid.cols + Math.min(padRightCols, selectedMotif.widthStitches - grid.cols)
+          : mod(selectedMotif.col + selectedMotif.widthStitches - shiftCols, grid.cols) || grid.cols
+        : selectedMotif.col + selectedMotif.widthStitches;
+      const hx = clamp(ox + handleCol * cellW, GUTTER_LEFT + 8, boardW - 8);
+      const hy = clamp(topY + hPx, GUTTER_TOP + 8, boardH - 8);
+      ctx.save();
+      ctx.fillStyle = '#e0603c';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
       ctx.restore();
     }
 
@@ -776,27 +1258,20 @@ export function GarmentGridCanvas({
       }
     }
 
-    // Center alignment snap guide
-    if (snappedCenter) {
-      const centerDisp = realToDispCol(Math.floor(grid.cols / 2));
-      const centerX = ox + centerDisp * cellW;
-      ctx.save();
-      ctx.strokeStyle = 'rgba(24, 128, 118, 0.9)';
-      ctx.lineWidth = 1.75;
-      ctx.setLineDash([5, 4]);
-      ctx.beginPath();
-      ctx.moveTo(centerX, oy);
-      ctx.lineTo(centerX, oy + gridH);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      drawBadge(ctx, 'Centered', centerX, oy + 4, 'center', '#185853', '#ffffff');
-      ctx.restore();
-    }
+    // 6b. Wrap indicator badges
 
-    // 7. Zone header strip + numbered gutters (crisp neutral studio styling)
+    // 7. Zone header strip + numbered gutters (pinned along left & top edges, clean over overflow margins)
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, ox, boardH);
-    ctx.fillRect(0, 0, boardW, oy);
+    ctx.fillRect(0, 0, GUTTER_LEFT, boardH);
+    ctx.fillRect(0, 0, boardW, GUTTER_TOP);
+    if (padLeftCols > 0) {
+      ctx.fillStyle = '#f8f9fb';
+      ctx.fillRect(GUTTER_LEFT, 0, ox - GUTTER_LEFT, GUTTER_TOP);
+    }
+    if (padRightCols > 0) {
+      ctx.fillStyle = '#f8f9fb';
+      ctx.fillRect(ox + gridW, 0, boardW - (ox + gridW), GUTTER_TOP);
+    }
 
     if (layout.wrapX) {
       const frontStart = Math.round(grid.cols * 0.25);
@@ -866,12 +1341,12 @@ export function GarmentGridCanvas({
     ctx.strokeStyle = '#dde1e7';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(ox, ZONE_STRIP_H + 0.5);
+    ctx.moveTo(GUTTER_LEFT, ZONE_STRIP_H + 0.5);
     ctx.lineTo(boardW, ZONE_STRIP_H + 0.5);
-    ctx.moveTo(ox + 0.5, 0);
-    ctx.lineTo(ox + 0.5, boardH);
-    ctx.moveTo(0, oy + 0.5);
-    ctx.lineTo(boardW, oy + 0.5);
+    ctx.moveTo(GUTTER_LEFT + 0.5, 0);
+    ctx.lineTo(GUTTER_LEFT + 0.5, boardH);
+    ctx.moveTo(0, GUTTER_TOP + 0.5);
+    ctx.lineTo(boardW, GUTTER_TOP + 0.5);
     ctx.stroke();
 
     // Column labels
@@ -895,27 +1370,184 @@ export function GarmentGridCanvas({
       const rndNum = grid.rows - r;
       if (rndNum === 1 || rndNum === grid.rows || rndNum % rowEvery === 0) {
         ctx.fillStyle = highlightRowSet.has(r) ? '#c24c2b' : '#667085';
-        ctx.fillText(String(rndNum), ox - 5, oy + r * cellH + cellH / 2);
+        ctx.fillText(String(rndNum), GUTTER_LEFT - 5, oy + r * cellH + cellH / 2);
       }
     }
   }, [
     boardW,
     boardH,
+    originX,
+    originY,
+    padLeftCols,
+    padRightCols,
+    padTopRows,
+    padBottomRows,
+    hasOverflow,
     cellW,
     cellH,
     doc,
     grid,
     layout,
     garmentMode,
+    composed.overflows,
+    primaryDoc,
+    sourcesById,
     selectedMotif,
     showGuides,
     showSymbols,
     highlightRowSet,
     highlightCellSet,
-    snappedCenter,
     shiftCols,
     wrappedEdgeBadges,
+    beanieConstruction,
+    mittenConstruction,
+    mittenOptions,
+    brimColor,
+    draggingMotifId,
   ]);
+
+  // Keep overlay canvas synced in physical size without thrashing GPU buffers
+  const ensureOverlaySize = useCallback(() => {
+    const ov = overlayCanvasRef.current;
+    if (!ov) return null;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetW = Math.round(boardW * dpr);
+    const targetH = Math.round(boardH * dpr);
+    if (prevOverlaySizeRef.current.w !== targetW || prevOverlaySizeRef.current.h !== targetH) {
+      ov.width = targetW;
+      ov.height = targetH;
+      prevOverlaySizeRef.current = { w: targetW, h: targetH };
+    }
+    const ctx = ov.getContext('2d');
+    if (!ctx) return null;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return ctx;
+  }, [boardW, boardH]);
+
+  const clearOverlay = useCallback(() => {
+    const ctx = ensureOverlaySize();
+    if (!ctx) return;
+    ctx.clearRect(0, 0, boardW, boardH);
+  }, [ensureOverlaySize, boardW, boardH]);
+
+  // Smooth animated garment/motif overlay transition when switching garment mode or grid size
+  useEffect(() => {
+    const key = `${garmentMode}|${grid.cols}x${grid.rows}`;
+    const nextGridW = grid.cols * cellW;
+    const nextGridH = grid.rows * cellH;
+    const nextMotifRect =
+      selectedMotif && selectedMotif.visible
+        ? {
+            x: originX + (layout.wrapX ? mod(selectedMotif.col - shiftCols, grid.cols) : selectedMotif.col) * cellW,
+            y: originY + selectedMotif.row * cellH,
+            w: selectedMotif.widthStitches * cellW,
+            h: selectedMotif.heightRounds * cellH,
+          }
+        : null;
+
+    const prev = prevTransitionRef.current;
+    prevTransitionRef.current = {
+      key,
+      ox: originX,
+      oy: originY,
+      gridW: nextGridW,
+      gridH: nextGridH,
+      motif: nextMotifRect,
+    };
+
+    if (!prev || prev.key === key || dragRef.current) return;
+    const prefersReduced =
+      typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) return;
+
+    if (animRafRef.current) {
+      cancelAnimationFrame(animRafRef.current);
+      animRafRef.current = null;
+    }
+
+    const start = performance.now();
+    const duration = 320;
+    const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+    const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
+
+    const step = (now: number) => {
+      if (dragRef.current) {
+        animRafRef.current = null;
+        return;
+      }
+      const rawT = Math.min(1, (now - start) / duration);
+      const t = easeOutCubic(rawT);
+      const fade = 1 - rawT * rawT;
+      const ctx = ensureOverlaySize();
+      if (!ctx) return;
+      ctx.clearRect(0, 0, boardW, boardH);
+
+      // Animated garment boundary frame morphing from old garment size to new garment size
+      const bx = lerp(prev.ox, originX, t);
+      const by = lerp(prev.oy, originY, t);
+      const bw = lerp(prev.gridW, nextGridW, t);
+      const bh = lerp(prev.gridH, nextGridH, t);
+
+      ctx.save();
+      ctx.globalAlpha = fade * 0.92;
+      ctx.strokeStyle = '#185853';
+      ctx.lineWidth = 2.5;
+      ctx.shadowColor = 'rgba(24, 88, 83, 0.24)';
+      ctx.shadowBlur = 10;
+      ctx.strokeRect(bx, by, bw, bh);
+      ctx.shadowBlur = 0;
+
+      // Animated crisp corner brackets
+      const arm = Math.min(14, Math.max(8, Math.min(bw, bh) * 0.1));
+      ctx.strokeStyle = '#161e24';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(bx - 1, by + arm); ctx.lineTo(bx - 1, by - 1); ctx.lineTo(bx + arm, by - 1);
+      ctx.moveTo(bx + bw - arm, by - 1); ctx.lineTo(bx + bw + 1, by - 1); ctx.lineTo(bx + bw + 1, by + arm);
+      ctx.moveTo(bx - 1, by + bh - arm); ctx.lineTo(bx - 1, by + bh + 1); ctx.lineTo(bx + arm, by + bh + 1);
+      ctx.moveTo(bx + bw - arm, by + bh + 1); ctx.lineTo(bx + bw + 1, by + bh + 1); ctx.lineTo(bx + bw + 1, by + bh - arm);
+      ctx.stroke();
+
+      // Animated motif footprint gliding smoothly into its new spot on the garment
+      if (prev.motif && nextMotifRect) {
+        const mx = lerp(prev.motif.x, nextMotifRect.x, t);
+        const my = lerp(prev.motif.y, nextMotifRect.y, t);
+        const mw = lerp(prev.motif.w, nextMotifRect.w, t);
+        const mh = lerp(prev.motif.h, nextMotifRect.h, t);
+        ctx.fillStyle = 'rgba(224, 96, 60, 0.10)';
+        ctx.fillRect(mx, my, mw, mh);
+        ctx.strokeStyle = '#e0603c';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(mx, my, mw, mh);
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
+
+      if (rawT < 1) {
+        animRafRef.current = requestAnimationFrame(step);
+      } else {
+        animRafRef.current = null;
+        ctx.clearRect(0, 0, boardW, boardH);
+      }
+    };
+
+    animRafRef.current = requestAnimationFrame(step);
+    return () => {
+      if (animRafRef.current) {
+        cancelAnimationFrame(animRafRef.current);
+        animRafRef.current = null;
+      }
+    };
+  }, [garmentMode, grid.cols, grid.rows, originX, originY, cellW, cellH, boardW, boardH, selectedMotif, layout.wrapX, shiftCols, ensureOverlaySize]);
+
+  // Cleanup any in-flight animation frames on unmount
+  useEffect(() => {
+    return () => {
+      if (animRafRef.current) cancelAnimationFrame(animRafRef.current);
+      if (dragRafRef.current) cancelAnimationFrame(dragRafRef.current);
+    };
+  }, []);
 
   const pointToCell = useCallback(
     (clientX: number, clientY: number): { row: number; dispCol: number; realCol: number; x: number; y: number } | null => {
@@ -924,43 +1556,335 @@ export function GarmentGridCanvas({
       const rect = canvas.getBoundingClientRect();
       const x = clientX - rect.left;
       const y = clientY - rect.top;
-      const dispCol = Math.floor((x - GUTTER_LEFT) / cellW);
-      const row = Math.floor((y - GUTTER_TOP) / cellH);
+      const dispCol = Math.floor((x - originX) / cellW);
+      const row = Math.floor((y - originY) / cellH);
       const realCol = layout.wrapX ? mod(dispCol + shiftCols, grid.cols) : dispCol;
       return { row, dispCol, realCol, x, y };
     },
-    [cellW, cellH, layout.wrapX, shiftCols, grid.cols],
+    [originX, originY, cellW, cellH, layout.wrapX, shiftCols, grid.cols],
   );
 
   const isOverResizeHandle = useCallback(
     (x: number, y: number): boolean => {
       if (!selectedMotif || !selectedMotif.visible || selectedMotif.locked) return false;
       const handleCol = layout.wrapX
-        ? mod(selectedMotif.col + selectedMotif.widthStitches - shiftCols, grid.cols) || grid.cols
+        ? selectedMotif.widthStitches > grid.cols
+          ? grid.cols + Math.min(padRightCols, selectedMotif.widthStitches - grid.cols)
+          : mod(selectedMotif.col + selectedMotif.widthStitches - shiftCols, grid.cols) || grid.cols
         : selectedMotif.col + selectedMotif.widthStitches;
-      const hx = clamp(GUTTER_LEFT + handleCol * cellW, GUTTER_LEFT + 8, GUTTER_LEFT + grid.cols * cellW - 4);
-      const hy = clamp(GUTTER_TOP + (selectedMotif.row + selectedMotif.heightRounds) * cellH, GUTTER_TOP + 8, GUTTER_TOP + grid.rows * cellH - 4);
+      const hx = clamp(originX + handleCol * cellW, GUTTER_LEFT + 8, boardW - 8);
+      const hy = clamp(originY + (selectedMotif.row + selectedMotif.heightRounds) * cellH, GUTTER_TOP + 8, boardH - 8);
       return Math.hypot(x - hx, y - hy) <= 12;
     },
-    [selectedMotif, layout.wrapX, shiftCols, grid.cols, grid.rows, cellW, cellH],
+    [selectedMotif, originX, originY, boardW, boardH, padRightCols, layout.wrapX, shiftCols, grid.cols, cellW, cellH],
   );
+
+  const buildMotifSprite = useCallback(
+    (motif: GarmentMotifItem): HTMLCanvasElement | null => {
+      const src = sourcesById[motif.sourceChartId] ?? (motif.sourceChartId === primaryDoc.id ? primaryDoc : null);
+      if (!src) return null;
+      const scaled = buildScaledMotifCells(motif, src);
+      const w = Math.max(1, Math.round(motif.widthStitches * cellW));
+      const h = Math.max(1, Math.round(motif.heightRounds * cellH));
+      const cv = document.createElement('canvas');
+      cv.width = w;
+      cv.height = h;
+      const sctx = cv.getContext('2d');
+      if (!sctx) return null;
+      const cmap = motif.colorMap ?? {};
+      for (let r = 0; r < scaled.length; r++) {
+        const rowArr = scaled[r]!;
+        for (let c = 0; c < rowArr.length; c++) {
+          const v = rowArr[c] ?? -1;
+          if (v < 0 || v >= src.palette.length) continue;
+          const origHex = src.palette[v]!.hex.toLowerCase();
+          const mapped = cmap[origHex];
+          if (mapped === 'transparent') continue;
+          sctx.fillStyle = mapped && /^#[0-9a-f]{6}$/i.test(mapped) ? mapped : origHex;
+          sctx.fillRect(c * cellW, r * cellH, cellW + 0.3, cellH + 0.3);
+        }
+      }
+      return cv;
+    },
+    [sourcesById, primaryDoc, cellW, cellH],
+  );
+
+  const paintDragOverlay = useCallback(() => {
+    const drag = dragRef.current;
+    const ctx = ensureOverlaySize();
+    if (!ctx) return;
+    ctx.clearRect(0, 0, boardW, boardH);
+    if (!drag) return;
+
+    const gridW = grid.cols * cellW;
+    const gridH = grid.rows * cellH;
+    const dxPx = drag.lastClientX - drag.startClientX;
+    const dyPx = drag.lastClientY - drag.startClientY;
+
+    // Draw crisp faint stitch grid lines right over a translucent motif rect so alignment reads clearly
+    const drawOverlayGrid = (x: number, y: number, w: number, h: number, colsCount: number, rowsCount: number, startColAbs: number, startRowAbs: number) => {
+      if (w <= 0 || h <= 0 || cellW < 3 || cellH < 3) return;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x, y, w, h);
+      ctx.clip();
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= colsCount; i++) {
+        const lx = Math.round(x + i * cellW) + 0.5;
+        const rc = mod(startColAbs + i, grid.cols);
+        ctx.strokeStyle = rc % 10 === 0 ? 'rgba(22,30,36,0.34)' : rc % 5 === 0 ? 'rgba(22,30,36,0.22)' : 'rgba(22,30,36,0.12)';
+        ctx.beginPath();
+        ctx.moveTo(lx, y);
+        ctx.lineTo(lx, y + h);
+        ctx.stroke();
+      }
+      for (let r = 0; r <= rowsCount; r++) {
+        const ly = Math.round(y + r * cellH) + 0.5;
+        const fromBottom = grid.rows - (startRowAbs + r);
+        ctx.strokeStyle = fromBottom % 10 === 0 ? 'rgba(22,30,36,0.34)' : fromBottom % 5 === 0 ? 'rgba(22,30,36,0.22)' : 'rgba(22,30,36,0.12)';
+        ctx.beginPath();
+        ctx.moveTo(x, ly);
+        ctx.lineTo(x + w, ly);
+        ctx.stroke();
+      }
+      ctx.restore();
+    };
+
+    if (drag.mode === 'move') {
+      const dispOrigCol = drag.wrapX ? mod(drag.origCol - drag.shiftCols, grid.cols) : drag.origCol;
+      const dispSnapCol = drag.wrapX ? mod(drag.nextCol - drag.shiftCols, grid.cols) : drag.nextCol;
+      const snapY = originY + drag.nextRow * cellH;
+      const floatX = originX + dispOrigCol * cellW + dxPx;
+      const floatY = originY + drag.origRow * cellH + dyPx;
+
+      // Center alignment snap guide
+      if (drag.snappedCenter) {
+        const centerDisp = drag.wrapX ? mod(Math.floor(grid.cols / 2) - drag.shiftCols, grid.cols) : Math.floor(grid.cols / 2);
+        const centerX = originX + centerDisp * cellW;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(24, 128, 118, 0.92)';
+        ctx.lineWidth = 1.75;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.moveTo(centerX, originY);
+        ctx.lineTo(centerX, originY + gridH);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        drawBadge(ctx, 'Centered', centerX, originY + 4, 'center', '#185853', '#ffffff', { shadow: true });
+        ctx.restore();
+      }
+
+      if (drag.wrapX) {
+        // Wrapped garments (beanie / mittens): draw exact non-overlapping wrapped segments aligned to the stitch grid
+        const step = drag.origW + drag.gapCols;
+        const sprite = drag.motifSprite;
+        const inBoundsW = Math.min(drag.origW, grid.cols);
+        const excessCols = Math.max(0, drag.origW - grid.cols);
+
+        for (let rep = 0; rep < Math.max(1, drag.repeatX); rep++) {
+          const isPrimary = rep === 0;
+          const segAlpha = isPrimary ? 0.42 : 0.24;
+          const dispStartCol = mod(dispSnapCol + rep * step, grid.cols);
+          const segments = placementColumnSegments(dispStartCol, inBoundsW, grid.cols);
+          let srcColOffset = 0;
+
+          for (const seg of segments) {
+            const sx = originX + seg.startCol * cellW;
+            const sw = seg.width * cellW;
+            if (sprite) {
+              const srcX = (srcColOffset / Math.max(1, drag.origW)) * sprite.width;
+              const srcW = Math.max(0.5, (seg.width / Math.max(1, drag.origW)) * sprite.width);
+              ctx.save();
+              ctx.globalAlpha = segAlpha;
+              ctx.drawImage(sprite, srcX, 0, srcW, sprite.height, sx, snapY, sw, drag.spriteH);
+              ctx.restore();
+            } else {
+              ctx.save();
+              ctx.fillStyle = `rgba(224, 96, 60, ${isPrimary ? 0.16 : 0.08})`;
+              ctx.fillRect(sx, snapY, sw, drag.spriteH);
+              ctx.restore();
+            }
+
+            // Crisp stitch grid lines drawn over the translucent motif
+            drawOverlayGrid(sx, snapY, sw, drag.spriteH, seg.width, drag.origH, seg.startCol + drag.shiftCols, drag.nextRow);
+
+            // Clean outline around each wrapped segment
+            ctx.save();
+            ctx.strokeStyle = isPrimary ? '#e0603c' : 'rgba(224, 96, 60, 0.55)';
+            ctx.lineWidth = isPrimary ? 1.75 : 1.25;
+            ctx.setLineDash(isPrimary ? [] : [4, 3]);
+            ctx.strokeRect(sx + 0.5, snapY + 0.5, sw - 1, drag.spriteH - 1);
+            ctx.restore();
+
+            srcColOffset += seg.width;
+          }
+
+          // If motif is wider than circumference (common on mittens), show excess cleanly in the right margin only
+          if (isPrimary && excessCols > 0 && sprite && padRightCols > 0) {
+            const showExcessCols = Math.min(excessCols, padRightCols);
+            const exX = originX + gridW;
+            const exW = showExcessCols * cellW;
+            const srcX = (grid.cols / Math.max(1, drag.origW)) * sprite.width;
+            const srcW = Math.max(0.5, (showExcessCols / Math.max(1, drag.origW)) * sprite.width);
+            ctx.save();
+            ctx.globalAlpha = 0.24;
+            ctx.drawImage(sprite, srcX, 0, srcW, sprite.height, exX, snapY, exW, drag.spriteH);
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = 'rgba(194, 76, 43, 0.72)';
+            ctx.lineWidth = 1.25;
+            ctx.setLineDash([4, 3]);
+            ctx.strokeRect(exX + 0.5, snapY + 0.5, exW - 1, drag.spriteH - 1);
+            ctx.restore();
+          }
+        }
+
+        const badgeAnchorX = clamp(
+          originX + dispSnapCol * cellW + Math.min(inBoundsW, grid.cols - dispSnapCol) * cellW * 0.5,
+          GUTTER_LEFT + 54,
+          boardW - 54,
+        );
+        const rowWord = garmentMode === 'beanie' || garmentMode === 'mittens' ? 'Rnd' : 'Row';
+        const dispRowNum = grid.rows - drag.nextRow;
+        const extra = excessCols > 0 ? ` · +${excessCols} st over` : '';
+        drawBadge(
+          ctx,
+          `${rowWord} ${dispRowNum}, St ${mod(drag.nextCol, grid.cols) + 1}${extra}`,
+          badgeAnchorX,
+          Math.max(GUTTER_TOP + 4, snapY - 22),
+          'center',
+          '#161e24',
+          '#ffffff',
+          { shadow: true, font: '700 9.5px "DM Sans Variable", sans-serif', height: 17, padX: 6 },
+        );
+      } else {
+        // Flat garments (sweater / free): dashed snap box + translucent tracing-paper floating motif with grid lines
+        const snapX = originX + dispSnapCol * cellW;
+        ctx.save();
+        ctx.strokeStyle = 'rgba(24, 88, 83, 0.85)';
+        ctx.fillStyle = 'rgba(24, 88, 83, 0.06)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 3]);
+        ctx.fillRect(snapX, snapY, drag.spriteW, drag.spriteH);
+        ctx.strokeRect(snapX + 0.5, snapY + 0.5, drag.spriteW - 1, drag.spriteH - 1);
+        ctx.restore();
+
+        const step = drag.origW + drag.gapCols;
+        for (let rep = 0; rep < Math.max(1, drag.repeatX); rep++) {
+          const isPrimary = rep === 0;
+          const rx = floatX + rep * step * cellW;
+          if (drag.motifSprite) {
+            ctx.save();
+            ctx.globalAlpha = isPrimary ? 0.42 : 0.24;
+            ctx.drawImage(drag.motifSprite, rx, floatY, drag.spriteW, drag.spriteH);
+            ctx.restore();
+          } else {
+            ctx.save();
+            ctx.fillStyle = `rgba(224, 96, 60, ${isPrimary ? 0.16 : 0.08})`;
+            ctx.fillRect(rx, floatY, drag.spriteW, drag.spriteH);
+            ctx.restore();
+          }
+
+          // Crisp grid lines over the translucent floating motif so placement reads stitch-for-stitch
+          drawOverlayGrid(rx, floatY, drag.spriteW, drag.spriteH, drag.origW, drag.origH, drag.nextCol + rep * step, drag.nextRow);
+
+          ctx.save();
+          ctx.strokeStyle = isPrimary ? '#e0603c' : 'rgba(224, 96, 60, 0.55)';
+          ctx.lineWidth = isPrimary ? 1.75 : 1.25;
+          ctx.setLineDash(isPrimary ? [] : [4, 3]);
+          ctx.strokeRect(rx + 0.5, floatY + 0.5, drag.spriteW - 1, drag.spriteH - 1);
+          ctx.restore();
+        }
+
+        const rowWord = 'Row';
+        const dispRowNum = grid.rows - drag.nextRow;
+        drawBadge(
+          ctx,
+          `${rowWord} ${dispRowNum}, St ${drag.nextCol + 1}`,
+          clamp(floatX + drag.spriteW / 2, GUTTER_LEFT + 44, boardW - 44),
+          Math.max(GUTTER_TOP + 4, floatY - 22),
+          'center',
+          '#161e24',
+          '#ffffff',
+          { shadow: true, font: '700 9.5px "DM Sans Variable", sans-serif', height: 17, padX: 6 },
+        );
+      }
+    } else {
+      const dispCol = drag.wrapX ? mod(drag.origCol - drag.shiftCols, grid.cols) : drag.origCol;
+      const rx = originX + dispCol * cellW;
+      const ry = originY + drag.origRow * cellH;
+      const rw = drag.nextW * cellW;
+      const rh = drag.nextH * cellH;
+
+      ctx.save();
+      ctx.fillStyle = 'rgba(224, 96, 60, 0.08)';
+      ctx.fillRect(rx, ry, rw, rh);
+      if (drag.motifSprite) {
+        ctx.globalAlpha = 0.40;
+        ctx.drawImage(drag.motifSprite, rx, ry, rw, rh);
+        ctx.globalAlpha = 1;
+      }
+      ctx.restore();
+
+      drawOverlayGrid(rx, ry, rw, rh, drag.nextW, drag.nextH, drag.origCol, drag.origRow);
+
+      ctx.save();
+      ctx.strokeStyle = '#e0603c';
+      ctx.lineWidth = 1.75;
+      ctx.strokeRect(rx + 0.5, ry + 0.5, rw - 1, rh - 1);
+      const hx = clamp(rx + rw, GUTTER_LEFT + 8, boardW - 8);
+      const hy = clamp(ry + rh, GUTTER_TOP + 8, boardH - 8);
+      ctx.fillStyle = '#e0603c';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(hx, hy, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      drawBadge(
+        ctx,
+        `${drag.nextW} × ${drag.nextH} st`,
+        clamp(rx + rw, GUTTER_LEFT + 44, boardW - 44),
+        Math.max(GUTTER_TOP + 4, ry + rh + 10),
+        'center',
+        '#161e24',
+        '#ffffff',
+        { shadow: true, font: '700 9.5px "DM Sans Variable", sans-serif', height: 17, padX: 6 },
+      );
+    }
+
+    // Keep pinned top-left edge tidy
+    if (gridW > 0 && gridH > 0) {
+      ctx.clearRect(0, 0, GUTTER_LEFT, boardH);
+      ctx.clearRect(0, 0, boardW, GUTTER_TOP);
+    }
+  }, [ensureOverlaySize, boardW, boardH, grid.cols, grid.rows, cellW, cellH, originX, originY, garmentMode, padRightCols]);
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     const pt = pointToCell(e.clientX, e.clientY);
     if (!pt) return;
     onClearHighlight?.();
+    if (animRafRef.current) {
+      cancelAnimationFrame(animRafRef.current);
+      animRafRef.current = null;
+    }
 
     if (selectedMotif && isOverResizeHandle(pt.x, pt.y)) {
       const src = sourcesById[selectedMotif.sourceChartId] ?? (selectedMotif.sourceChartId === primaryDoc.id ? primaryDoc : null);
       const srcAspect = src ? src.width / Math.max(1, src.height) : selectedMotif.widthStitches / Math.max(1, selectedMotif.heightRounds);
       e.currentTarget.setPointerCapture(e.pointerId);
-      onBeginDrag?.();
+      setIsDragging(true);
+      setDraggingMotifId(selectedMotif.id);
+      setHoverInfo(null);
       dragRef.current = {
         mode: 'resize',
         motifId: selectedMotif.id,
         startClientX: e.clientX,
         startClientY: e.clientY,
+        lastClientX: e.clientX,
+        lastClientY: e.clientY,
         origCol: selectedMotif.col,
         origRow: selectedMotif.row,
         origW: selectedMotif.widthStitches,
@@ -968,13 +1892,26 @@ export function GarmentGridCanvas({
         srcAspect,
         lockAspect: selectedMotif.lockAspect,
         moved: false,
+        nextCol: selectedMotif.col,
+        nextRow: selectedMotif.row,
+        nextW: selectedMotif.widthStitches,
+        nextH: selectedMotif.heightRounds,
+        snappedCenter: false,
+        motifSprite: buildMotifSprite(selectedMotif),
+        spriteW: selectedMotif.widthStitches * cellW,
+        spriteH: selectedMotif.heightRounds * cellH,
+        repeatX: selectedMotif.repeatX,
+        gapCols: selectedMotif.gapCols,
+        wrapX: layout.wrapX,
+        shiftCols,
       };
       return;
     }
 
-    if (pt.row < 0 || pt.row >= grid.rows || pt.dispCol < 0 || pt.dispCol >= grid.cols) return;
+    const inGarmentGrid = pt.row >= 0 && pt.row < grid.rows && pt.dispCol >= 0 && pt.dispCol < grid.cols;
+    if (!inGarmentGrid && !hasOverflow) return;
 
-    let hitId = owner[pt.row]?.[pt.realCol] ?? null;
+    let hitId: string | null = inGarmentGrid ? (owner[pt.row]?.[pt.realCol] ?? null) : null;
     if (!hitId) {
       for (let i = layout.motifs.length - 1; i >= 0; i--) {
         const m = layout.motifs[i]!;
@@ -982,12 +1919,23 @@ export function GarmentGridCanvas({
         if (pt.row < m.row || pt.row >= m.row + m.heightRounds) continue;
         const step = m.widthStitches + m.gapCols;
         for (let rep = 0; rep < Math.max(1, m.repeatX); rep++) {
-          const segs = layout.wrapX
-            ? placementColumnSegments(m.col + rep * step, m.widthStitches, grid.cols)
-            : [{ startCol: m.col + rep * step, width: m.widthStitches }];
-          if (segs.some((seg) => pt.realCol >= seg.startCol && pt.realCol < seg.startCol + seg.width)) {
-            hitId = m.id;
-            break;
+          const startCol = m.col + rep * step;
+          if (!layout.wrapX) {
+            if (pt.dispCol >= startCol && pt.dispCol < startCol + m.widthStitches) {
+              hitId = m.id;
+              break;
+            }
+          } else {
+            const excessRight = Math.max(0, m.widthStitches - grid.cols);
+            if (excessRight > 0 && pt.dispCol >= grid.cols && pt.dispCol < grid.cols + excessRight) {
+              hitId = m.id;
+              break;
+            }
+            const segs = placementColumnSegments(startCol, m.widthStitches, grid.cols);
+            if (inGarmentGrid && segs.some((seg) => pt.realCol >= seg.startCol && pt.realCol < seg.startCol + seg.width)) {
+              hitId = m.id;
+              break;
+            }
           }
         }
         if (hitId) break;
@@ -1000,12 +1948,16 @@ export function GarmentGridCanvas({
     if (!hitMotif || hitMotif.locked) return;
 
     e.currentTarget.setPointerCapture(e.pointerId);
-    onBeginDrag?.();
+    setIsDragging(true);
+    setDraggingMotifId(hitMotif.id);
+    setHoverInfo(null);
     dragRef.current = {
       mode: 'move',
       motifId: hitMotif.id,
       startClientX: e.clientX,
       startClientY: e.clientY,
+      lastClientX: e.clientX,
+      lastClientY: e.clientY,
       origCol: hitMotif.col,
       origRow: hitMotif.row,
       origW: hitMotif.widthStitches,
@@ -1013,12 +1965,71 @@ export function GarmentGridCanvas({
       srcAspect: 1,
       lockAspect: hitMotif.lockAspect,
       moved: false,
+      nextCol: hitMotif.col,
+      nextRow: hitMotif.row,
+      nextW: hitMotif.widthStitches,
+      nextH: hitMotif.heightRounds,
+      snappedCenter: false,
+      motifSprite: buildMotifSprite(hitMotif),
+      spriteW: hitMotif.widthStitches * cellW,
+      spriteH: hitMotif.heightRounds * cellH,
+      repeatX: hitMotif.repeatX,
+      gapCols: hitMotif.gapCols,
+      wrapX: layout.wrapX,
+      shiftCols,
     };
   };
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const drag = dragRef.current;
+    if (drag) {
+      drag.lastClientX = e.clientX;
+      drag.lastClientY = e.clientY;
+      const dxCols = Math.round((e.clientX - drag.startClientX) / cellW);
+      const dyRows = Math.round((e.clientY - drag.startClientY) / cellH);
+      if (Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) > 2) {
+        drag.moved = true;
+      }
+
+      if (drag.mode === 'move') {
+        let nextCol = drag.origCol + dxCols;
+        const span = drag.repeatX * drag.origW + Math.max(0, drag.repeatX - 1) * drag.gapCols;
+        const centeredCol = Math.round((grid.cols - span) / 2);
+        if (Math.abs(nextCol - centeredCol) <= 1) {
+          nextCol = centeredCol;
+          drag.snappedCenter = true;
+        } else {
+          drag.snappedCenter = false;
+        }
+        if (drag.wrapX) {
+          nextCol = mod(nextCol, grid.cols);
+        }
+        drag.nextCol = nextCol;
+        drag.nextRow = drag.origRow + dyRows;
+      } else {
+        drag.snappedCenter = false;
+        const nextW = clamp(drag.origW + dxCols, 2, Math.max(grid.cols, 200));
+        const nextH = drag.lockAspect
+          ? clamp(motifHeightForWidth(nextW, drag.srcAspect, grid.cellAspect), 2, Math.max(grid.rows, 200))
+          : clamp(drag.origH + dyRows, 2, Math.max(grid.rows, 200));
+        drag.nextW = nextW;
+        drag.nextH = nextH;
+      }
+
+      if (dragRafRef.current === null) {
+        dragRafRef.current = requestAnimationFrame(() => {
+          dragRafRef.current = null;
+          paintDragOverlay();
+        });
+      }
+      return;
+    }
+
     const pt = pointToCell(e.clientX, e.clientY);
     if (pt && pt.row >= 0 && pt.row < grid.rows && pt.dispCol >= 0 && pt.dispCol < grid.cols) {
+      const hoverKey = `${pt.row},${pt.realCol}`;
+      if (!loupeEnabled && lastHoverKeyRef.current === hoverKey) return;
+      lastHoverKeyRef.current = hoverKey;
       const mId = owner[pt.row]?.[pt.realCol];
       const hitMotif = mId ? layout.motifs.find((m) => m.id === mId) : undefined;
       const src = hitMotif
@@ -1037,52 +2048,31 @@ export function GarmentGridCanvas({
         clientX: e.clientX,
         clientY: e.clientY,
       });
-    } else {
+    } else if (lastHoverKeyRef.current !== '') {
+      lastHoverKeyRef.current = '';
       setHoverInfo(null);
-    }
-
-    const drag = dragRef.current;
-    if (!drag) return;
-    const dxCols = Math.round((e.clientX - drag.startClientX) / cellW);
-    const dyRows = Math.round((e.clientY - drag.startClientY) / cellH);
-    if (dxCols === 0 && dyRows === 0 && !drag.moved) return;
-    drag.moved = true;
-
-    if (drag.mode === 'move') {
-      let nextCol = drag.origCol + dxCols;
-      const movingMotif = layout.motifs.find((m) => m.id === drag.motifId);
-      const span = movingMotif
-        ? movingMotif.repeatX * movingMotif.widthStitches + Math.max(0, movingMotif.repeatX - 1) * movingMotif.gapCols
-        : drag.origW;
-      const centeredCol = Math.round((grid.cols - span) / 2);
-      if (Math.abs(nextCol - centeredCol) <= 1) {
-        nextCol = centeredCol;
-        setSnappedCenter(true);
-      } else {
-        setSnappedCenter(false);
-      }
-      if (layout.wrapX) {
-        nextCol = mod(nextCol, grid.cols);
-      }
-      const nextRow = drag.origRow + dyRows;
-      onUpdateMotif(drag.motifId, { col: nextCol, row: nextRow, presetZone: 'custom' }, false);
-    } else {
-      setSnappedCenter(false);
-      const nextW = clamp(drag.origW + dxCols, 2, Math.max(grid.cols, 200));
-      const nextH = drag.lockAspect
-        ? clamp(motifHeightForWidth(nextW, drag.srcAspect, grid.cellAspect), 2, Math.max(grid.rows, 200))
-        : clamp(drag.origH + dyRows, 2, Math.max(grid.rows, 200));
-      onUpdateMotif(drag.motifId, { widthStitches: nextW, heightRounds: nextH, presetZone: 'custom' }, false);
     }
   };
 
   const handlePointerUp = () => {
     const drag = dragRef.current;
-    setSnappedCenter(false);
+    if (dragRafRef.current !== null) {
+      cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    setIsDragging(false);
+    setDraggingMotifId(null);
+    clearOverlay();
     if (!drag) return;
     dragRef.current = null;
     if (drag.moved) {
-      onUpdateMotif(drag.motifId, {}, true);
+      if (drag.mode === 'move') {
+        if (drag.nextCol !== drag.origCol || drag.nextRow !== drag.origRow) {
+          onUpdateMotif(drag.motifId, { col: drag.nextCol, row: drag.nextRow, presetZone: 'custom' }, true);
+        }
+      } else if (drag.nextW !== drag.origW || drag.nextH !== drag.origH) {
+        onUpdateMotif(drag.motifId, { widthStitches: drag.nextW, heightRounds: drag.nextH, presetZone: 'custom' }, true);
+      }
     }
   };
 
@@ -1114,6 +2104,28 @@ export function GarmentGridCanvas({
           <span>
             {grid.actualWidthCm} × {grid.actualHeightCm} cm
           </span>
+          {(layout.gridOverrides.cols !== null || layout.gridOverrides.rows !== null) && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1.5 font-medium text-[#b45309]">
+                <span>
+                  {grid.cols !== grid.plannedCols || grid.rows !== grid.plannedRows
+                    ? 'Out of sync with gauge'
+                    : 'Grid count locked'}
+                </span>
+                {onPatchLayout && (
+                  <button
+                    type="button"
+                    onClick={() => onPatchLayout({ gridOverrides: { cols: null, rows: null } })}
+                    className="font-semibold underline hover:text-[#7c3f0c]"
+                    title={`Sync grid back to gauge (${grid.plannedCols}×${grid.plannedRows} st)`}
+                  >
+                    Sync
+                  </button>
+                )}
+              </span>
+            </>
+          )}
           {hoverInfo && (
             <>
               <span aria-hidden="true">·</span>
@@ -1263,7 +2275,7 @@ export function GarmentGridCanvas({
             )}
           </div>
 
-          <div className="overflow-hidden rounded-xl border border-[#d8dde5] bg-white shadow-[0_8px_28px_-14px_rgba(22,30,36,0.22)]">
+          <div className="relative overflow-hidden rounded-xl border border-[#d8dde5] bg-white shadow-[0_8px_28px_-14px_rgba(22,30,36,0.22)]">
             <canvas
               ref={canvasRef}
               style={{ width: boardW, height: boardH }}
@@ -1271,18 +2283,31 @@ export function GarmentGridCanvas({
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
-              onPointerLeave={() => setHoverInfo(null)}
+              onPointerLeave={() => {
+                lastHoverKeyRef.current = '';
+                setHoverInfo(null);
+              }}
               className={cn(
                 'block touch-none select-none',
-                selectedMotif && !selectedMotif.locked ? 'cursor-grab active:cursor-grabbing' : 'cursor-default',
+                isDragging
+                  ? 'cursor-grabbing'
+                  : selectedMotif && !selectedMotif.locked
+                    ? 'cursor-grab active:cursor-grabbing'
+                    : 'cursor-default',
               )}
+            />
+            <canvas
+              ref={overlayCanvasRef}
+              style={{ width: boardW, height: boardH }}
+              className="pointer-events-none absolute inset-0 block"
+              aria-hidden="true"
             />
           </div>
         </div>
       </div>
 
       {/* Floating Hover Focus / Magnifier Loupe */}
-      {loupeEnabled && hoverInfo && !dragRef.current && (
+      {loupeEnabled && hoverInfo && !isDragging && (
         <div
           className="pointer-events-none fixed z-40 overflow-hidden rounded-xl border border-[#cfd4dc] bg-white p-1.5 shadow-[0_14px_34px_-12px_rgba(22,30,36,0.35)]"
           style={{ left: loupeLeft, top: loupeTop }}

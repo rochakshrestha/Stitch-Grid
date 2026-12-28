@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   ArrowLeft,
   Check,
   Copy,
@@ -17,7 +18,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  motifHeightForWidth,
   type ChartRecord,
   type GarmentLayoutState,
   type GarmentMotifItem,
@@ -28,6 +28,8 @@ import {
   applyWarningFix,
   collectGarmentColors,
   composeGarmentStudio,
+  computeExpandedGridForMotif,
+  computeScaledToFit,
   makeMotifId,
   resolveGarmentGrid,
   swapGarmentColor,
@@ -38,10 +40,25 @@ import { GarmentLeftRail } from '@/components/garment/GarmentLeftRail';
 import { GarmentGridCanvas } from '@/components/garment/GarmentGridCanvas';
 import { GarmentRightRail } from '@/components/garment/GarmentRightRail';
 import { QuickEditMotifModal } from '@/components/garment/QuickEditMotifModal';
+import { MotifFitModal } from '@/components/garment/MotifFitModal';
 import {
   DEFAULT_BASE_YARNS,
+  defaultMittenOptionsForConstruction,
   estimateGarmentYarnWeight,
+  loadGarmentConstructions,
+  loadGarmentModePrefs,
+  loadGarmentTrim,
+  loadMittenOptions,
+  saveGarmentConstructions,
+  saveGarmentModePref,
+  saveGarmentTrim,
+  saveMittenOptions,
   type BaseYarnSwatch,
+  type BeanieConstruction,
+  type MittenConstruction,
+  type StoredGarmentConstructions,
+  type StoredGarmentTrim,
+  type StoredMittenOptions,
   type StudioGarmentMode,
 } from '@/lib/garmentPrefs';
 import { cn } from '@/lib/utils';
@@ -131,8 +148,124 @@ export function GarmentStudioWorkspace({
   const [createError, setCreateError] = useState<string | null>(null);
   const [editingMotifId, setEditingMotifId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [aiPreviewLayout, setAiPreviewLayout] = useState<GarmentLayoutState | null>(null);
+  const [pendingOversizedChart, setPendingOversizedChart] = useState<ChartRecord | null>(null);
+  const [dismissedOverflowKey, setDismissedOverflowKey] = useState<string | null>(null);
+  const [constructions, setConstructions] = useState<StoredGarmentConstructions>(() =>
+    loadGarmentConstructions(studioKey),
+  );
+  const [trim, setTrim] = useState<StoredGarmentTrim>(() => loadGarmentTrim(studioKey));
+  const [mittenOptions, setMittenOptions] = useState<StoredMittenOptions>(() =>
+    loadMittenOptions(studioKey, loadGarmentConstructions(studioKey).mittens),
+  );
+
+  useEffect(() => {
+    const nextConstructions = loadGarmentConstructions(studioKey);
+    setConstructions(nextConstructions);
+    setTrim(loadGarmentTrim(studioKey));
+    setMittenOptions(loadMittenOptions(studioKey, nextConstructions.mittens));
+  }, [studioKey]);
+
+  const handleChangeBeanieConstruction = useCallback(
+    (next: BeanieConstruction) => {
+      setConstructions((prev) => {
+        const updated = { ...prev, beanie: next };
+        saveGarmentConstructions(studioKey, updated);
+        return updated;
+      });
+    },
+    [studioKey],
+  );
+
+  const handleChangeMittenConstruction = useCallback(
+    (next: MittenConstruction) => {
+      setConstructions((prev) => {
+        const updated = { ...prev, mittens: next };
+        saveGarmentConstructions(studioKey, updated);
+        return updated;
+      });
+      // Sync sensible thumb/finger visibility & default sizes while keeping user colors
+      setMittenOptions((prev) => {
+        const preset = defaultMittenOptionsForConstruction(next);
+        const updated: StoredMittenOptions = {
+          ...preset,
+          thumbColor: prev.thumbColor,
+          fingerColor: prev.fingerColor,
+          thumbStartRow: prev.thumbStartRow,
+        };
+        saveMittenOptions(studioKey, updated);
+        return updated;
+      });
+    },
+    [studioKey],
+  );
+
+  const handleChangeMittenOptions = useCallback(
+    (patch: Partial<StoredMittenOptions>) => {
+      setMittenOptions((prev) => {
+        const updated = { ...prev, ...patch };
+        saveMittenOptions(studioKey, updated);
+        return updated;
+      });
+    },
+    [studioKey],
+  );
+
+  const handleChangeBrimColor = useCallback(
+    (next: string | null) => {
+      setTrim((prev) => {
+        const updated = { ...prev, brimColor: next ? next.toLowerCase() : null };
+        saveGarmentTrim(studioKey, updated);
+        return updated;
+      });
+    },
+    [studioKey],
+  );
+
+  const handleChangeBeaniePom = useCallback(
+    (next: boolean | null) => {
+      setTrim((prev) => {
+        const updated = { ...prev, beaniePom: next };
+        saveGarmentTrim(studioKey, updated);
+        return updated;
+      });
+    },
+    [studioKey],
+  );
+
+  const handleChangeNeedleSizeMm = useCallback(
+    (next: number | null) => {
+      setTrim((prev) => {
+        const updated = { ...prev, needleSizeMm: next };
+        saveGarmentTrim(studioKey, updated);
+        return updated;
+      });
+    },
+    [studioKey],
+  );
 
   const effectiveGarment: StudioGarmentMode = layout.garment;
+
+  // Save current garment mode's user preferences whenever they change so switching or reloading keeps them
+  useEffect(() => {
+    saveGarmentModePref(studioKey, layout.garment, {
+      widthCm: layout.targetSize.widthCm,
+      heightCm: layout.targetSize.heightCm,
+      ribType: layout.rib.type,
+      ribRows: layout.rib.rows,
+      wrapX: layout.wrapX,
+      brimColor: trim.brimColor,
+    });
+  }, [
+    studioKey,
+    layout.garment,
+    layout.targetSize.widthCm,
+    layout.targetSize.heightCm,
+    layout.rib.type,
+    layout.rib.rows,
+    layout.wrapX,
+    trim.brimColor,
+  ]);
 
   const pastRef = useRef<GarmentLayoutState[]>([]);
   const futureRef = useRef<GarmentLayoutState[]>([]);
@@ -237,6 +370,7 @@ export function GarmentStudioWorkspace({
       if (opts?.recordHistory !== false) pushHistory(prev);
       latestLayoutRef.current = next;
       setLayout(next);
+      setAiPreviewLayout(null);
       scheduleSave(next, opts?.debounceMs ?? 600);
     },
     [pushHistory, scheduleSave],
@@ -306,6 +440,11 @@ export function GarmentStudioWorkspace({
     [layout, primaryDoc, sourcesById],
   );
 
+  const displayComposed = useMemo(
+    () => (aiPreviewLayout ? composeGarmentStudio(aiPreviewLayout, primaryDoc, sourcesById) : composed),
+    [aiPreviewLayout, primaryDoc, sourcesById, composed],
+  );
+
   const garmentColors = useMemo(
     () => collectGarmentColors(layout, primaryDoc, sourcesById),
     [layout, primaryDoc, sourcesById],
@@ -347,34 +486,72 @@ export function GarmentStudioWorkspace({
       const cur = latestLayoutRef.current;
       if (cur.garment === nextMode) return;
 
+      // Save the outgoing mode's exact selections first
+      saveGarmentModePref(studioKey, cur.garment, {
+        widthCm: cur.targetSize.widthCm,
+        heightCm: cur.targetSize.heightCm,
+        ribType: cur.rib.type,
+        ribRows: cur.rib.rows,
+        wrapX: cur.wrapX,
+        brimColor: trim.brimColor,
+      });
+
+      const saved = loadGarmentModePrefs(studioKey)[nextMode];
+
+      if (saved && typeof saved.brimColor !== 'undefined') {
+        setTrim((prev) => {
+          const updated = { ...prev, brimColor: saved.brimColor ?? null };
+          saveGarmentTrim(studioKey, updated);
+          return updated;
+        });
+      }
+
       if (nextMode === 'beanie') {
         commitLayout({
           ...cur,
           garment: 'beanie',
-          targetSize: { widthCm: 54, heightCm: 22 },
+          targetSize: {
+            widthCm: saved?.widthCm && saved.widthCm > 0 ? saved.widthCm : 54,
+            heightCm: saved?.heightCm && saved.heightCm > 0 ? saved.heightCm : 22,
+          },
           gridOverrides: { cols: null, rows: null },
-          rib: { type: '2x2', rows: 10 },
-          wrapX: true,
+          rib: {
+            type: saved?.ribType ?? '2x2',
+            rows: typeof saved?.ribRows === 'number' ? saved.ribRows : 10,
+          },
+          wrapX: typeof saved?.wrapX === 'boolean' ? saved.wrapX : true,
           borShiftCols: 0,
         });
       } else if (nextMode === 'sweater') {
         commitLayout({
           ...cur,
           garment: 'sweater',
-          targetSize: { widthCm: 52, heightCm: 62 },
+          targetSize: {
+            widthCm: saved?.widthCm && saved.widthCm > 0 ? saved.widthCm : 52,
+            heightCm: saved?.heightCm && saved.heightCm > 0 ? saved.heightCm : 62,
+          },
           gridOverrides: { cols: null, rows: null },
-          rib: { type: '1x1', rows: 12 },
-          wrapX: false,
+          rib: {
+            type: saved?.ribType ?? '1x1',
+            rows: typeof saved?.ribRows === 'number' ? saved.ribRows : 12,
+          },
+          wrapX: typeof saved?.wrapX === 'boolean' ? saved.wrapX : false,
           borShiftCols: 0,
         });
       } else if (nextMode === 'mittens') {
         commitLayout({
           ...cur,
           garment: 'mittens',
-          targetSize: { widthCm: 21, heightCm: 21 },
+          targetSize: {
+            widthCm: saved?.widthCm && saved.widthCm > 0 ? saved.widthCm : 21,
+            heightCm: saved?.heightCm && saved.heightCm > 0 ? saved.heightCm : 21,
+          },
           gridOverrides: { cols: null, rows: null },
-          rib: { type: '1x1', rows: 8 },
-          wrapX: true,
+          rib: {
+            type: saved?.ribType ?? '1x1',
+            rows: typeof saved?.ribRows === 'number' ? saved.ribRows : 8,
+          },
+          wrapX: typeof saved?.wrapX === 'boolean' ? saved.wrapX : true,
           borShiftCols: 0,
         });
       } else {
@@ -382,16 +559,22 @@ export function GarmentStudioWorkspace({
           ...cur,
           garment: 'free',
           targetSize:
-            cur.targetSize.widthCm > 0 && cur.targetSize.heightCm > 0
-              ? cur.targetSize
-              : { widthCm: 40, heightCm: 40 },
-          wrapX: false,
+            saved?.widthCm && saved.widthCm > 0 && saved?.heightCm && saved.heightCm > 0
+              ? { widthCm: saved.widthCm, heightCm: saved.heightCm }
+              : cur.targetSize.widthCm > 0 && cur.targetSize.heightCm > 0
+                ? cur.targetSize
+                : { widthCm: 40, heightCm: 40 },
+          rib: {
+            type: saved?.ribType ?? cur.rib.type,
+            rows: typeof saved?.ribRows === 'number' ? saved.ribRows : cur.rib.rows,
+          },
+          wrapX: typeof saved?.wrapX === 'boolean' ? saved.wrapX : false,
           borShiftCols: 0,
         });
       }
       setHighlightedWarning(null);
     },
-    [commitLayout],
+    [commitLayout, studioKey, trim.brimColor],
   );
 
   const handleChangeSwatchWeightG = useCallback(
@@ -461,14 +644,20 @@ export function GarmentStudioWorkspace({
     [commitLayout, scheduleSave],
   );
 
-  const addMotifFromChart = useCallback(
-    (src: ChartRecord) => {
+  const placeMotifFromChart = useCallback(
+    (
+      src: ChartRecord,
+      opts?: { widthStitches?: number; heightRounds?: number; expandGrid?: { cols: number; rows: number } },
+    ) => {
       const cur = latestLayoutRef.current;
-      const grid = resolveGarmentGrid(cur);
-      const srcAspect = src.width / Math.max(1, src.height);
-      const w = Math.max(6, Math.min(src.width, Math.round(grid.cols * 0.26)));
-      const h = Math.max(4, Math.min(Math.max(4, grid.rows - cur.rib.rows), motifHeightForWidth(w, srcAspect, grid.cellAspect)));
-      const offset = (cur.motifs.length % 4) * 3;
+      const baseLayout: GarmentLayoutState = opts?.expandGrid
+        ? { ...cur, gridOverrides: { cols: opts.expandGrid.cols, rows: opts.expandGrid.rows } }
+        : cur;
+      const grid = resolveGarmentGrid(baseLayout);
+      const w = Math.max(1, opts?.widthStitches ?? src.width);
+      const h = Math.max(1, opts?.heightRounds ?? src.height);
+      const usableBottom = Math.max(1, grid.rows - baseLayout.rib.rows);
+      const offset = (cur.motifs.length % 4) * (w <= grid.cols - 6 ? 3 : 0);
       const item: GarmentMotifItem = {
         id: makeMotifId(),
         sourceChartId: src.id,
@@ -476,7 +665,7 @@ export function GarmentStudioWorkspace({
         visible: true,
         locked: false,
         col: Math.round((grid.cols - w) / 2) + offset,
-        row: Math.max(0, Math.round((grid.rows - cur.rib.rows - h) / 2) + offset),
+        row: Math.max(0, Math.round((usableBottom - h) / 2)),
         widthStitches: w,
         heightRounds: h,
         lockAspect: true,
@@ -488,9 +677,24 @@ export function GarmentStudioWorkspace({
         colorMap: {},
       };
       setSourcesById((prev) => ({ ...prev, [src.id]: src }));
-      commitLayout({ ...cur, motifs: [...cur.motifs, item], selectedMotifId: item.id });
+      commitLayout({ ...baseLayout, motifs: [...baseLayout.motifs, item], selectedMotifId: item.id });
     },
     [commitLayout],
+  );
+
+  const addMotifFromChart = useCallback(
+    (src: ChartRecord) => {
+      const cur = latestLayoutRef.current;
+      const grid = resolveGarmentGrid(cur);
+      const usableRows = Math.max(1, grid.rows - Math.max(0, cur.rib.rows));
+      // Never silently shrink the user's motif: ask explicitly when it exceeds garment capacity
+      if (src.width > grid.cols || src.height > usableRows) {
+        setPendingOversizedChart(src);
+        return;
+      }
+      placeMotifFromChart(src);
+    },
+    [placeMotifFromChart],
   );
 
   const handleAddLibraryChart = useCallback(
@@ -974,29 +1178,136 @@ export function GarmentStudioWorkspace({
             hasPrimaryChart={primaryDoc.id !== EMPTY_PRIMARY_DOC.id}
             garmentColors={garmentColors}
             onSwapGarmentColor={handleSwapGarmentColor}
+            beanieConstruction={constructions.beanie}
+            mittenConstruction={constructions.mittens}
+            mittenOptions={mittenOptions}
+            onChangeBeanieConstruction={handleChangeBeanieConstruction}
+            onChangeMittenConstruction={handleChangeMittenConstruction}
+            onChangeMittenOptions={handleChangeMittenOptions}
+            brimColor={trim.brimColor}
+            beaniePom={trim.beaniePom}
+            needleSizeMm={trim.needleSizeMm}
+            onChangeBrimColor={handleChangeBrimColor}
+            onChangeBeaniePom={handleChangeBeaniePom}
+            onChangeNeedleSizeMm={handleChangeNeedleSizeMm}
           />
         )}
 
-        <GarmentGridCanvas
-          layout={layout}
-          garmentMode={effectiveGarment}
-          composed={composed}
-          primaryDoc={primaryDoc}
-          sourcesById={sourcesById}
-          selectedMotifId={layout.selectedMotifId}
-          highlightedWarning={highlightedWarning}
-          onSelectMotif={(id) => handlePatchLayout({ selectedMotifId: id })}
-          onUpdateMotif={handleUpdateMotif}
-          onPatchLayout={handlePatchLayout}
-          onBeginDrag={handleBeginDrag}
-          onClearHighlight={() => setHighlightedWarning(null)}
-        />
+        <div className="relative flex min-w-0 flex-1 flex-col">
+          {(() => {
+            const activeOverflows = (displayComposed.overflows ?? []).filter((o) => o.exceedsSize);
+            if (activeOverflows.length === 0) return null;
+            const ov = activeOverflows[0]!;
+            const ovKey = `${ov.motifId}|${ov.widthStitches}x${ov.heightRounds}|${displayComposed.grid.cols}x${displayComposed.grid.rows}|${effectiveGarment}`;
+            if (dismissedOverflowKey === ovKey) return null;
+            const expanded = computeExpandedGridForMotif(layout, composed.grid, ov.widthStitches, ov.heightRounds);
+            const scaled = computeScaledToFit(
+              ov.widthStitches,
+              ov.heightRounds,
+              composed.grid.cols,
+              ov.usableRows,
+              composed.grid.cellAspect,
+            );
+            const parts: string[] = [];
+            if (ov.excessCols > 0) parts.push(`+${ov.excessCols} st wider`);
+            if (ov.excessRows > 0) parts.push(`+${ov.excessRows} rows taller`);
+            const garmentLabel =
+              effectiveGarment === 'beanie'
+                ? 'Beanie'
+                : effectiveGarment === 'sweater'
+                  ? 'Sweater'
+                  : effectiveGarment === 'mittens'
+                    ? 'Mittens'
+                    : 'Free size';
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f0d3a8] bg-[#fff8ec] px-3.5 py-2 text-[11.5px] text-[#7c3f0c]">
+                <div className="flex min-w-0 items-center gap-2">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#b45309]" />
+                  <span className="min-w-0">
+                    <strong className="font-semibold text-[#161e24]">“{ov.label}”</strong> ({ov.widthStitches}×{ov.heightRounds}) is{' '}
+                    <span className="font-semibold text-[#b43d22]">{parts.join(', ')}</span> than this {garmentLabel} ({composed.grid.cols}×{ov.usableRows}). Motif kept at full size — excess shown transparently.
+                    {activeOverflows.length > 1 && ` (+${activeOverflows.length - 1} more)`}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleApplyFix({
+                        label: 'Expand grid',
+                        action: { type: 'set-grid', cols: expanded.cols, rows: expanded.rows },
+                      })
+                    }
+                    className="rounded-md border border-[#22736c] bg-[#22736c] px-2 py-1 text-[11px] font-semibold text-white transition hover:bg-[#1b5c56] whitespace-nowrap"
+                  >
+                    Expand grid ({expanded.cols}×{expanded.rows})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleApplyFix({
+                        label: 'Scale to fit',
+                        action: { type: 'scale-motif-to-fit', motifId: ov.motifId, ...scaled },
+                      })
+                    }
+                    className="rounded-md border border-[#dce1e8] bg-white px-2 py-1 text-[11px] font-semibold text-[#161e24] transition hover:border-[#b45309]/60 whitespace-nowrap"
+                  >
+                    Scale motif ({scaled.widthStitches}×{scaled.heightRounds})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDismissedOverflowKey(ovKey)}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[#7c3f0c] transition hover:bg-[#f6e3c2]"
+                    title="Keep overflow visible and dismiss banner"
+                    aria-label="Dismiss size warning"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+          {aiPreviewLayout && (
+            <div className="flex items-center justify-center gap-2 border-b border-[#cbe3df] bg-[#f0f7f6] px-3 py-1.5 text-[11px] font-medium text-[#1b5c56]">
+              <span>Previewing AI Fit suggestion (not yet applied)</span>
+              <button
+                type="button"
+                onClick={() => setAiPreviewLayout(null)}
+                className="font-semibold underline hover:text-[#161e24]"
+              >
+                Hide
+              </button>
+            </div>
+          )}
+          <GarmentGridCanvas
+            layout={aiPreviewLayout ?? layout}
+            garmentMode={aiPreviewLayout?.garment ?? effectiveGarment}
+            composed={displayComposed}
+            primaryDoc={primaryDoc}
+            sourcesById={sourcesById}
+            selectedMotifId={(aiPreviewLayout ?? layout).selectedMotifId}
+            highlightedWarning={highlightedWarning}
+            onSelectMotif={(id) => handlePatchLayout({ selectedMotifId: id })}
+            onUpdateMotif={handleUpdateMotif}
+            onPatchLayout={handlePatchLayout}
+            onBeginDrag={handleBeginDrag}
+            onClearHighlight={() => setHighlightedWarning(null)}
+            beanieConstruction={constructions.beanie}
+            mittenConstruction={constructions.mittens}
+            mittenOptions={mittenOptions}
+            brimColor={trim.brimColor}
+          />
+        </div>
 
         {showRight && (
           <GarmentRightRail
             layout={layout}
+            previewLayout={aiPreviewLayout}
             garmentMode={effectiveGarment}
             composed={composed}
+            displayComposed={displayComposed}
+            primaryDoc={primaryDoc}
+            sourcesById={sourcesById}
             highlightedWarningId={highlightedWarning?.id ?? null}
             baseYarns={layout.baseYarnSwatches}
             weightEstimate={weightEstimate}
@@ -1006,6 +1317,16 @@ export function GarmentStudioWorkspace({
             onPatchLayout={handlePatchLayout}
             onHighlightWarning={setHighlightedWarning}
             onApplyFix={handleApplyFix}
+            onSetPreviewLayout={setAiPreviewLayout}
+            onApplyAiLayout={(next) => {
+              commitLayout(next, { debounceMs: 250 });
+              setHighlightedWarning(null);
+            }}
+            beanieConstruction={constructions.beanie}
+            mittenConstruction={constructions.mittens}
+            mittenOptions={mittenOptions}
+            brimColor={trim.brimColor}
+            beaniePom={trim.beaniePom}
           />
         )}
       </div>
@@ -1081,6 +1402,27 @@ export function GarmentStudioWorkspace({
           />
         );
       })()}
+
+      {/* Explicit dialog when an added motif exceeds the garment studio grid */}
+      <MotifFitModal
+        chart={pendingOversizedChart}
+        layout={layout}
+        garmentMode={effectiveGarment}
+        grid={composed.grid}
+        onCancel={() => setPendingOversizedChart(null)}
+        onPlaceFullSize={(chart) => {
+          setPendingOversizedChart(null);
+          placeMotifFromChart(chart);
+        }}
+        onExpandGridAndPlace={(chart, cols, rows) => {
+          setPendingOversizedChart(null);
+          placeMotifFromChart(chart, { expandGrid: { cols, rows } });
+        }}
+        onScaleAndPlace={(chart, widthStitches, heightRounds) => {
+          setPendingOversizedChart(null);
+          placeMotifFromChart(chart, { widthStitches, heightRounds });
+        }}
+      />
     </div>
   );
 }

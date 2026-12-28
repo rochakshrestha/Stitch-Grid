@@ -1,0 +1,260 @@
+import { useEffect, useRef, useState } from 'react';
+import { Download, Shirt, X } from 'lucide-react';
+import type { ChartRecord, GarmentLayoutState } from '@stitchgrid/core';
+import { KnitwearStage } from '@/components/editor/KnitwearStage';
+import {
+  SWEATER_CONSTRUCTION_OPTIONS,
+  type ComposedGarmentResult,
+} from '@/lib/garmentStudio';
+import {
+  BEANIE_CONSTRUCTION_OPTIONS,
+  MITTEN_CONSTRUCTION_OPTIONS,
+  type BeanieConstruction,
+  type MittenConstruction,
+  type StoredMittenOptions,
+  type StudioGarmentMode,
+} from '@/lib/garmentPrefs';
+import { cn } from '@/lib/utils';
+
+interface GarmentLivePreviewModalProps {
+  open: boolean;
+  onClose: () => void;
+  garmentMode: StudioGarmentMode;
+  layout: GarmentLayoutState;
+  displayComposed: ComposedGarmentResult;
+  isBackFocused: boolean;
+  halfCols: number;
+  beanieConstruction?: BeanieConstruction;
+  mittenConstruction?: MittenConstruction;
+  mittenOptions?: StoredMittenOptions;
+  brimColor?: string | null;
+  beaniePom?: boolean | null;
+  onPatchLayout: (patch: Partial<GarmentLayoutState>) => void;
+}
+
+/** Large high-resolution modal for inspecting live knit stitches, colorwork edges, and trims up close. */
+export function GarmentLivePreviewModal({
+  open,
+  onClose,
+  garmentMode,
+  layout,
+  displayComposed,
+  isBackFocused,
+  halfCols,
+  beanieConstruction = 'cuffed',
+  mittenConstruction = 'fingerless',
+  mittenOptions,
+  brimColor = null,
+  beaniePom = null,
+  onPatchLayout,
+}: GarmentLivePreviewModalProps) {
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const [stageZoom, setStageZoom] = useState(1);
+  const [stageKey, setStageKey] = useState(0);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (open) {
+      setStageZoom(1);
+      setStageKey((k) => k + 1);
+    }
+  }, [open]);
+
+  if (!open) return null;
+
+  const doc: ChartRecord = displayComposed.doc;
+  const garmentLabel =
+    garmentMode === 'sweater'
+      ? `Sweater · ${SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop'}`
+      : garmentMode === 'beanie'
+        ? `Beanie · ${BEANIE_CONSTRUCTION_OPTIONS.find((o) => o.id === beanieConstruction)?.shortLabel ?? 'Cuffed'}`
+        : garmentMode === 'mittens'
+          ? `Mittens · ${MITTEN_CONSTRUCTION_OPTIONS.find((o) => o.id === mittenConstruction)?.shortLabel ?? 'Open'}`
+          : `Free size · ${displayComposed.grid.actualWidthCm}×${displayComposed.grid.actualHeightCm} cm`;
+
+  const applyPresetZoom = (z: number) => {
+    setStageZoom(z);
+    setStageKey((k) => k + 1);
+  };
+
+  function downloadSvg() {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const clone = svg.cloneNode(true) as SVGSVGElement;
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    const blob = new Blob([new XMLSerializer().serializeToString(clone)], {
+      type: 'image/svg+xml;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const slug = doc.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'garment';
+    a.download = `${slug}-${garmentMode}-live-preview.svg`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5">
+      <div
+        className="absolute inset-0 bg-[#161e24]/55 backdrop-blur-[2px]"
+        onClick={onClose}
+      />
+      <div
+        className="animate-pop relative flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-[#e4e7ec] bg-white shadow-[0_28px_80px_rgba(16,24,40,0.28)]"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Expanded live knit preview"
+      >
+        {/* Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e4e7ec] px-5 py-3.5">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-[#22736c]">
+              <Shirt className="h-3.5 w-3.5" />
+              Live knit preview
+            </div>
+            <h2 className="mt-0.5 truncate text-[16px] font-semibold tracking-[-0.01em] text-[#161e24]">
+              {doc.title || 'Untitled garment'} <span className="font-normal text-[#667085]">· {garmentLabel}</span>
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Quick zoom presets */}
+            <div
+              className="flex items-center gap-0.5 rounded-lg border border-[#e4e7ec] bg-[#eef0f3] p-0.5"
+              role="group"
+              aria-label="Zoom presets"
+            >
+              {[1, 2, 3.5].map((z) => (
+                <button
+                  key={z}
+                  type="button"
+                  onClick={() => applyPresetZoom(z)}
+                  className={cn(
+                    'rounded-md px-2 py-1 text-[11px] font-semibold tabular-nums transition whitespace-nowrap',
+                    Math.abs(stageZoom - z) < 0.05
+                      ? 'bg-white text-[#161e24] shadow-[0_1px_2px_rgba(16,24,40,0.08)]'
+                      : 'text-[#667085] hover:text-[#161e24]',
+                  )}
+                >
+                  {z === 1 ? 'Fit' : `${z}×`}
+                </button>
+              ))}
+            </div>
+
+            {layout.wrapX && (
+              <div
+                className="flex items-center gap-0.5 rounded-lg border border-[#e4e7ec] bg-[#eef0f3] p-0.5"
+                role="group"
+                aria-label="Garment view side"
+              >
+                <button
+                  type="button"
+                  onClick={() => onPatchLayout({ borShiftCols: 0 })}
+                  aria-pressed={!isBackFocused}
+                  className={cn(
+                    'rounded-md px-2.5 py-1 text-[11px] font-semibold transition whitespace-nowrap',
+                    !isBackFocused
+                      ? 'bg-white text-[#161e24] shadow-[0_1px_2px_rgba(16,24,40,0.08)]'
+                      : 'text-[#667085] hover:text-[#161e24]',
+                  )}
+                >
+                  Front
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPatchLayout({ borShiftCols: halfCols })}
+                  aria-pressed={isBackFocused}
+                  className={cn(
+                    'rounded-md px-2.5 py-1 text-[11px] font-semibold transition whitespace-nowrap',
+                    isBackFocused
+                      ? 'bg-white text-[#161e24] shadow-[0_1px_2px_rgba(16,24,40,0.08)]'
+                      : 'text-[#667085] hover:text-[#161e24]',
+                  )}
+                >
+                  Back
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#667085] transition hover:bg-[#eef0f3] hover:text-[#161e24]"
+              aria-label="Close live knit preview"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* High-res zoomable stage */}
+        <div className="thin-scroll flex-1 overflow-y-auto bg-[#eef0f3] p-3 sm:p-5">
+          <div className="mx-auto w-full max-w-[920px]">
+            <KnitwearStage
+              key={stageKey}
+              svgRef={svgRef}
+              doc={doc}
+              garment={garmentMode}
+              quality="modal"
+              baseYarn={layout.baseYarnHex}
+              placement="exact"
+              construction={layout.sweater.construction}
+              beanieConstruction={beanieConstruction}
+              mittenConstruction={mittenConstruction}
+              mittenOptions={mittenOptions}
+              ribType={layout.rib.type}
+              ribRows={layout.rib.rows}
+              brimColor={brimColor}
+              showPom={beaniePom}
+              borShiftCols={layout.wrapX ? layout.borShiftCols : 0}
+              viewSide={isBackFocused ? 'back' : 'front'}
+              widthCm={displayComposed.grid.actualWidthCm}
+              heightCm={displayComposed.grid.actualHeightCm}
+              neutralBackdrop={true}
+              initialZoom={stageZoom}
+            />
+          </div>
+          <p className="mx-auto mt-2.5 max-w-[820px] text-center text-[11.5px] text-[#667085]">
+            High-resolution render (3.2× texture density). Double-click anywhere to zoom toward individual spun fibers, or drag to pan while zoomed (up to 6×).
+          </p>
+        </div>
+
+        {/* Footer */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e4e7ec] bg-[#fafbfc] px-5 py-3">
+          <span className="text-[11px] text-[#667085]">
+            Edit colors in the left panel.
+          </span>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={downloadSvg}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#dce1e8] bg-white px-3 py-1.5 text-xs font-semibold text-[#161e24] transition hover:border-[#b8c0cc]"
+            >
+              <Download className="h-3.5 w-3.5" />
+              Download SVG
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg bg-[#22736c] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#1b5c56]"
+            >
+              Done
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
