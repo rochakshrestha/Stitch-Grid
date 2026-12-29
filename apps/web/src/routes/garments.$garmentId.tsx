@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { Link, createFileRoute } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
@@ -48,6 +49,21 @@ function StandaloneGarmentPage() {
   }
 
   const record = garmentQuery.data;
+  const versionRef = useRef<number>(record.version);
+  versionRef.current = record.version;
+  const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const persistGarment = (patch: { title?: string; state?: import('@/lib/api').GarmentLayoutState }) => {
+    const run = async () => {
+      const updated = await api.updateGarment(garmentId, patch, versionRef.current);
+      versionRef.current = updated.version;
+      queryClient.setQueryData(['garment-project', garmentId], updated);
+      void queryClient.invalidateQueries({ queryKey: ['garments'] });
+      return updated;
+    };
+    const next = saveQueueRef.current.then(run, run);
+    saveQueueRef.current = next.then(() => undefined, () => undefined);
+    return next;
+  };
 
   return (
     <GarmentStudioWorkspace
@@ -59,18 +75,10 @@ function StandaloneGarmentPage() {
       initialLayout={record.state}
       initialSaved
       backLink={{ kind: 'home' }}
-      onPersistLayout={async (next) => {
-        const updated = await api.updateGarment(garmentId, { state: next });
-        queryClient.setQueryData(['garment-project', garmentId], updated);
-        void queryClient.invalidateQueries({ queryKey: ['garments'] });
-      }}
-      onRenameTitle={async (nextTitle) => {
-        const updated = await api.updateGarment(garmentId, { title: nextTitle });
-        queryClient.setQueryData(['garment-project', garmentId], updated);
-        void queryClient.invalidateQueries({ queryKey: ['garments'] });
-      }}
+      onPersistLayout={(next) => persistGarment({ state: next })}
+      onRenameTitle={(nextTitle) => persistGarment({ title: nextTitle })}
       onDuplicateProject={() => api.duplicateGarment(garmentId)}
-      onDeleteProject={() => api.deleteGarment(garmentId)}
+      onDeleteProject={() => api.deleteGarment(garmentId, versionRef.current)}
     />
   );
 }

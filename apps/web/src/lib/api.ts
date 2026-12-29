@@ -1,4 +1,5 @@
 import type {
+  ChartDiff,
   ChartLayer,
   ChartOp,
   ChartProgress,
@@ -24,6 +25,7 @@ import type {
 } from '@stitchgrid/core';
 
 export type {
+  ChartDiff,
   ChartLayer,
   ChartOp,
   ChartProgress,
@@ -175,8 +177,88 @@ export interface ApiKeySummary {
   id: string;
   name: string;
   prefix: string;
+  scopes: string[];
+  chartIds: string[] | null;
+  clientId?: string | null;
+  expiresAt: string | null;
+  expired: boolean;
   createdAt: string;
   lastUsedAt: string | null;
+  lastUsedIp: string | null;
+  lastUsedUserAgent: string | null;
+}
+
+export interface ConnectedClient {
+  id: string;
+  name: string;
+  clientName: string | null;
+  clientVersion: string | null;
+  scopes: string[];
+  chartIds: string[] | null;
+  createdAt: string;
+  lastSeenAt: string | null;
+  accessPrefix: string | null;
+  accessExpiresAt: string | null;
+  lastUsedIp: string | null;
+  lastUsedUserAgent: string | null;
+}
+
+export interface DeviceLookup {
+  userCode: string;
+  clientName: string;
+  clientVersion: string | null;
+  scopes: string[];
+  chartIds: string[] | null;
+  expiresAt: string;
+  status: 'pending' | 'approved' | 'denied' | 'expired' | 'consumed';
+}
+
+export interface DraftSummary {
+  id: string;
+  chartId: string;
+  name: string;
+  baseVersion: number;
+  version: number;
+  status: 'open' | 'merged';
+  actor: string | null;
+  source: string | null;
+  createdAt: string;
+  updatedAt: string;
+  mergedAt: string | null;
+  mergedVersion: number | null;
+  diffSummary: string | null;
+  changedCellsCount: number | null;
+}
+
+export interface DraftDetail extends DraftSummary {
+  doc: ChartRecord;
+  currentChartVersion: number;
+  diff: ChartDiff;
+  baseDiff: ChartDiff | null;
+}
+
+export interface ApiKeyActivity {
+  id: number;
+  method: string;
+  path: string;
+  status: number | null;
+  ip: string | null;
+  userAgent: string | null;
+  createdAt: string;
+}
+
+export interface TrashChart extends ChartSummary {
+  deletedAt: string | null;
+}
+
+export interface TrashProject {
+  id: string;
+  title: string;
+  craft: string;
+  version: number;
+  partCount: number;
+  deletedAt: string | null;
+  updatedAt: string;
 }
 
 export interface GaugePresetRecord {
@@ -252,6 +334,23 @@ export interface RenderUrlOptions {
   download?: boolean;
 }
 
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  data: any;
+  constructor(message: string, status: number, data: any = null) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = data && typeof data === 'object' ? data.code : undefined;
+    this.data = data;
+  }
+}
+
+export function isVersionConflict(err: unknown): err is ApiError {
+  return err instanceof ApiError && (err.status === 409 || err.code === 'VERSION_CONFLICT');
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response;
   try {
@@ -273,7 +372,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       window.dispatchEvent(new Event('stitchgrid:unauthorized'));
     }
     const msg = (data as { error?: string } | null)?.error ?? `${res.status} ${res.statusText}`;
-    throw new Error(msg);
+    throw new ApiError(msg, res.status, data);
   }
   return data as T;
 }
@@ -302,8 +401,24 @@ export const api = {
   resetPassword: (input: { token: string; password: string }) =>
     request<{ ok: true; user: AuthUser; expiresAt: string }>('/auth/reset-password', withJson('POST', input)),
   listApiKeys: () => request<{ apiKeys: ApiKeySummary[] }>('/auth/api-keys'),
-  createApiKey: (name?: string) => request<{ key: string; apiKey: ApiKeySummary }>('/auth/api-keys', withJson('POST', { name })),
+  createApiKey: (
+    input?: string | { name?: string; scopes?: string[]; chartIds?: string[] | null; expiresInDays?: number | null },
+  ) => {
+    const body = typeof input === 'string' ? { name: input } : (input ?? {});
+    return request<{ key: string; apiKey: ApiKeySummary }>('/auth/api-keys', withJson('POST', body));
+  },
+  rotateApiKey: (id: string, expiresInDays?: number | null) =>
+    request<{ key: string; apiKey: ApiKeySummary }>(`/auth/api-keys/${id}/rotate`, withJson('POST', expiresInDays === undefined ? {} : { expiresInDays })),
   revokeApiKey: (id: string) => request<{ ok: true; id: string }>(`/auth/api-keys/${id}`, { method: 'DELETE' }),
+  revokeAllApiKeys: () => request<{ ok: true; revoked: number }>('/auth/api-keys/revoke-all', { method: 'POST' }),
+  apiKeyActivity: (id: string) => request<{ activities: ApiKeyActivity[] }>(`/auth/api-keys/${id}/activity`),
+  listConnectedClients: () => request<{ clients: ConnectedClient[] }>('/auth/clients'),
+  revokeConnectedClient: (id: string) => request<{ ok: true; id: string }>(`/auth/clients/${id}`, { method: 'DELETE' }),
+  revokeAllConnectedClients: () => request<{ ok: true; revoked: number }>('/auth/clients/revoke-all', { method: 'POST' }),
+  lookupDeviceCode: (code: string) => request<DeviceLookup>(`/auth/device/lookup?code=${encodeURIComponent(code)}`),
+  approveDeviceCode: (userCode: string, opts?: { scopes?: string[]; chartIds?: string[] | null }) =>
+    request<DeviceLookup>('/auth/device/approve', withJson('POST', { userCode, ...(opts ?? {}) })),
+  denyDeviceCode: (userCode: string) => request<{ ok: true }>('/auth/device/deny', withJson('POST', { userCode })),
 
   listCrafts: () => request<{ crafts: CraftDef[] }>('/crafts'),
   listCharts: () => request<{ charts: ChartSummary[] }>('/charts'),
@@ -326,11 +441,15 @@ export const api = {
       withJson('POST', input),
     ),
   getChart: (id: string) => request<ChartRecord>(`/charts/${id}`),
-  patchChart: (id: string, patch: { title?: string; gauge?: GaugeSpec | null; pattern?: PatternSettings | null; activeLayerId?: string }) =>
-    request<ChartRecord>(`/charts/${id}`, withJson('PATCH', patch)),
-  deleteChart: (id: string) => request<{ ok: true; id: string }>(`/charts/${id}`, { method: 'DELETE' }),
-  ops: (id: string, ops: ChartOp[], note?: string) =>
-    request<{ chart: ChartRecord; applied: number }>(`/charts/${id}/ops`, withJson('POST', { ops, note })),
+  patchChart: (
+    id: string,
+    patch: { title?: string; gauge?: GaugeSpec | null; pattern?: PatternSettings | null; activeLayerId?: string },
+    expectedVersion: number,
+  ) => request<ChartRecord>(`/charts/${id}`, withJson('PATCH', { ...patch, expectedVersion })),
+  deleteChart: (id: string, expectedVersion: number) =>
+    request<{ ok: true; id: string; trashed?: boolean }>(`/charts/${id}?expectedVersion=${expectedVersion}`, { method: 'DELETE' }),
+  ops: (id: string, ops: ChartOp[], note: string | undefined, expectedVersion: number) =>
+    request<{ chart: ChartRecord; applied: number }>(`/charts/${id}/ops`, withJson('POST', { ops, note, expectedVersion })),
   replaceState: (
     id: string,
     state: {
@@ -343,7 +462,8 @@ export const api = {
       note?: string;
       gauge?: GaugeSpec | null;
     },
-  ) => request<ChartRecord>(`/charts/${id}/state`, withJson('PUT', state)),
+    expectedVersion: number,
+  ) => request<ChartRecord>(`/charts/${id}/state`, withJson('PUT', { ...state, expectedVersion })),
   instructions: (id: string) => request<Instructions>(`/charts/${id}/instructions?format=json`),
   checkPattern: (id: string) => request<PatternCheckResult>(`/charts/${id}/check`),
   getProgress: (id: string) =>
@@ -354,16 +474,16 @@ export const api = {
     request<{ chartId: string; state: GarmentLayoutState | null; updatedAt: string | null }>(`/charts/${id}/garment`),
   saveGarmentLayout: (id: string, state: GarmentLayoutState) =>
     request<{ chartId: string; state: GarmentLayoutState; updatedAt: string }>(`/charts/${id}/garment`, withJson('PUT', state)),
-  listGarments: () => request<{ garments: GarmentSummary[] }>('/garments'),
-  getGarment: (id: string) => request<GarmentRecord>(`/garments/${id}`),
+  listGarments: () => request<{ garments: Array<GarmentSummary & { version: number }> }>('/garments'),
+  getGarment: (id: string) => request<GarmentRecord & { version: number }>(`/garments/${id}`),
   createGarment: (input: { title?: string; garment?: GarmentType; state?: GarmentLayoutState; fromChartId?: string }) =>
-    request<GarmentRecord>('/garments', withJson('POST', input)),
-  updateGarment: (id: string, patch: { title?: string; state?: GarmentLayoutState }) =>
-    request<GarmentRecord>(`/garments/${id}`, withJson('PATCH', patch)),
+    request<GarmentRecord & { version: number }>('/garments', withJson('POST', input)),
+  updateGarment: (id: string, patch: { title?: string; state?: GarmentLayoutState }, expectedVersion: number) =>
+    request<GarmentRecord & { version: number }>(`/garments/${id}`, withJson('PATCH', { ...patch, expectedVersion })),
   duplicateGarment: (id: string) =>
-    request<GarmentRecord>(`/garments/${id}/duplicate`, { method: 'POST' }),
-  deleteGarment: (id: string) =>
-    request<{ ok: true; id: string }>(`/garments/${id}`, { method: 'DELETE' }),
+    request<GarmentRecord & { version: number }>(`/garments/${id}/duplicate`, { method: 'POST' }),
+  deleteGarment: (id: string, expectedVersion: number) =>
+    request<{ ok: true; id: string }>(`/garments/${id}?expectedVersion=${expectedVersion}`, { method: 'DELETE' }),
   garmentAiFit: (input: {
     prompt: string;
     layout: GarmentLayoutState;
@@ -420,6 +540,7 @@ export const api = {
       summary: string;
       changes: string[];
       ops: ChartOp[];
+      baseVersion?: number;
     }>(`/charts/${id}/ai-edit`, withJson('POST', input)),
   getKnitCalibration: () =>
     request<{ profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>('/knit-calibration'),
@@ -462,24 +583,58 @@ export const api = {
   ) => request<GaugePresetRecord>(`/gauge-presets/${id}`, withJson('PATCH', patch)),
   deleteGaugePreset: (id: string) => request<{ ok: true; id: string }>(`/gauge-presets/${id}`, { method: 'DELETE' }),
   versions: (id: string) => request<{ versions: VersionSummary[] }>(`/charts/${id}/versions`),
-  restore: (id: string, version: number) => request<ChartRecord>(`/charts/${id}/restore/${version}`, { method: 'POST' }),
+  restore: (id: string, version: number, expectedVersion: number) =>
+    request<ChartRecord>(`/charts/${id}/restore/${version}?expectedVersion=${expectedVersion}`, { method: 'POST' }),
 
   listProjects: () => request<{ projects: ProjectSummary[] }>('/projects'),
   getProject: (id: string) => request<ProjectView>(`/projects/${id}`),
   createProject: (input: CreateProjectRequest) => request<ProjectView>('/projects', withJson('POST', input)),
-  patchProject: (id: string, patch: { title?: string; gauge?: GaugeSpec | null }) =>
-    request<ProjectView>(`/projects/${id}`, withJson('PATCH', patch)),
-  deleteProject: (id: string, opts?: { keepCharts?: boolean }) =>
-    request<{ ok: true; id: string; deletedCharts: string[] }>(`/projects/${id}${opts?.keepCharts ? '?keepCharts=1' : ''}`, { method: 'DELETE' }),
-  projectOps: (id: string, ops: ProjectOp[], note?: string) =>
-    request<ProjectOpResult>(`/projects/${id}/ops`, withJson('POST', { ops, note })),
+  patchProject: (id: string, patch: { title?: string; gauge?: GaugeSpec | null }, expectedVersion: number) =>
+    request<ProjectView>(`/projects/${id}`, withJson('PATCH', { ...patch, expectedVersion })),
+  deleteProject: (id: string, opts: { keepCharts?: boolean } | undefined, expectedVersion: number) => {
+    const params = new URLSearchParams();
+    if (opts?.keepCharts) params.set('keepCharts', '1');
+    params.set('expectedVersion', String(expectedVersion));
+    return request<{ ok: true; id: string; deletedCharts: string[]; trashed?: boolean }>(`/projects/${id}?${params}`, { method: 'DELETE' });
+  },
+  projectOps: (id: string, ops: ProjectOp[], note: string | undefined, expectedVersion: number) =>
+    request<ProjectOpResult>(`/projects/${id}/ops`, withJson('POST', { ops, note, expectedVersion })),
   patchProjectPart: (
     projectId: string,
     chartId: string,
     patch: { label?: string; placement?: Partial<ProjectPartPlacement> },
-  ) => request<ProjectView>(`/projects/${projectId}/parts/${chartId}`, withJson('PATCH', patch)),
-  removeProjectPart: (projectId: string, chartId: string, opts?: { deleteChart?: boolean }) =>
-    request<ProjectView>(`/projects/${projectId}/parts/${chartId}${opts?.deleteChart ? '?deleteChart=1' : ''}`, { method: 'DELETE' }),
+    expectedVersion: number,
+  ) => request<ProjectView>(`/projects/${projectId}/parts/${chartId}`, withJson('PATCH', { ...patch, expectedVersion })),
+  removeProjectPart: (projectId: string, chartId: string, opts: { deleteChart?: boolean } | undefined, expectedVersion: number) => {
+    const params = new URLSearchParams();
+    if (opts?.deleteChart) params.set('deleteChart', '1');
+    params.set('expectedVersion', String(expectedVersion));
+    return request<ProjectView>(`/projects/${projectId}/parts/${chartId}?${params}`, { method: 'DELETE' });
+  },
+  listDrafts: (chartId: string, includeClosed = false) =>
+    request<{ drafts: DraftSummary[] }>(`/charts/${chartId}/drafts${includeClosed ? '?includeClosed=1' : ''}`),
+  createDraft: (chartId: string, input?: { name?: string; fromVersion?: number }) =>
+    request<DraftDetail>(`/charts/${chartId}/drafts`, withJson('POST', input ?? {})),
+  getDraft: (id: string) => request<DraftDetail>(`/drafts/${id}`),
+  getDraftDiff: (id: string, against: 'current' | 'base' = 'current') =>
+    request<{
+      chartId: string;
+      baseVersion: number;
+      draftVersion: number;
+      currentChartVersion: number;
+      against: 'current' | 'base';
+      diff: ChartDiff;
+    }>(`/drafts/${id}/diff${against === 'base' ? '?against=base' : ''}`),
+  draftOps: (id: string, ops: ChartOp[], note: string | undefined, expectedVersion: number) =>
+    request<{ draft: DraftDetail; applied: number }>(`/drafts/${id}/ops`, withJson('POST', { ops, note, expectedVersion })),
+  mergeDraft: (id: string, input: { draftVersion: number; chartVersion: number; note?: string }) =>
+    request<{ ok: true; chart: ChartRecord; draft: DraftDetail }>(`/drafts/${id}/merge`, withJson('POST', input)),
+  discardDraft: (id: string) => request<{ ok: true; id: string }>(`/drafts/${id}`, { method: 'DELETE' }),
+  listTrash: () => request<{ charts: TrashChart[]; projects: TrashProject[] }>('/trash'),
+  restoreTrashChart: (id: string) => request<ChartRecord>(`/trash/charts/${id}/restore`, { method: 'POST' }),
+  purgeTrashChart: (id: string) => request<{ ok: true; id: string }>(`/trash/charts/${id}`, { method: 'DELETE' }),
+  restoreTrashProject: (id: string) => request<ProjectView>(`/trash/projects/${id}/restore`, { method: 'POST' }),
+  purgeTrashProject: (id: string) => request<{ ok: true; id: string }>(`/trash/projects/${id}`, { method: 'DELETE' }),
 };
 
 export function renderUrl(id: string, opts: RenderUrlOptions = {}): string {
@@ -512,6 +667,19 @@ export function renderUrl(id: string, opts: RenderUrlOptions = {}): string {
   if (opts.download) params.set('download', '1');
   const qs = params.toString();
   return `/api/charts/${id}/render${qs ? `?${qs}` : ''}`;
+}
+
+export function draftRenderUrl(id: string, opts: RenderUrlOptions = {}): string {
+  const params = new URLSearchParams();
+  if (opts.format) params.set('format', opts.format);
+  if (opts.cellSize !== undefined) params.set('cellSize', String(opts.cellSize));
+  if (opts.grid !== undefined) params.set('grid', opts.grid ? '1' : '0');
+  if (opts.symbols !== undefined) params.set('symbols', opts.symbols ? '1' : '0');
+  if (opts.numbers !== undefined) params.set('numbers', opts.numbers ? '1' : '0');
+  if (opts.legend !== undefined) params.set('legend', opts.legend ? '1' : '0');
+  if (opts.title !== undefined) params.set('title', opts.title ? '1' : '0');
+  const qs = params.toString();
+  return `/api/drafts/${id}/render${qs ? `?${qs}` : ''}`;
 }
 
 export function instructionsUrl(id: string, format: 'markdown' | 'text' = 'markdown'): string {

@@ -7,6 +7,120 @@ All notable changes to StitchGrid are documented in this file. The format is bas
 
 ### Added
 
+- **Device-code pairing (OAuth-style) & auto-rotating tokens** — `POST /api/auth/device/code`
+  returns `device_code`, `user_code` (`XXXX-XXXX`) and `verification_uri_complete` (`/?pair=CODE`).
+  Polling `POST /api/auth/device/token` returns `authorization_pending` until a signed-in user
+  approves the code, then issues a **1-hour access token** (stored as a client-linked `api_keys`
+  row) plus a **single-use 30-day refresh token**. Refreshing rotates both tokens; the previous
+  access and refresh tokens stop working immediately. New tables: `connected_clients`,
+  `device_codes`, `device_refresh_tokens`; `api_keys` gains `client_id`, `chart_ids`.
+- **Connected clients approval UI** — `DevicePairDialog` opens automatically from `/?pair=CODE`:
+  shows requesting client/version, lets the user grant a subset of requested scopes (with chart
+  limits), and approve or deny. New **Account settings → Clients** tab lists paired clients
+  (scopes, chart allowlist, paired date, last active, access prefix/rotation expiry, last IP/UA)
+  with per-client **Disconnect** and **Disconnect all**.
+- **Pairing CLI & MCP credential auto-refresh** — New `bun run pair` (`scripts/pair-device.ts`,
+  options `--name`, `--scopes`, `--chart`, `--no-wait`) drives the device flow and saves
+  credentials to `~/.config/stitchgrid/credentials.json` (mode `600`; override with
+  `STITCHGRID_CREDENTIALS_FILE`). The MCP server (`apps/mcp/src/api.ts`) reads this file when
+  `STITCHGRID_API_KEY` is unset, refreshes the short-lived access token before expiry or on a
+  `401`, and persists the rotated refresh token. `POST /api/auth/device/{lookup,approve,deny}`,
+  `GET /api/auth/clients`, `DELETE /api/auth/clients/{id}` and `POST /api/auth/clients/revoke-all`
+  are session-only.
+- **Per-chart scoped tokens** — API keys and paired device clients accept an optional `chartIds`
+  allowlist. Scoped tokens only list/read/edit/render/draft/delete allowed charts (and projects
+  whose parts are all allowed or whose project id is listed); creating charts/imports/projects
+  and Garment Studio access are blocked with `403 API_KEY_CHART_SCOPE_REQUIRED`. Account settings
+  key form has a chart checklist; `bun run pair --chart <id>` sets it for paired clients.
+- **Draft branches & visual merge workflow** — New `chart_drafts` table and `apps/api/src/drafts.ts`:
+  - `POST /api/charts/{id}/drafts` creates an isolated snapshot (current or `fromVersion`).
+  - `GET /api/charts/{id}/drafts` lists summaries; `GET /api/drafts/{id}` returns draft + diff vs
+    current; `GET /api/drafts/{id}/diff?against=current|base` returns a structured diff;
+    `GET /api/drafts/{id}/render` renders PNG/SVG previews.
+  - `POST /api/drafts/{id}/ops` applies chart ops to the draft (draft `expectedVersion` /
+    `If-Match` required); the live chart is untouched.
+  - `POST /api/drafts/{id}/merge` requires `{ draftVersion, chartVersion }`; replaces the chart
+    with the reviewed draft as a new saved version (history/attribution preserved). If the chart
+    or draft moved, returns `409` with latest version metadata. `DELETE /api/drafts/{id}` discards.
+  - Editor header **Draft branches** button opens `DraftReviewDrawer`: live-polling list,
+    side-by-side **Current chart** vs **Draft** renders, diff summary, changed-cell count/bbox,
+    color deltas, sample changed cells, stale-chart warning, Merge and Discard actions.
+  - New MCP tools (8): `list_drafts`, `create_draft`, `get_draft`, `diff_draft`, `edit_draft`,
+    `render_draft`, `merge_draft`, `discard_draft`.
+- **Trash (soft delete)** — Charts and projects gain `deleted_at`; `DELETE /api/charts/{id}` and
+  `DELETE /api/projects/{id}` move items to trash instead of destroying version history. New
+  endpoints: `GET /api/trash`, `POST /api/trash/charts/{id}/restore`,
+  `DELETE /api/trash/charts/{id}`, `POST /api/trash/projects/{id}/restore`,
+  `DELETE /api/trash/projects/{id}`. Dashboard header adds a **Trash** dialog with Restore and
+  Delete forever. Project delete still supports `keepCharts=1`.
+- **Live updates & advisory presence** — `GET /api/charts/{id}/events` is a Server-Sent Events
+  stream (cookie session) emitting `hello`, `chart` and `presence` events; `POST
+  /api/charts/{id}/presence` is a heartbeat with TTL. The web editor auto-refreshes when another
+  client saves a newer version (while idle) and shows a “N here” presence indicator.
+- **API key activity log, expiry, rotation & rate limiting** — `api_keys` gains `scopes`,
+  `chart_ids`, `expires_at`, `last_used_ip`, `last_used_user_agent`; new `api_key_activities`
+  table. Session-only endpoints: `POST /api/auth/api-keys/{id}/rotate`,
+  `POST /api/auth/api-keys/revoke-all`, `GET /api/auth/api-keys/{id}/activity`. Per-key sliding
+  rate limit (`STITCHGRID_API_KEY_RATE_LIMIT`, default 240/min, `429` + `Retry-After`), default
+  90-day expiry, max 20 regular keys/user. Settings UI gained scope checkboxes, chart allowlist,
+  expiry picker, rotate, revoke all and activity viewer.
+
+### Security
+
+- **API key scopes & lifecycle** — Scopes: `read`, `write`, `delete`, `ai`, `plugins`. New keys
+  default to `read + write`, 90-day expiry (0/`null` = never). `delete` is required for all
+  `DELETE` endpoints; `ai` for `/api/charts/{id}/ai-edit` and `/api/garment-studio/ai-fit`;
+  `plugins` for plugin management/calls. Legacy keys with `NULL` scopes retain all non-admin
+  scopes for backward compatibility.
+- **Session-only security operations** — API keys and paired access tokens can no longer manage
+  API keys, manage connected clients, look up/approve/deny pairing requests, or change passwords.
+  Password changes and password resets revoke sessions, API keys and connected clients.
+- **Server-side concurrency protection** — All mutating chart, project, garment and draft
+  endpoints require optimistic concurrency (`If-Match` / `expectedVersion`): missing guard →
+  `428 PRECONDITION_REQUIRED`; stale guard → `409 VERSION_CONFLICT` with `{ expectedVersion,
+  currentVersion, diff, latestMeta }`. Conditional updates use compare-and-swap (`WHERE version
+  = expected` with zero-row detection). Editing a part chart through `/api/charts/{id}/ops`
+  also bumps its project's version so project-level guards catch it.
+- **Web editor conflict handling** — The editor sends version guards on ops, state replace,
+  metadata patches, restores and AI edits; local versions are optimistically advanced; writes
+  are serialized through a queue with generation tracking; a conflict banner shows who changed
+  the chart and offers **Re-apply my change on latest**. AI chart edit suggestions are now
+  previewed (summary/changes + Apply/Discard) and return `baseVersion`; stale suggestions are
+  flagged. Garment and project saves are serialized to avoid self-induced 409s.
+- **MCP write safety** — The MCP client automatically fetches the current version and sends
+  `If-Match` for guarded writes (unless `expected_version` is supplied), retries/surfaces `409`
+  with current version/actor/diff instructions, and reports missing-scope errors with guidance.
+  `expected_version` was added to chart/project/garment write tools; drafts auto-guard too.
+- **Safer deletes** — Chart/project deletion is soft delete (trash) before permanent purge;
+  deleting a project trashes part charts by default (history retained) unless `keepCharts=1`.
+
+### Changed
+
+- **API contract** — Every mutating chart/project/garment/draft call now needs a version guard
+  (`If-Match: "<version>"`, `?expectedVersion=`, or body `expectedVersion`); read endpoints emit
+  `ETag: "<version>"`. `DELETE` responses for charts/projects include `trashed: true`. Creating
+  drafts/AI suggestions returns version metadata. `POST /api/charts/{id}/ai-edit` now includes
+  `baseVersion`.
+- **MCP server** — Existing write tools keep working with no agent changes (auto `If-Match`);
+  `draw_cells`, `fill_region`, `draw_rect`, `draw_line`, `stamp_pattern`, `edit_chart`,
+  `transform_region`, project/garment/delete tools accept optional `expected_version`. Delete
+  tools/comments now describe trash semantics and require a key with the `delete` scope.
+- **Web settings** — Account settings now has tabs Profile / Password / API keys / Clients /
+  Status. API key creation includes scope checkboxes, optional chart allowlist and expiry; key
+  rows show scopes, chart count, expiry, last IP/UA, rotate, activity and revoke.
+- **Database migrations** — Bootstrapping stays migration-free: new tables are created with
+  `CREATE TABLE IF NOT EXISTS` in `db/client.ts`; new columns are added on existing local DBs
+  with `ensureColumn(...)` (`api_keys.scopes/chart_ids/client_id/expires_at/last_used_ip/last_used_user_agent`,
+  `charts.deleted_at`, `projects.deleted_at`). Fresh schema lives in `apps/api/src/db/schema.ts`.
+- **New env vars** — `STITCHGRID_API_KEY_RATE_LIMIT` (default `240` req/min per key),
+  `STITCHGRID_CREDENTIALS_FILE` (optional MCP/CLI credentials path, default
+  `~/.config/stitchgrid/credentials.json`). New `bun run pair` script in `package.json`.
+- **Docs/agent guide** — `apps/api/src/agent-guide.ts` (`/llms.txt`, `/agent.md`), `README.md`,
+  `docs/DEVELOPMENT.md` and `docs/DEPLOYMENT.md` updated with scopes, device pairing, chart
+  allowlists, mandatory version guards, conflict handling, drafts and trash endpoints.
+- **New files** — `apps/api/src/drafts.ts`, `apps/web/src/components/DevicePairDialog.tsx`,
+  `apps/web/src/components/editor/DraftReviewDrawer.tsx`, `scripts/pair-device.ts`.
+
 - **Image import workspace** — The “Import from image” flow now opens wide and centered when its
   tab is active, with the settings panel hidden by default (toggleable via **Show fields**), so
   the source and quantized previews get the available horizontal and vertical space.
@@ -57,6 +171,34 @@ All notable changes to StitchGrid are documented in this file. The format is bas
 
 - Added core coverage for clarity merging, multi-cell sample-box snapping/coverage, and
   horizontal, vertical and 2D repeating-tile detection/reconstruction.
+- Added API coverage for scoped API keys (read/write/delete/ai/plugins), expiry, rotation,
+  revoke-all, session-only key management, per-key activity, rate limiting, per-chart `chartIds`
+  scoping, mandatory `If-Match` guards (`428`/`409` + diff), soft-delete/trash restore/purge,
+  SSE hello/presence, device-code pairing (pending/approve/deny/expired/exchange/refresh/revoke),
+  and draft branches (create/edit/diff/render/merge conflict/merge success/discard).
+- Added MCP coverage for conflict reporting, scope enforcement, and draft tools
+  (`create_draft` → `edit_draft` → `diff_draft` → `render_draft` → `merge_draft`).
+- Full suite: **178 tests passing** (`bun test`), plus `bun run typecheck` and `bun run build`.
+
+### Notes for AI agents / maintainers (2026-12-29)
+
+- **Never write mutations without a version guard.** Read the chart/draft (`ETag` / `version`)
+  first, send `If-Match` (or `expectedVersion`), and on `409` re-read + rebase rather than
+  retrying blindly. MCP wraps this automatically; REST callers must do it explicitly.
+- **Key defaults matter.** Session-created keys default to `read + write` with 90-day expiry and
+  are shown once. `delete`, `ai`, `plugins` must be granted explicitly. Keys/clients cannot
+  manage keys/clients — use the zone/session routes for that.
+- **Paired clients use auto-rotating credentials.** `bun run pair` stores credentials; the MCP
+  server refreshes them and rewrites the file. Never copy access/refresh tokens into tracked
+  files or logs.
+- **Agents proposing larger edits should use draft branches** (`create_draft` → `edit_draft` →
+  `diff_draft`/`render_draft` → `merge_draft`), not destructive whole-chart `PUT /state` on the
+  live chart. Merge replaces the chart with the reviewed draft as a new version guarded by both
+  `draftVersion` and `chartVersion`; history keeps prior versions.
+- **Deletes are soft deletes** (trash); permanent deletion is only via `/api/trash/...` and needs
+  the `delete` scope. Deleting a project trashes its part charts unless `keepCharts=1`.
+- **Before deploying:** `bun run typecheck && bun test && bun run build`; existing SQLite files
+  auto-add new columns/tables on startup.
 
 ## [Unreleased] — 2026-12-21
 

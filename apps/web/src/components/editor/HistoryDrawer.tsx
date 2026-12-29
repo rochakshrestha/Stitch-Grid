@@ -23,7 +23,7 @@ export function HistoryDrawer({ open, onClose, chartId, currentVersion, onRestor
     refetchOnMount: 'always',
   });
   const restore = useMutation({
-    mutationFn: (version: number) => api.restore(chartId, version),
+    mutationFn: (version: number) => api.restore(chartId, version, currentVersion),
     onSuccess: (chart, version) => {
       onRestored(chart, version);
       queryClient.invalidateQueries({ queryKey: ['versions', chartId] });

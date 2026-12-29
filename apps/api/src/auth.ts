@@ -1,7 +1,20 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { and, desc, eq, isNotNull, isNull, lte, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, lte, or } from 'drizzle-orm';
 import type { AppDb } from './db/client.ts';
-import { apiKeys, passwordResets, sessions, users } from './db/schema.ts';
+import { apiKeyActivities, apiKeys, connectedClients, deviceCodes, deviceRefreshTokens, passwordResets, sessions, users } from './db/schema.ts';
+
+export const API_SCOPES = ['read', 'write', 'delete', 'ai', 'plugins'] as const;
+export type ApiScope = (typeof API_SCOPES)[number];
+export const DEFAULT_API_KEY_SCOPES: ApiScope[] = ['read', 'write'];
+export const LEGACY_API_KEY_SCOPES: ApiScope[] = [...API_SCOPES];
+export const MAX_API_KEYS_PER_USER = 20;
+export const DEFAULT_API_KEY_EXPIRY_DAYS = 90;
+export const API_KEY_ACTIVITY_LIMIT = 50;
+export const API_KEY_ACTIVITY_RETENTION_DAYS = 30;
+export const DEVICE_CODE_TTL_SECONDS = 600;
+export const DEVICE_POLL_INTERVAL_SECONDS = 5;
+export const DEVICE_ACCESS_TTL_SECONDS = 3600;
+export const DEVICE_REFRESH_TTL_DAYS = 30;
 
 export const DEFAULT_SESSION_TTL_DAYS = 30;
 export const SESSION_COOKIE_NAME = 'sg_session';
@@ -46,11 +59,62 @@ export interface AuthContext {
   via: 'session' | 'api-key';
   apiKeyId?: string;
   apiKeyName?: string;
+  /** Allowed scopes for API-key auth. Session auth is always unrestricted. */
+  scopes?: ApiScope[];
+  /** Connected device/client id for paired OAuth-style tokens. */
+  clientId?: string;
+  /** Optional allowlist of chart ids this key/client may access. */
+  chartIds?: string[];
+}
+
+export function hasApiScope(ctx: AuthContext | null | undefined, scope: ApiScope): boolean {
+  if (!ctx) return false;
+  if (ctx.via === 'session') return true;
+  return (ctx.scopes ?? LEGACY_API_KEY_SCOPES).includes(scope);
+}
+
+export function requireSessionAuth(ctx: AuthContext | null | undefined, action = 'perform this action'): AuthContext {
+  if (!ctx) throw new AuthError('Authentication required. Log in to continue.', 401);
+  if (ctx.via !== 'session') {
+    throw new AuthError(`API keys cannot ${action}. Sign in to the web app and use your account settings instead.`, 403);
+  }
+  return ctx;
 }
 
 export interface CookieOptions {
   secure: boolean;
   maxAgeSeconds: number;
+}
+
+export class ApiKeyRateLimiter {
+  private hits = new Map<string, number[]>();
+  private max: number;
+  private windowMs: number;
+
+  constructor(opts?: { max?: number; windowMs?: number }) {
+    this.max = Math.max(1, opts?.max ?? 240);
+    this.windowMs = Math.max(1000, opts?.windowMs ?? 60_000);
+  }
+
+  check(key: string): { ok: boolean; retryAfterSec: number } {
+    const now = Date.now();
+    const cutoff = now - this.windowMs;
+    const list = (this.hits.get(key) ?? []).filter((t) => t > cutoff);
+    if (list.length >= this.max) {
+      this.hits.set(key, list);
+      const retryAfterSec = Math.max(1, Math.ceil((list[0]! + this.windowMs - now) / 1000));
+      return { ok: false, retryAfterSec };
+    }
+    list.push(now);
+    this.hits.set(key, list);
+    // Opportunistically trim very large maps.
+    if (this.hits.size > 5000) {
+      for (const [k, v] of this.hits) {
+        if (!v.some((t) => t > cutoff)) this.hits.delete(k);
+      }
+    }
+    return { ok: true, retryAfterSec: 0 };
+  }
 }
 
 export class RateLimiter {
@@ -216,6 +280,8 @@ export async function changePassword(
     tx.update(users).set({ passwordHash, updatedAt: now }).where(eq(users.id, userId)).run();
     tx.delete(sessions).where(eq(sessions.userId, userId)).run();
     tx.delete(passwordResets).where(eq(passwordResets.userId, userId)).run();
+    tx.delete(apiKeys).where(eq(apiKeys.userId, userId)).run();
+    tx.delete(connectedClients).where(eq(connectedClients.userId, userId)).run();
   });
   return publicUser(row);
 }
@@ -233,6 +299,8 @@ export async function resetUserPasswordDirect(db: AppDb, emailInput: string, new
     tx.update(users).set({ passwordHash, updatedAt: now }).where(eq(users.id, row.id)).run();
     tx.delete(sessions).where(eq(sessions.userId, row.id)).run();
     tx.delete(passwordResets).where(eq(passwordResets.userId, row.id)).run();
+    tx.delete(apiKeys).where(eq(apiKeys.userId, row.id)).run();
+    tx.delete(connectedClients).where(eq(connectedClients.userId, row.id)).run();
   });
   return publicUser(row);
 }
@@ -284,6 +352,8 @@ export async function consumePasswordReset(db: AppDb, rawToken: string, newPassw
     tx.update(users).set({ passwordHash, updatedAt: nowIso }).where(eq(users.id, userRow.id)).run();
     tx.update(passwordResets).set({ usedAt: nowIso }).where(eq(passwordResets.id, id)).run();
     tx.delete(sessions).where(eq(sessions.userId, userRow.id)).run();
+    tx.delete(apiKeys).where(eq(apiKeys.userId, userRow.id)).run();
+    tx.delete(connectedClients).where(eq(connectedClients.userId, userRow.id)).run();
   });
   return publicUser(userRow);
 }
@@ -294,6 +364,10 @@ export function pruneExpiredAuthRows(db: AppDb) {
   db.delete(passwordResets)
     .where(or(lte(passwordResets.expiresAt, nowIso), isNotNull(passwordResets.usedAt)))
     .run();
+  const cutoff = new Date(Date.now() - API_KEY_ACTIVITY_RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  db.delete(apiKeyActivities).where(lte(apiKeyActivities.createdAt, cutoff)).run();
+  db.delete(deviceCodes).where(or(lte(deviceCodes.expiresAt, nowIso), isNotNull(deviceCodes.consumedAt))).run();
+  db.delete(deviceRefreshTokens).where(lte(deviceRefreshTokens.expiresAt, nowIso)).run();
 }
 
 export function createSession(db: AppDb, userId: string, opts: { ttlDays?: number } = {}) {
@@ -392,6 +466,116 @@ export function verifySameOrigin(request: Request): boolean {
   return false;
 }
 
+function normalizeScopesInput(input: unknown): ApiScope[] {
+  if (input === undefined) return [...DEFAULT_API_KEY_SCOPES];
+  if (!Array.isArray(input)) throw new AuthError('scopes must be an array of scope names.', 400);
+  const out: ApiScope[] = [];
+  for (const raw of input) {
+    const value = String(raw ?? '').trim().toLowerCase();
+    if (!(API_SCOPES as readonly string[]).includes(value)) {
+      throw new AuthError(`Unknown API key scope "${raw}". Allowed scopes: ${API_SCOPES.join(', ')}.`, 400);
+    }
+    if (!out.includes(value as ApiScope)) out.push(value as ApiScope);
+  }
+  if (out.length === 0) {
+    throw new AuthError(`At least one scope is required (${API_SCOPES.join(', ')}).`, 400);
+  }
+  return out;
+}
+
+function storedScopes(value: unknown): ApiScope[] {
+  if (!Array.isArray(value)) return [...LEGACY_API_KEY_SCOPES];
+  const list = value.filter((v): v is ApiScope => (API_SCOPES as readonly string[]).includes(String(v)));
+  return list.length > 0 ? list : [...LEGACY_API_KEY_SCOPES];
+}
+
+function resolveExpiry(expiresInDays: number | null | undefined, fallbackDays = DEFAULT_API_KEY_EXPIRY_DAYS): string | null {
+  if (expiresInDays === null) return null;
+  const days = expiresInDays === undefined ? fallbackDays : expiresInDays;
+  if (!Number.isFinite(days) || !Number.isInteger(days) || days < 0 || days > 3650) {
+    throw new AuthError('expiresInDays must be an integer between 0 and 3650 (0 or null = never expires).', 400);
+  }
+  if (days === 0) return null;
+  return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+}
+
+function normalizeChartIdsInput(input: unknown): string[] | null {
+  if (input === undefined || input === null) return null;
+  if (!Array.isArray(input)) throw new AuthError('chartIds must be an array of chart ids.', 400);
+  const out: string[] = [];
+  for (const raw of input) {
+    const value = String(raw ?? '').trim();
+    if (!value) continue;
+    if (value.length > 80) throw new AuthError('Each chart id must be 80 characters or fewer.', 400);
+    if (!out.includes(value)) out.push(value);
+  }
+  return out.length > 0 ? out : null;
+}
+
+function storedChartIds(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const list = value.filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+  return list.length > 0 ? list : null;
+}
+
+function apiKeyMetadata(k: typeof apiKeys.$inferSelect) {
+  const scopes = storedScopes(k.scopes);
+  const expired = k.expiresAt !== null && Date.parse(k.expiresAt) <= Date.now();
+  return {
+    id: k.id,
+    name: k.name,
+    prefix: k.keyPrefix,
+    scopes,
+    chartIds: storedChartIds(k.chartIds),
+    clientId: k.clientId ?? null,
+    expiresAt: k.expiresAt ?? null,
+    expired,
+    createdAt: k.createdAt,
+    lastUsedAt: k.lastUsedAt ?? null,
+    lastUsedIp: k.lastUsedIp ?? null,
+    lastUsedUserAgent: k.lastUsedUserAgent ?? null,
+  };
+}
+
+/** Create a short-lived access key linked to a paired connected client. */
+function issueClientAccessToken(
+  db: AppDb,
+  client: { id: string; userId: string; name: string; scopes: unknown; chartIds: unknown },
+  ttlSeconds = DEVICE_ACCESS_TTL_SECONDS,
+): { secret: string; expiresAt: string; expiresIn: number } {
+  const secret = `sg_${randomBytes(24).toString('base64url')}`;
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + ttlSeconds * 1000).toISOString();
+  db.insert(apiKeys)
+    .values({
+      id: randomId('key'),
+      userId: client.userId,
+      name: `${client.name} (paired device)`,
+      keyHash: sha256(secret),
+      keyPrefix: secret.slice(0, 11),
+      scopes: storedScopes(client.scopes),
+      chartIds: storedChartIds(client.chartIds),
+      clientId: client.id,
+      expiresAt,
+      createdAt: now.toISOString(),
+      lastUsedAt: null,
+      lastUsedIp: null,
+      lastUsedUserAgent: null,
+    })
+    .run();
+  return { secret, expiresAt, expiresIn: ttlSeconds };
+}
+
+function issueRefreshToken(db: AppDb, clientId: string): { token: string; expiresAt: string } {
+  const token = `rt_${randomBytes(32).toString('base64url')}`;
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + DEVICE_REFRESH_TTL_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  db.insert(deviceRefreshTokens)
+    .values({ id: randomId('rt'), clientId, tokenHash: sha256(token), expiresAt, createdAt: now.toISOString() })
+    .run();
+  return { token, expiresAt };
+}
+
 export function resolveRequestAuth(db: AppDb, request: Request): AuthContext | null {
   const authHeader = request.headers.get('authorization');
   if (authHeader && /^bearer\s+/i.test(authHeader)) {
@@ -400,10 +584,66 @@ export function resolveRequestAuth(db: AppDb, request: Request): AuthContext | n
       const hash = sha256(rawKey);
       const keyRow = db.select().from(apiKeys).where(eq(apiKeys.keyHash, hash)).get();
       if (keyRow && safeEqualHex(keyRow.keyHash, hash)) {
+        if (keyRow.expiresAt && Date.parse(keyRow.expiresAt) <= Date.now()) {
+          return null;
+        }
         const userRow = db.select().from(users).where(eq(users.id, keyRow.userId)).get();
         if (userRow) {
-          db.update(apiKeys).set({ lastUsedAt: new Date().toISOString() }).where(eq(apiKeys.id, keyRow.id)).run();
-          return { user: publicUser(userRow), via: 'api-key', apiKeyId: keyRow.id, apiKeyName: keyRow.name };
+          const now = new Date().toISOString();
+          const ip = clientIp(request).slice(0, 120);
+          const ua = (request.headers.get('user-agent') ?? '').trim().slice(0, 255) || null;
+          const apiKeyId = keyRow.id;
+          let clientId = keyRow.clientId ?? undefined;
+          let chartIds = storedChartIds(keyRow.chartIds);
+          if (clientId) {
+            const client = db.select().from(connectedClients).where(eq(connectedClients.id, clientId)).get();
+            if (!client || client.revokedAt) return null;
+            chartIds = storedChartIds(client.chartIds) ?? chartIds;
+            clientId = client.id;
+          }
+          db.transaction((tx) => {
+            tx.update(apiKeys)
+              .set({ lastUsedAt: now, lastUsedIp: ip, lastUsedUserAgent: ua })
+              .where(eq(apiKeys.id, apiKeyId))
+              .run();
+            if (clientId) {
+              tx.update(connectedClients)
+                .set({ lastSeenAt: now })
+                .where(eq(connectedClients.id, clientId))
+                .run();
+            }
+            // Ensure the key still exists and has not been revoked between select and update.
+            const check = tx.select({ id: apiKeys.id }).from(apiKeys).where(eq(apiKeys.id, apiKeyId)).get();
+            if (check) {
+              tx.insert(apiKeyActivities)
+                .values({
+                  apiKeyId,
+                  userId: keyRow.userId,
+                  method: request.method.toUpperCase(),
+                  path: (() => {
+                    try {
+                      return new URL(request.url).pathname.slice(0, 300);
+                    } catch {
+                      return '/';
+                    }
+                  })(),
+                  status: null,
+                  ip,
+                  userAgent: ua,
+                  createdAt: now,
+                })
+                .run();
+            }
+          });
+          return {
+            user: publicUser(userRow),
+            via: 'api-key',
+            apiKeyId,
+            apiKeyName: keyRow.name,
+            scopes: storedScopes(keyRow.scopes),
+            ...(clientId ? { clientId } : {}),
+            ...(chartIds ? { chartIds } : {}),
+          };
         }
       }
     }
@@ -428,37 +668,83 @@ export function listApiKeys(db: AppDb, userId: string) {
   return db
     .select()
     .from(apiKeys)
-    .where(eq(apiKeys.userId, userId))
+    .where(and(eq(apiKeys.userId, userId), isNull(apiKeys.clientId)))
     .orderBy(desc(apiKeys.createdAt))
     .all()
-    .map((k) => ({
-      id: k.id,
-      name: k.name,
-      prefix: k.keyPrefix,
-      createdAt: k.createdAt,
-      lastUsedAt: k.lastUsedAt,
-    }));
+    .map(apiKeyMetadata);
 }
 
-export function createApiKey(db: AppDb, userId: string, name?: string) {
+export interface CreateApiKeyInput {
+  name?: string;
+  scopes?: unknown;
+  chartIds?: unknown;
+  expiresInDays?: number | null;
+}
+
+export function createApiKey(
+  db: AppDb,
+  userId: string,
+  input?: string | CreateApiKeyInput,
+): { key: string; apiKey: ReturnType<typeof apiKeyMetadata> } {
+  const opts: CreateApiKeyInput = typeof input === 'string' ? { name: input } : (input ?? {});
+  const countRow = db
+    .select({ id: apiKeys.id })
+    .from(apiKeys)
+    .where(and(eq(apiKeys.userId, userId), isNull(apiKeys.clientId)))
+    .all();
+  if (countRow.length >= MAX_API_KEYS_PER_USER) {
+    throw new AuthError(`You can have at most ${MAX_API_KEYS_PER_USER} API keys. Revoke an unused key first.`, 400);
+  }
+  const scopes = normalizeScopesInput(opts.scopes);
+  const chartIds = normalizeChartIdsInput(opts.chartIds);
+  const expiresAt = resolveExpiry(opts.expiresInDays);
   const secret = `sg_${randomBytes(24).toString('base64url')}`;
-  const prefix = secret.slice(0, 10);
+  const prefix = secret.slice(0, 11);
   const keyHash = sha256(secret);
   const now = new Date().toISOString();
   const row = {
     id: randomId('key'),
     userId,
-    name: name?.trim().slice(0, 80) || 'API key',
+    name: opts.name?.trim().slice(0, 80) || 'API key',
     keyHash,
     keyPrefix: prefix,
+    scopes,
+    chartIds,
+    clientId: null,
+    expiresAt,
     createdAt: now,
     lastUsedAt: null,
+    lastUsedIp: null,
+    lastUsedUserAgent: null,
   };
   db.insert(apiKeys).values(row).run();
+  const inserted = db.select().from(apiKeys).where(eq(apiKeys.id, row.id)).get()!;
   return {
     key: secret,
-    apiKey: { id: row.id, name: row.name, prefix: row.keyPrefix, createdAt: row.createdAt, lastUsedAt: null },
+    apiKey: apiKeyMetadata(inserted),
   };
+}
+
+export function rotateApiKey(
+  db: AppDb,
+  userId: string,
+  id: string,
+  expiresInDays?: number | null,
+): { key: string; apiKey: ReturnType<typeof apiKeyMetadata> } {
+  const existing = db.select().from(apiKeys).where(and(eq(apiKeys.id, id), eq(apiKeys.userId, userId))).get();
+  if (!existing) throw new AuthError(`API key "${id}" not found.`, 404);
+  const secret = `sg_${randomBytes(24).toString('base64url')}`;
+  const prefix = secret.slice(0, 11);
+  const keyHash = sha256(secret);
+  const expiresAt = expiresInDays === undefined
+    ? resolveExpiry(undefined, DEFAULT_API_KEY_EXPIRY_DAYS)
+    : resolveExpiry(expiresInDays);
+  db.update(apiKeys)
+    .set({ keyHash, keyPrefix: prefix, expiresAt, lastUsedAt: null, lastUsedIp: null, lastUsedUserAgent: null })
+    .where(eq(apiKeys.id, id))
+    .run();
+  const updated = db.select().from(apiKeys).where(eq(apiKeys.id, id)).get()!;
+  return { key: secret, apiKey: apiKeyMetadata(updated) };
 }
 
 export function revokeApiKey(db: AppDb, userId: string, id: string): { ok: true; id: string } {
@@ -466,4 +752,340 @@ export function revokeApiKey(db: AppDb, userId: string, id: string): { ok: true;
   if (!existing) throw new AuthError(`API key "${id}" not found.`, 404);
   db.delete(apiKeys).where(eq(apiKeys.id, id)).run();
   return { ok: true, id };
+}
+
+export function revokeAllApiKeys(db: AppDb, userId: string): { ok: true; revoked: number } {
+  const rows = db.select({ id: apiKeys.id }).from(apiKeys).where(and(eq(apiKeys.userId, userId), isNull(apiKeys.clientId))).all();
+  if (rows.length > 0) {
+    db.delete(apiKeys).where(inArray(apiKeys.id, rows.map((r) => r.id))).run();
+  }
+  return { ok: true, revoked: rows.length };
+}
+
+export function listApiKeyActivities(
+  db: AppDb,
+  userId: string,
+  apiKeyId: string,
+  limit = API_KEY_ACTIVITY_LIMIT,
+) {
+  const key = db.select().from(apiKeys).where(and(eq(apiKeys.id, apiKeyId), eq(apiKeys.userId, userId))).get();
+  if (!key) throw new AuthError(`API key "${apiKeyId}" not found.`, 404);
+  const take = Math.max(1, Math.min(200, Math.trunc(limit) || API_KEY_ACTIVITY_LIMIT));
+  return db
+    .select()
+    .from(apiKeyActivities)
+    .where(eq(apiKeyActivities.apiKeyId, apiKeyId))
+    .orderBy(desc(apiKeyActivities.id))
+    .limit(take)
+    .all()
+    .map((a) => ({
+      id: a.id,
+      method: a.method,
+      path: a.path,
+      status: a.status ?? null,
+      ip: a.ip ?? null,
+      userAgent: a.userAgent ?? null,
+      createdAt: a.createdAt,
+    }));
+}
+
+export function recordApiKeyActivityStatus(
+  db: AppDb,
+  apiKeyId: string,
+  method: string,
+  path: string,
+  status: number | null,
+) {
+  const latest = db
+    .select({ id: apiKeyActivities.id })
+    .from(apiKeyActivities)
+    .where(eq(apiKeyActivities.apiKeyId, apiKeyId))
+    .orderBy(desc(apiKeyActivities.id))
+    .limit(1)
+    .get();
+  if (!latest) return;
+  db.update(apiKeyActivities)
+    .set({ status, method, path: path.slice(0, 300) })
+    .where(eq(apiKeyActivities.id, latest.id))
+    .run();
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Device pairing (OAuth-style device authorization flow)              */
+/* ------------------------------------------------------------------ */
+
+export class DeviceTokenError extends Error {
+  code: string;
+  status: number;
+  constructor(code: string, message: string, status = 400) {
+    super(message);
+    this.name = 'DeviceTokenError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+const USER_CODE_ALPHABET = 'BCDFGHJKLMNPQRSTVWXZ23456789';
+
+function generateUserCode(): string {
+  const bytes = randomBytes(8);
+  let out = '';
+  for (let i = 0; i < 8; i++) {
+    out += USER_CODE_ALPHABET[bytes[i]! % USER_CODE_ALPHABET.length];
+    if (i === 3) out += '-';
+  }
+  return out;
+}
+
+function normalizeUserCode(raw: string): string {
+  const clean = String(raw ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (clean.length !== 8) throw new AuthError('Pairing code must be 8 letters/digits (format XXXX-XXXX).', 400);
+  return `${clean.slice(0, 4)}-${clean.slice(4)}`;
+}
+
+export function createDeviceAuthorization(
+  db: AppDb,
+  input: { clientName?: string; clientVersion?: string; scopes?: unknown; chartIds?: unknown } = {},
+) {
+  const scopes = normalizeScopesInput(input.scopes ?? DEFAULT_API_KEY_SCOPES);
+  const chartIds = normalizeChartIdsInput(input.chartIds);
+  const deviceCode = randomBytes(32).toString('base64url');
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + DEVICE_CODE_TTL_SECONDS * 1000).toISOString();
+  let userCode = generateUserCode();
+  for (let i = 0; i < 5; i++) {
+    const hit = db.select({ id: deviceCodes.id }).from(deviceCodes).where(eq(deviceCodes.userCode, userCode)).get();
+    if (!hit) break;
+    userCode = generateUserCode();
+  }
+  const clientName = String(input.clientName ?? '').trim().slice(0, 80) || 'Paired agent';
+  const clientVersion = String(input.clientVersion ?? '').trim().slice(0, 40) || null;
+  db.insert(deviceCodes)
+    .values({
+      id: randomId('dc'),
+      deviceCodeHash: sha256(deviceCode),
+      userCode,
+      clientName,
+      clientVersion,
+      scopes,
+      chartIds,
+      intervalSeconds: DEVICE_POLL_INTERVAL_SECONDS,
+      createdAt: now.toISOString(),
+      expiresAt,
+      approvedAt: null,
+      deniedAt: null,
+      consumedAt: null,
+      userId: null,
+    })
+    .run();
+  return {
+    device_code: deviceCode,
+    user_code: userCode,
+    expires_in: DEVICE_CODE_TTL_SECONDS,
+    interval: DEVICE_POLL_INTERVAL_SECONDS,
+    scopes,
+    chart_ids: chartIds,
+  };
+}
+
+export function lookupDeviceAuthorization(db: AppDb, rawUserCode: string) {
+  const userCode = normalizeUserCode(rawUserCode);
+  const row = db.select().from(deviceCodes).where(eq(deviceCodes.userCode, userCode)).get();
+  if (!row) throw new AuthError(`No pairing request found for code ${userCode}.`, 404);
+  const now = Date.now();
+  const expired = Date.parse(row.expiresAt) <= now;
+  const status = row.consumedAt
+    ? 'consumed'
+    : row.deniedAt
+      ? 'denied'
+      : row.approvedAt
+        ? 'approved'
+        : expired
+          ? 'expired'
+          : 'pending';
+  return {
+    userCode: row.userCode,
+    clientName: row.clientName ?? 'Paired agent',
+    clientVersion: row.clientVersion ?? null,
+    scopes: storedScopes(row.scopes),
+    chartIds: storedChartIds(row.chartIds),
+    expiresAt: row.expiresAt,
+    status,
+  };
+}
+
+export function approveDeviceAuthorization(
+  db: AppDb,
+  userId: string,
+  rawUserCode: string,
+  overrides?: { scopes?: unknown; chartIds?: unknown },
+) {
+  const userCode = normalizeUserCode(rawUserCode);
+  const row = db.select().from(deviceCodes).where(eq(deviceCodes.userCode, userCode)).get();
+  if (!row) throw new AuthError(`No pairing request found for code ${userCode}.`, 404);
+  if (row.consumedAt || row.approvedAt || row.deniedAt || Date.parse(row.expiresAt) <= Date.now()) {
+    throw new AuthError('This pairing code is no longer pending.', 400);
+  }
+  const scopes = overrides?.scopes !== undefined ? normalizeScopesInput(overrides.scopes) : storedScopes(row.scopes);
+  const chartIds = overrides && 'chartIds' in overrides ? normalizeChartIdsInput(overrides.chartIds) : storedChartIds(row.chartIds);
+  const now = new Date().toISOString();
+  db.update(deviceCodes)
+    .set({ approvedAt: now, userId, scopes, chartIds })
+    .where(eq(deviceCodes.id, row.id))
+    .run();
+  return lookupDeviceAuthorization(db, userCode);
+}
+
+export function denyDeviceAuthorization(db: AppDb, rawUserCode: string) {
+  const userCode = normalizeUserCode(rawUserCode);
+  const row = db.select().from(deviceCodes).where(eq(deviceCodes.userCode, userCode)).get();
+  if (!row) throw new AuthError(`No pairing request found for code ${userCode}.`, 404);
+  if (row.consumedAt || row.approvedAt) throw new AuthError('This pairing request has already been resolved.', 400);
+  if (!row.deniedAt) {
+    db.update(deviceCodes).set({ deniedAt: new Date().toISOString() }).where(eq(deviceCodes.id, row.id)).run();
+  }
+  return { ok: true as const };
+}
+
+export function exchangeDeviceAuthorization(db: AppDb, deviceCode: string) {
+  const secret = String(deviceCode ?? '').trim();
+  const row = secret
+    ? db.select().from(deviceCodes).where(eq(deviceCodes.deviceCodeHash, sha256(secret))).get()
+    : undefined;
+  if (!row) throw new DeviceTokenError('invalid_grant', 'Unknown device code.');
+  if (row.consumedAt) throw new DeviceTokenError('invalid_grant', 'Device code has already been used.');
+  if (row.deniedAt) throw new DeviceTokenError('access_denied', 'The user denied this pairing request.');
+  if (Date.parse(row.expiresAt) <= Date.now()) throw new DeviceTokenError('expired_token', 'The pairing code expired. Start a new pairing request.');
+  if (!row.approvedAt || !row.userId) throw new DeviceTokenError('authorization_pending', 'Waiting for the user to approve this pairing request.');
+
+  const now = new Date().toISOString();
+  const clientId = randomId('cli');
+  const name = row.clientName ?? 'Paired agent';
+  const scopes = storedScopes(row.scopes);
+  const chartIds = storedChartIds(row.chartIds);
+  db.transaction((tx) => {
+    tx.insert(connectedClients)
+      .values({
+        id: clientId,
+        userId: row.userId!,
+        name,
+        clientName: row.clientName ?? null,
+        clientVersion: row.clientVersion ?? null,
+        scopes,
+        chartIds,
+        createdAt: now,
+        lastSeenAt: null,
+        revokedAt: null,
+      })
+      .run();
+    tx.update(deviceCodes).set({ consumedAt: now }).where(eq(deviceCodes.id, row.id)).run();
+  });
+  const client = db.select().from(connectedClients).where(eq(connectedClients.id, clientId)).get()!;
+  const access = issueClientAccessToken(db, client);
+  const refresh = issueRefreshToken(db, clientId);
+  return {
+    access_token: access.secret,
+    token_type: 'Bearer' as const,
+    expires_in: access.expiresIn,
+    refresh_token: refresh.token,
+    refresh_expires_at: refresh.expiresAt,
+    client_id: client.id,
+    scopes,
+    chart_ids: chartIds,
+  };
+}
+
+export function refreshDeviceToken(db: AppDb, refreshToken: string) {
+  const token = String(refreshToken ?? '').trim();
+  if (!token) throw new DeviceTokenError('invalid_grant', 'Missing refresh_token.');
+  const row = db.select().from(deviceRefreshTokens).where(eq(deviceRefreshTokens.tokenHash, sha256(token))).get();
+  if (!row) throw new DeviceTokenError('invalid_grant', 'Invalid or already-rotated refresh token.');
+  if (Date.parse(row.expiresAt) <= Date.now()) {
+    db.delete(deviceRefreshTokens).where(eq(deviceRefreshTokens.id, row.id)).run();
+    throw new DeviceTokenError('invalid_grant', 'Refresh token expired. Pair the device again.');
+  }
+  const client = db.select().from(connectedClients).where(eq(connectedClients.id, row.clientId)).get();
+  if (!client || client.revokedAt) throw new DeviceTokenError('invalid_grant', 'This connected client was disconnected.');
+  const now = new Date().toISOString();
+  db.transaction((tx) => {
+    tx.delete(deviceRefreshTokens).where(eq(deviceRefreshTokens.id, row.id)).run();
+    tx.delete(apiKeys).where(eq(apiKeys.clientId, client.id)).run();
+  });
+  const access = issueClientAccessToken(db, client);
+  const refresh = issueRefreshToken(db, client.id);
+  return {
+    access_token: access.secret,
+    token_type: 'Bearer' as const,
+    expires_in: access.expiresIn,
+    refresh_token: refresh.token,
+    refresh_expires_at: refresh.expiresAt,
+    client_id: client.id,
+    scopes: storedScopes(client.scopes),
+    chart_ids: storedChartIds(client.chartIds),
+  };
+}
+
+export function listConnectedClients(db: AppDb, userId: string) {
+  return db
+    .select()
+    .from(connectedClients)
+    .where(and(eq(connectedClients.userId, userId), isNull(connectedClients.revokedAt)))
+    .orderBy(desc(connectedClients.createdAt))
+    .all()
+    .map((c) => {
+      const keys = db
+        .select()
+        .from(apiKeys)
+        .where(eq(apiKeys.clientId, c.id))
+        .orderBy(desc(apiKeys.createdAt))
+        .all();
+      const active = keys.find((k) => !k.expiresAt || Date.parse(k.expiresAt) > Date.now());
+      return {
+        id: c.id,
+        name: c.name,
+        clientName: c.clientName ?? null,
+        clientVersion: c.clientVersion ?? null,
+        scopes: storedScopes(c.scopes),
+        chartIds: storedChartIds(c.chartIds),
+        createdAt: c.createdAt,
+        lastSeenAt: c.lastSeenAt ?? null,
+        accessPrefix: active?.keyPrefix ?? keys[0]?.keyPrefix ?? null,
+        accessExpiresAt: active?.expiresAt ?? null,
+        lastUsedIp: keys[0]?.lastUsedIp ?? null,
+        lastUsedUserAgent: keys[0]?.lastUsedUserAgent ?? null,
+      };
+    });
+}
+
+export function revokeConnectedClient(db: AppDb, userId: string, clientId: string): { ok: true; id: string } {
+  const client = db
+    .select()
+    .from(connectedClients)
+    .where(and(eq(connectedClients.id, clientId), eq(connectedClients.userId, userId)))
+    .get();
+  if (!client) throw new AuthError(`Connected client "${clientId}" not found.`, 404);
+  const now = new Date().toISOString();
+  db.transaction((tx) => {
+    tx.update(connectedClients).set({ revokedAt: now }).where(eq(connectedClients.id, clientId)).run();
+    tx.delete(apiKeys).where(eq(apiKeys.clientId, clientId)).run();
+    tx.delete(deviceRefreshTokens).where(eq(deviceRefreshTokens.clientId, clientId)).run();
+  });
+  return { ok: true, id: clientId };
+}
+
+export function revokeAllConnectedClients(db: AppDb, userId: string): { ok: true; revoked: number } {
+  const rows = db
+    .select({ id: connectedClients.id })
+    .from(connectedClients)
+    .where(and(eq(connectedClients.userId, userId), isNull(connectedClients.revokedAt)))
+    .all();
+  for (const row of rows) revokeConnectedClient(db, userId, row.id);
+  return { ok: true, revoked: rows.length };
+}
+
+/** Device access tokens refresh a bit before expiry. */
+export function shouldRefreshDeviceToken(expiresAt: string | null | undefined, marginMs = 120_000): boolean {
+  if (!expiresAt) return false;
+  return Date.parse(expiresAt) - Date.now() <= marginMs;
 }

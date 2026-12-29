@@ -22,7 +22,7 @@ export function agentGuide(baseUrl: string): string {
 - **API reference (Scalar):** ${base}/docs
 - **OpenAPI JSON:** ${base}/docs/json
 - **Health check:** ${base}/api/health
-- **Auth:** data routes require a session cookie from \`POST /api/auth/login\` (or \`POST /api/auth/register\` for a new account) or an API key via \`Authorization: Bearer <key>\`. Create a key with \`POST /api/auth/api-keys\` while authenticated; \`GET /api/auth/me\` returns the current user.
+- **Auth:** data routes require a session cookie from \`POST /api/auth/login\` (or \`POST /api/auth/register\` for a new account) or an API key via \`Authorization: Bearer <key>\`. API keys are **scoped** (\`read\`, \`write\`, \`delete\`, \`ai\`, \`plugins\`; default \`read+write\`, default 90-day expiry), can optionally be limited to specific chart ids (\`chartIds\`), and **cannot manage keys/clients or change passwords** — a browser session must create/rotate/revoke keys via \`/api/auth/api-keys\`. \`GET /api/auth/me\` returns the current user. Devices/agents can instead pair via the device-code flow (\`POST /api/auth/device/code\` → user approves at \`/?pair=CODE\` → \`POST /api/auth/device/token\` returns a short-lived access token + rotating refresh token; see \`bun run pair\`).
 
 ## Quick start (REST)
 
@@ -35,7 +35,7 @@ ${crafts}
      -d '{"title":"Sunset fox","craft":"pixel","width":24,"height":24}'
    \`\`\`
    The response includes \`id\` and a default \`palette\`.
-3. Draw with an op batch (\`POST ${base}/api/charts/{id}/ops\`):
+3. Read the chart version (\`GET ${base}/api/charts/{id}\` → \`version\` or \`ETag\`) and draw with a version-guarded op batch (\`If-Match: "<version>"\` header or \`expectedVersion\` in the body):
    \`\`\`bash
    curl -s -X POST ${base}/api/charts/{id}/ops \\
      -H 'content-type: application/json' \\
@@ -143,7 +143,8 @@ Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders
 ## REST endpoints
 
 - \`POST /api/auth/register\` / \`POST /api/auth/login\` / \`POST /api/auth/logout\` / \`GET /api/auth/me\` — accounts and session cookie
-- \`GET /api/auth/api-keys\` / \`POST /api/auth/api-keys\` / \`DELETE /api/auth/api-keys/{id}\` — create (returns the key once), list and revoke MCP/API bearer keys
+- \`GET/POST /api/auth/api-keys\` / \`DELETE /api/auth/api-keys/{id}\` / \`POST /api/auth/api-keys/{id}/rotate\` / \`POST /api/auth/api-keys/revoke-all\` / \`GET /api/auth/api-keys/{id}/activity\` — session-only key management: create scoped keys (\`scopes\`, \`chartIds\`, \`expiresInDays\`), list metadata (prefix, scopes, expiry, last-used IP/UA), rotate, revoke, audit recent requests
+- \`POST /api/auth/device/code\` / \`POST /api/auth/device/token\` — OAuth-style device pairing (\`authorization_pending\` until approved; returns short-lived access token + rotating refresh token); \`GET /api/auth/device/lookup\`, \`POST /api/auth/device/approve\`, \`POST /api/auth/device/deny\`, \`GET /api/auth/clients\`, \`DELETE /api/auth/clients/{id}\`, \`POST /api/auth/clients/revoke-all\` — session-only approval & connected-clients management
 - \`GET /api/health\` — health check
 - \`GET /api/crafts\` — crafts, default sizes, default palettes
 - \`GET /api/charts\` — list charts (newest first)
@@ -153,9 +154,9 @@ Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders
 - \`POST /api/import/image\` — preview an image / Stitch Fiddle SVG → pattern conversion without saving (grid, sampling, palette, background, crop options; \`includePreview\` adds \`previewPng\`)
 - \`GET /api/charts/{id}\` — full chart (palette + cells matrix + version)
 - \`PATCH /api/charts/{id}\` — rename and/or set swatch gauge / pattern settings / active layer: \`{ title?, gauge?, pattern?, activeLayerId? }\` (send \`null\` to clear gauge/pattern)
-- \`DELETE /api/charts/{id}\` — delete chart + history
-- \`POST /api/charts/{id}/ops\` — apply an atomic batch of ops
-- \`PUT /api/charts/{id}/state\` — replace whole grid state (undo/redo, bulk import with \`cells\`, symbol-grid \`rows\`, or full \`layers\` + \`activeLayerId\`; optional \`palette\`, \`gauge\`, \`pattern\`)
+- \`DELETE /api/charts/{id}\` — move chart to trash (soft delete; requires \`delete\` scope and \`If-Match\`/\`expectedVersion\`); restore/purge via \`/api/trash/charts/{id}\`
+- \`POST /api/charts/{id}/ops\` — apply an atomic batch of ops (requires \`If-Match\`/\`expectedVersion\`)
+- \`PUT /api/charts/{id}/state\` — replace whole grid state (undo/redo, bulk import with \`cells\`, symbol-grid \`rows\`, or full \`layers\` + \`activeLayerId\`; optional \`palette\`, \`gauge\`, \`pattern\`; requires \`If-Match\`/\`expectedVersion\`)
 - \`GET /api/charts/{id}/render\` — PNG, SVG, vector PDF, XLSX or DOCX (\`format=png|svg|pdf|xlsx|docx\`, \`layout=stitchfiddle\` for re-importable SVG layers, \`cellSize\`, \`cells=0\` for a legend-only key sheet, \`grid\`, \`symbols\`, \`numbers\`, \`legend\`, \`title\`, \`download\`, \`borderOpacity\` 0–1, \`borderWidth\` 0–8, \`gridOpacity\` 0–2, \`startCol\`/\`startRow\` printed starting numbers (at the right column / bottom row), \`majorEvery\`/\`minorEvery\` grid highlight intervals, \`row1\`/\`row2\`/\`col1\`/\`col2\` to export a selected area, PDF \`pageSize=a4|letter\`, \`orientation=auto|portrait|landscape\`). Add \`pageCols\`/\`pageRows\` to split printable pages; PNG/SVG omit \`page\` to get a ZIP of pages (or pass \`page=N\` for one image); PDF returns one multi-page document (or \`page=N\` for one page). \`format=xlsx\` returns a colored Chart + Legend workbook; \`format=docx\` returns a Word pattern document with chart image, legend and written rows. Page captions keep global row/column numbers.
 - \`GET /api/charts/{id}/offline\` — self-contained offline HTML export (chart + legend + written rows + interactive Make mode with \`localStorage\` progress; add \`download=1\` for an attachment); opens from \`file://\` with no server, account or network
 - \`GET /api/charts/{id}/instructions\` — written instructions (\`format=markdown|text|json\`); stitch-aware for knitting/crochet, respecting \`pattern\` flat/round/c2c settings
@@ -164,22 +165,26 @@ Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders
 - \`GET /api/charts/{id}/ascii\` — token-friendly ASCII map + legend
 - \`GET /api/charts/{id}/versions\` — version snapshots (includes \`actor\` and \`source\` labels)
 - \`GET /api/charts/{id}/versions/{version}/diff\` — structured cell/bbox/palette diff (\`?against=\` optional comparison version)
-- \`POST /api/charts/{id}/restore/{version}\` — restore a snapshot as a new version (supports \`If-Match\` / \`?expectedVersion=\`)
+- \`POST /api/charts/{id}/restore/{version}\` — restore a snapshot as a new version (requires \`If-Match\` / \`?expectedVersion=\`)
+- \`GET /api/charts/{id}/events\` — Server-Sent Events stream (session cookie) for chart version updates + presence; \`POST /api/charts/{id}/presence\` is an advisory presence heartbeat
+- **Draft branches** — \`POST /api/charts/{id}/drafts\` create an isolated draft snapshot; \`GET /api/charts/{id}/drafts\` list; \`GET /api/drafts/{id}\` detail + diff vs current; \`GET /api/drafts/{id}/diff?against=current|base\`; \`GET /api/drafts/{id}/render\` PNG/SVG preview; \`POST /api/drafts/{id}/ops\` edit draft (requires draft \`expectedVersion\` / \`If-Match\`); \`POST /api/drafts/{id}/merge\` merge with \`{ draftVersion, chartVersion }\` (guarded; returns 409 if either moved); \`DELETE /api/drafts/{id}\` discard. Drafts never touch the live chart until merged; merging creates a new chart version with full history.
+- \`GET /api/trash\` — list trashed charts/projects; \`POST /api/trash/charts/{id}/restore\`, \`DELETE /api/trash/charts/{id}\`, \`POST /api/trash/projects/{id}/restore\`, \`DELETE /api/trash/projects/{id}\` — restore or permanently purge
 - \`POST /api/preview/render\` — stateless preview render from \`rows\`/\`cells\`/\`ops\` returning PNG/SVG/ASCII/JSON + metrics without saving anything
 - \`GET /api/projects\` — list multi-part projects (per-part + total stitch counts, gauge and finished sizes)
 - \`POST /api/projects\` — create a project from inline parts and/or attached \`chartId\`s with placement boxes
 - \`GET /api/projects/{id}\` / \`PATCH /api/projects/{id}\` / \`DELETE /api/projects/{id}\` — get, rename, delete (default deletes part charts; \`keepCharts=1\` detaches)
 - \`POST /api/projects/{id}/parts\` / \`PATCH /api/projects/{id}/parts/{chartId}\` / \`DELETE /api/projects/{id}/parts/{chartId}\` — add, relabel/move, detach parts
-- \`POST /api/projects/{id}/ops\` — atomic multi-part ops (each op has a \`part\` selector: chart id or label)
+- \`POST /api/projects/{id}/ops\` — atomic multi-part ops (each op has a \`part\` selector: chart id or label; requires project \`If-Match\`/\`expectedVersion\`)
 - \`GET /api/projects/{id}/render\` — composite PNG/SVG of all parts at true physical scale (\`format\`, \`width\`, \`grid\`, \`labels\`, \`background\`, \`download\`)
 - \`GET /api/projects/{id}/instructions\` — per-part instructions + project totals (\`format=markdown|text|json\`)
 
 ## Optimistic concurrency, actors & dry-run
 
-- Mutating chart and garment endpoints (\`POST /api/charts/{id}/ops\`, \`PUT /api/charts/{id}/state\`, \`PATCH /api/charts/{id}\`, \`POST /api/charts/{id}/restore/{v}\`, \`PUT/PATCH /api/garments/{id}\`) return \`ETag: "<version>"\` and accept \`If-Match: "<version>"\` or \`expectedVersion\`. On mismatch they return **\`409 Conflict\`** with \`{ error, code: "VERSION_CONFLICT", expectedVersion, currentVersion, diff, latestMeta }\`.
+- **Every mutating** chart, project and garment endpoint (\`POST /api/charts/{id}/ops\`, \`PUT /api/charts/{id}/state\`, \`PATCH/DELETE /api/charts/{id}\`, \`POST /api/charts/{id}/restore/{v}\`, project ops/patch/parts/delete, garment update/delete) returns \`ETag: "<version>"\` and **requires** \`If-Match: "<version>"\` or \`expectedVersion\`. Missing guard → **\`428 Precondition Required\`**; stale version → **\`409 Conflict\`** with \`{ error, code: "VERSION_CONFLICT", expectedVersion, currentVersion, diff, latestMeta }\`. Re-read, rebase your change, and retry.
 - Chart versions record \`actor\` (from \`X-Actor\`, body \`actor\`, or API key name / user name) and \`source\` (\`web\`, \`mcp\`, \`api\`, or \`X-Source\`).
 - Pass \`coalesce: true\` on \`POST /api/charts/{id}/ops\` with a matching \`note\` to group repeated agent edits into one snapshot instead of creating 50 versions.
 - Pass \`?dryRun=1\` (or \`dryRun: true\`) on \`POST /api/charts/{id}/ops\` or \`PUT /api/charts/{id}/state\` to inspect affected \`bbox\`, \`changedCellsCount\`, and color counts without modifying the chart.
+- \`POST /api/charts/{id}/ai-edit\` returns \`baseVersion\`; the client applies the returned ops with a guard, so stale AI suggestions are conflict-checked rather than silently overwriting.
 - Read compact views with \`GET /api/charts/{id}?format=rows|rle|ascii&fields=id,title,version,palette,rows\`.
 
 ## Garment Studio (Schema, Deterministic Fit & Exports)
@@ -208,7 +213,7 @@ The MCP server is a thin client over this REST API. Point it at this instance:
 }
 \`\`\`
 
-Auth is required: create a key with \`POST /api/auth/api-keys\` (using a session cookie from login/register) and add \`"STITCHGRID_API_KEY": "sg_..."\` to the MCP \`env\` block — the server sends it as a Bearer token.
+Auth is required: create a scoped key in the web app (Account settings → API keys; default \`read+write\`, add \`delete\`/\`ai\`/\`plugins\` only if needed) and add \`"STITCHGRID_API_KEY": "sg_..."\` to the MCP \`env\` block — the server sends it as a Bearer token. Every MCP write tool is optimistic-concurrency guarded: it accepts optional \`expected_version\`, and if omitted the MCP server reads the current version first and sends \`If-Match\`. On 409 it reports the current version/actor/diff so the agent can re-read and retry.
 
 Claude Code one-liner:
 
@@ -216,10 +221,13 @@ Claude Code one-liner:
 claude mcp add stitchgrid -e STITCHGRID_API_URL=${base} -- bun run /absolute/path/to/stitch-grid/apps/mcp/src/index.ts
 \`\`\`
 
+Or pair a device with auto-rotating short-lived tokens (no static key in config): run \`STITCHGRID_API_URL=${base} bun run pair --name "My agent"\`, approve the printed link in the web app, and the MCP server reads \`~/.config/stitchgrid/credentials.json\` (override with \`STITCHGRID_CREDENTIALS_FILE\`) and refreshes tokens automatically.
+
 Tools include:
 - **Charts:** \`list_crafts\`, \`create_chart\`, \`list_charts\`, \`get_chart\` (supports \`format=ascii|rows|rle|json\`), \`draw_cells\`, \`fill_region\`, \`draw_rect\`, \`draw_line\`, \`stamp_pattern\`, \`edit_chart\`, \`transform_region\`, \`preview_render\`, \`import_grid\`, \`import_image\`, \`render_chart\`, \`get_instructions\`, \`check_chart\`, \`create_qr_chart\`, \`list_versions\`, \`get_version_diff\`, \`restore_version\`, \`delete_chart\`
 - **Projects:** \`list_projects\`, \`get_project\`, \`create_project\`, \`edit_project\`, \`add_project_part\`, \`update_project_part\`, \`remove_project_part\`, \`render_project\`, \`project_instructions\`, \`import_project\`, \`delete_project\`
 - **Garments:** \`get_garment_schema\`, \`list_garments\`, \`get_garment\`, \`create_garment\`, \`edit_garment\`, \`render_garment\`, \`garment_instructions\`, \`fit_chart_to_garment\`, \`delete_garment\`
+- **Drafts:** \`list_drafts\`, \`create_draft\`, \`get_draft\`, \`diff_draft\`, \`edit_draft\`, \`render_draft\`, \`merge_draft\`, \`discard_draft\`
 - **Prompts:** \`design-chart\`, \`design-garment\`
 
 Recommended agent loop: create chart (or \`import_grid\` / \`import_image\`) → stamp/draw (use \`preview_render\` for dry experiments) → \`render_chart\` → \`check_chart\` → \`get_instructions\` → optionally fit onto a garment via \`fit_chart_to_garment\` → \`create_garment\` → \`render_garment\` → \`garment_instructions\`.

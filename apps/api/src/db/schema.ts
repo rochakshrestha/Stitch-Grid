@@ -53,11 +53,103 @@ export const apiKeys = sqliteTable('api_keys', {
   name: text('name').notNull(),
   keyHash: text('key_hash').notNull().unique(),
   keyPrefix: text('key_prefix').notNull(),
+  scopes: text('scopes', { mode: 'json' }).$type<string[] | null>(),
+  chartIds: text('chart_ids', { mode: 'json' }).$type<string[] | null>(),
+  clientId: text('client_id'),
+  expiresAt: text('expires_at'),
   createdAt: text('created_at').notNull(),
   lastUsedAt: text('last_used_at'),
+  lastUsedIp: text('last_used_ip'),
+  lastUsedUserAgent: text('last_used_user_agent'),
 });
 
 export type ApiKeyRow = typeof apiKeys.$inferSelect;
+
+export const apiKeyActivities = sqliteTable('api_key_activities', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  apiKeyId: text('api_key_id')
+    .notNull()
+    .references(() => apiKeys.id, { onDelete: 'cascade' }),
+  userId: text('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  method: text('method').notNull(),
+  path: text('path').notNull(),
+  status: integer('status'),
+  ip: text('ip'),
+  userAgent: text('user_agent'),
+  createdAt: text('created_at').notNull(),
+});
+
+export type ApiKeyActivityRow = typeof apiKeyActivities.$inferSelect;
+
+export const connectedClients = sqliteTable('connected_clients', {
+  id: text('id').primaryKey(),
+  userId: text('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  clientName: text('client_name'),
+  clientVersion: text('client_version'),
+  scopes: text('scopes', { mode: 'json' }).$type<string[] | null>(),
+  chartIds: text('chart_ids', { mode: 'json' }).$type<string[] | null>(),
+  createdAt: text('created_at').notNull(),
+  lastSeenAt: text('last_seen_at'),
+  revokedAt: text('revoked_at'),
+});
+
+export type ConnectedClientRow = typeof connectedClients.$inferSelect;
+
+export const deviceCodes = sqliteTable('device_codes', {
+  id: text('id').primaryKey(),
+  deviceCodeHash: text('device_code_hash').notNull().unique(),
+  userCode: text('user_code').notNull().unique(),
+  clientName: text('client_name'),
+  clientVersion: text('client_version'),
+  scopes: text('scopes', { mode: 'json' }).$type<string[] | null>(),
+  chartIds: text('chart_ids', { mode: 'json' }).$type<string[] | null>(),
+  intervalSeconds: integer('interval_seconds').notNull().default(5),
+  createdAt: text('created_at').notNull(),
+  expiresAt: text('expires_at').notNull(),
+  approvedAt: text('approved_at'),
+  deniedAt: text('denied_at'),
+  consumedAt: text('consumed_at'),
+  userId: text('user_id').references(() => users.id, { onDelete: 'cascade' }),
+});
+
+export type DeviceCodeRow = typeof deviceCodes.$inferSelect;
+
+export const deviceRefreshTokens = sqliteTable('device_refresh_tokens', {
+  id: text('id').primaryKey(),
+  clientId: text('client_id')
+    .notNull()
+    .references(() => connectedClients.id, { onDelete: 'cascade' }),
+  tokenHash: text('token_hash').notNull().unique(),
+  expiresAt: text('expires_at').notNull(),
+  createdAt: text('created_at').notNull(),
+});
+
+export const chartDrafts = sqliteTable('chart_drafts', {
+  id: text('id').primaryKey(),
+  chartId: text('chart_id')
+    .notNull()
+    .references(() => charts.id, { onDelete: 'cascade' }),
+  ownerId: text('owner_id').references(() => users.id, { onDelete: 'cascade' }),
+  name: text('name').notNull(),
+  baseVersion: integer('base_version').notNull(),
+  baseSnapshot: text('base_snapshot', { mode: 'json' }).$type<ChartDoc>().notNull(),
+  doc: text('doc', { mode: 'json' }).$type<ChartDoc>().notNull(),
+  version: integer('version').notNull().default(1),
+  actor: text('actor'),
+  source: text('source'),
+  status: text('status').notNull().default('open'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+  mergedAt: text('merged_at'),
+  mergedVersion: integer('merged_version'),
+});
+
+export type ChartDraftRow = typeof chartDrafts.$inferSelect;
 
 export const charts = sqliteTable('charts', {
   id: text('id').primaryKey(),
@@ -73,6 +165,7 @@ export const charts = sqliteTable('charts', {
   gauge: text('gauge', { mode: 'json' }).$type<GaugeSpec | null>(),
   pattern: text('pattern', { mode: 'json' }).$type<PatternSettings | null>(),
   version: integer('version').notNull().default(1),
+  deletedAt: text('deleted_at'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 });
@@ -150,6 +243,7 @@ export const projects = sqliteTable('projects', {
   sourceHeight: integer('source_height'),
   gauge: text('gauge', { mode: 'json' }).$type<GaugeSpec | null>(),
   version: integer('version').notNull().default(1),
+  deletedAt: text('deleted_at'),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 });

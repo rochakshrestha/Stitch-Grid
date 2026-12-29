@@ -41,17 +41,21 @@ export function InstructionsDrawer({ open, onClose, doc, onDocChange }: Instruct
   async function savePattern() {
     setSavingPattern(true);
     try {
-      const res = await api.patchChart(chartId, {
-        pattern: {
-          mode,
-          start,
-          rowWord: rowWord.trim() || undefined,
-          notes: notes.trim() || undefined,
+      const res = await api.patchChart(
+        chartId,
+        {
+          pattern: {
+            mode,
+            start,
+            rowWord: rowWord.trim() || undefined,
+            notes: notes.trim() || undefined,
+          },
         },
-      });
+        version,
+      );
       onDocChange(res);
     } catch {
-      /* surfaced by editor toast only on ops; keep local state */
+      /* keep local state; the editor refresh will reconcile version conflicts */
     } finally {
       setSavingPattern(false);
     }

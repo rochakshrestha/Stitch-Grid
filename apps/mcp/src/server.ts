@@ -724,12 +724,14 @@ export function createMcpServer(): McpServer {
         col: z.number().int().describe('1-based column where the fill starts'),
         color: z.string().describe('Fill color (palette id, symbol or hex)'),
         note: z.string().optional(),
+        expected_version: z.number().int().min(1).optional().describe('Optional optimistic concurrency guard (defaults to auto-fetched current version)'),
       },
     },
-    ({ id, row, col, color, note }) =>
+    ({ id, row, col, color, note, expected_version }) =>
       run(async () => {
         const res = await apiJson<{ chart: ChartRecord }>('POST', `/api/charts/${id}/ops`, {
           note: note ?? 'fill_region',
+          expectedVersion: expected_version,
           ops: [{ type: 'fill', row, col, color }],
         });
         return text(await stateText(res.chart, `Filled region at (${row}, ${col}) → version ${res.chart.version}.`));
@@ -751,12 +753,14 @@ export function createMcpServer(): McpServer {
         color: z.string().describe('Color (palette id, symbol or hex)'),
         outline: z.boolean().optional().describe('true = only the border, false/omitted = filled'),
         note: z.string().optional(),
+        expected_version: z.number().int().min(1).optional().describe('Optional optimistic concurrency guard (defaults to auto-fetched current version)'),
       },
     },
-    ({ id, row1, col1, row2, col2, color, outline, note }) =>
+    ({ id, row1, col1, row2, col2, color, outline, note, expected_version }) =>
       run(async () => {
         const res = await apiJson<{ chart: ChartRecord }>('POST', `/api/charts/${id}/ops`, {
           note: note ?? 'draw_rect',
+          expectedVersion: expected_version,
           ops: [{ type: 'rect', row1, col1, row2, col2, color, outline: Boolean(outline) }],
         });
         return text(await stateText(res.chart, `Drew rectangle (${row1},${col1})–(${row2},${col2}) → version ${res.chart.version}.`));
@@ -776,12 +780,14 @@ export function createMcpServer(): McpServer {
         col2: z.number().int(),
         color: z.string().describe('Color (palette id, symbol or hex)'),
         note: z.string().optional(),
+        expected_version: z.number().int().min(1).optional().describe('Optional optimistic concurrency guard (defaults to auto-fetched current version)'),
       },
     },
-    ({ id, row1, col1, row2, col2, color, note }) =>
+    ({ id, row1, col1, row2, col2, color, note, expected_version }) =>
       run(async () => {
         const res = await apiJson<{ chart: ChartRecord }>('POST', `/api/charts/${id}/ops`, {
           note: note ?? 'draw_line',
+          expectedVersion: expected_version,
           ops: [{ type: 'line', row1, col1, row2, col2, color }],
         });
         return text(await stateText(res.chart, `Drew line → version ${res.chart.version}.`));
@@ -803,12 +809,14 @@ export function createMcpServer(): McpServer {
         pattern: z.array(z.string()).min(1).describe('Rows of ASCII art, e.g. ["..RR..", ".RRRR.", "R.RR.R"]'),
         mapping: z.record(z.string(), z.string().nullable()).optional().describe('Optional char → color id map, e.g. {"x":"blue"}. Use null to make a char transparent.'),
         note: z.string().optional(),
+        expected_version: z.number().int().min(1).optional().describe('Optional optimistic concurrency guard (defaults to auto-fetched current version)'),
       },
     },
-    ({ id, row, col, pattern, mapping, note }) =>
+    ({ id, row, col, pattern, mapping, note, expected_version }) =>
       run(async () => {
         const res = await apiJson<{ chart: ChartRecord }>('POST', `/api/charts/${id}/ops`, {
           note: note ?? 'stamp_pattern',
+          expectedVersion: expected_version,
           ops: [{ type: 'stamp', row, col, pattern, mapping: mapping ?? {} }],
         });
         return text(await stateText(res.chart, `Stamped ${pattern.length}-row pattern at (${row}, ${col}) → version ${res.chart.version}.`));
@@ -843,11 +851,16 @@ export function createMcpServer(): McpServer {
         id: z.string().describe('Chart id'),
         ops: z.array(z.record(z.string(), z.unknown())).min(1).describe('Array of ops, each with a "type" field'),
         note: z.string().optional().describe('Short label for version history'),
+        expected_version: z.number().int().min(1).optional().describe('Optional optimistic concurrency guard (defaults to auto-fetched current version)'),
       },
     },
-    ({ id, ops, note }) =>
+    ({ id, ops, note, expected_version }) =>
       run(async () => {
-        const res = await apiJson<{ chart: ChartRecord; applied: number }>('POST', `/api/charts/${id}/ops`, { note: note ?? 'edit_chart', ops });
+        const res = await apiJson<{ chart: ChartRecord; applied: number }>('POST', `/api/charts/${id}/ops`, {
+          note: note ?? 'edit_chart',
+          expectedVersion: expected_version,
+          ops,
+        });
         return text(await stateText(res.chart, `Applied ${res.applied} op(s) → version ${res.chart.version}.`));
       }),
   );
@@ -874,9 +887,10 @@ export function createMcpServer(): McpServer {
         dCol: z.number().int().optional().describe('Columns to shift for copy/move (positive = right, negative = left)'),
         color: z.string().optional().describe('Fill color for action "fill" (palette id, symbol or hex)'),
         note: z.string().optional().describe('Short label for version history'),
+        expected_version: z.number().int().min(1).optional().describe('Optional optimistic concurrency guard (defaults to auto-fetched current version)'),
       },
     },
-    ({ id, row1, col1, row2, col2, action, dRow, dCol, color, note }) =>
+    ({ id, row1, col1, row2, col2, action, dRow, dCol, color, note, expected_version }) =>
       run(async () => {
         let op: Record<string, unknown>;
         let label: string;
@@ -917,6 +931,7 @@ export function createMcpServer(): McpServer {
         }
         const res = await apiJson<{ chart: ChartRecord }>('POST', `/api/charts/${id}/ops`, {
           note: note ?? label,
+          expectedVersion: expected_version,
           ops: [op],
         });
         const size = `${Math.abs(row2 - row1) + 1}x${Math.abs(col2 - col1) + 1}`;
@@ -1132,14 +1147,17 @@ export function createMcpServer(): McpServer {
     'delete_chart',
     {
       title: 'Delete a chart',
-      description: 'Permanently delete a chart and its version history. Only use when the user explicitly asks to delete it.',
-      inputSchema: { id: z.string().describe('Chart id') },
+      description: 'Move a chart to the trash (soft delete; recoverable via the web UI / API trash). Requires an API key with the "delete" scope and only use when the user explicitly asks to delete it.',
+      inputSchema: {
+        id: z.string().describe('Chart id'),
+        expected_version: z.number().int().min(1).optional().describe('Optional optimistic concurrency guard (defaults to auto-fetched current version)'),
+      },
       annotations: { destructiveHint: true },
     },
-    ({ id }) =>
+    ({ id, expected_version }) =>
       run(async () => {
-        await apiJson<{ ok: boolean }>('DELETE', `/api/charts/${id}`);
-        return text(`Deleted chart ${id}.`);
+        await apiJson<{ ok: boolean }>('DELETE', `/api/charts/${id}`, undefined, expected_version !== undefined ? { 'if-match': `"${expected_version}"` } : undefined);
+        return text(`Moved chart ${id} to trash.`);
       }),
   );
 
@@ -1203,15 +1221,16 @@ export function createMcpServer(): McpServer {
         id: z.string().describe('Project id'),
         ops: z.array(z.record(z.string(), z.unknown())).min(1).describe('Array of ops, each with a "type" plus a "part" selector (chart id or part label)'),
         note: z.string().optional().describe('Short label for version history on every affected part'),
+        expected_version: z.number().int().min(1).optional().describe('Optional optimistic concurrency guard (defaults to auto-fetched current version)'),
       },
     },
-    ({ id, ops, note }) =>
+    ({ id, ops, note, expected_version }) =>
       run(async () => {
         const res = await apiJson<{
           project: ProjectView;
           applied: Array<{ chartId: string; label: string; applied: number; version: number }>;
           totalApplied: number;
-        }>('POST', `/api/projects/${id}/ops`, { note: note ?? 'edit_project', ops });
+        }>('POST', `/api/projects/${id}/ops`, { note: note ?? 'edit_project', expectedVersion: expected_version, ops });
         const summary = res.applied.map((a) => `${a.label}: ${a.applied} op(s) → v${a.version}`).join('; ');
         return text(projectText(res.project, `Applied ${res.totalApplied} op(s) across parts (${summary}).`));
       }),
@@ -1656,13 +1675,16 @@ export function createMcpServer(): McpServer {
     'delete_garment',
     {
       title: 'Delete a garment',
-      description: 'Permanently delete a standalone garment project. Only call when the user explicitly asks to delete it.',
-      inputSchema: { id: z.string().describe('Garment id') },
+      description: 'Permanently delete a standalone garment project. Requires an API key with the "delete" scope; only call when the user explicitly asks to delete it.',
+      inputSchema: {
+        id: z.string().describe('Garment id'),
+        expected_version: z.number().int().min(1).optional().describe('Optional optimistic concurrency guard (defaults to auto-fetched current version)'),
+      },
       annotations: { destructiveHint: true },
     },
-    ({ id }) =>
+    ({ id, expected_version }) =>
       run(async () => {
-        await apiJson<{ ok: boolean }>('DELETE', `/api/garments/${id}`);
+        await apiJson<{ ok: boolean }>('DELETE', `/api/garments/${id}`, undefined, expected_version !== undefined ? { 'if-match': `"${expected_version}"` } : undefined);
         return text(`Deleted garment ${id}.`);
       }),
   );
@@ -1697,11 +1719,12 @@ export function createMcpServer(): McpServer {
       inputSchema: {
         project_id: z.string().describe('Project id'),
         part: z.record(z.string(), z.unknown()).describe('{ label?, placement?: {x,y,width,height}, chartId } or inline chart fields'),
+        expected_version: z.number().int().min(1).optional().describe('Optional optimistic concurrency guard (defaults to auto-fetched current version)'),
       },
     },
-    ({ project_id, part }) =>
+    ({ project_id, part, expected_version }) =>
       run(async () => {
-        const project = await apiJson<ProjectView>('POST', `/api/projects/${project_id}/parts`, part);
+        const project = await apiJson<ProjectView>('POST', `/api/projects/${project_id}/parts`, { ...part, expectedVersion: expected_version });
         return text(projectText(project, `Added part to project ${project_id}.`));
       }),
   );
@@ -1723,11 +1746,12 @@ export function createMcpServer(): McpServer {
             height: z.number().optional(),
           })
           .optional(),
+        expected_version: z.number().int().min(1).optional().describe('Optional optimistic concurrency guard (defaults to auto-fetched current version)'),
       },
     },
-    ({ project_id, chart_id, label, placement }) =>
+    ({ project_id, chart_id, label, placement, expected_version }) =>
       run(async () => {
-        const project = await apiJson<ProjectView>('PATCH', `/api/projects/${project_id}/parts/${chart_id}`, { label, placement });
+        const project = await apiJson<ProjectView>('PATCH', `/api/projects/${project_id}/parts/${chart_id}`, { label, placement, expectedVersion: expected_version });
         return text(projectText(project, `Updated part ${chart_id} in project ${project_id}.`));
       }),
   );
@@ -1740,15 +1764,16 @@ export function createMcpServer(): McpServer {
       inputSchema: {
         project_id: z.string().describe('Project id'),
         chart_id: z.string().describe('Part chart id'),
-        delete_chart: z.boolean().optional().describe('Also permanently delete the detached chart (default false)'),
+        delete_chart: z.boolean().optional().describe('Also move the detached chart to trash (default false)'),
+        expected_version: z.number().int().min(1).optional().describe('Optional optimistic concurrency guard (defaults to auto-fetched current version)'),
       },
       annotations: { destructiveHint: true },
     },
-    ({ project_id, chart_id, delete_chart }) =>
+    ({ project_id, chart_id, delete_chart, expected_version }) =>
       run(async () => {
         const qs = delete_chart ? '?deleteChart=1' : '';
-        await apiJson<unknown>('DELETE', `/api/projects/${project_id}/parts/${chart_id}${qs}`);
-        return text(`Removed part ${chart_id} from project ${project_id}${delete_chart ? ' (chart deleted)' : ' (chart kept standalone)'}.`);
+        await apiJson<unknown>('DELETE', `/api/projects/${project_id}/parts/${chart_id}${qs}`, undefined, expected_version !== undefined ? { 'if-match': `"${expected_version}"` } : undefined);
+        return text(`Removed part ${chart_id} from project ${project_id}${delete_chart ? ' (chart moved to trash)' : ' (chart kept standalone)'}.`);
       }),
   );
 
@@ -1807,14 +1832,211 @@ export function createMcpServer(): McpServer {
       inputSchema: {
         id: z.string().describe('Project id'),
         keep_charts: z.boolean().optional().describe('Keep part charts standalone (default false)'),
+        expected_version: z.number().int().min(1).optional().describe('Optional optimistic concurrency guard (defaults to auto-fetched current version)'),
       },
       annotations: { destructiveHint: true },
     },
-    ({ id, keep_charts }) =>
+    ({ id, keep_charts, expected_version }) =>
       run(async () => {
         const qs = keep_charts ? '?keepCharts=1' : '';
-        await apiJson<{ ok: boolean }>('DELETE', `/api/projects/${id}${qs}`);
-        return text(`Deleted project ${id}${keep_charts ? ' (part charts kept standalone)' : ''}.`);
+        await apiJson<{ ok: boolean }>('DELETE', `/api/projects/${id}${qs}`, undefined, expected_version !== undefined ? { 'if-match': `"${expected_version}"` } : undefined);
+        return text(`Moved project ${id} to trash${keep_charts ? ' (part charts kept standalone)' : ' (part charts also trashed)'}.`);
+      }),
+  );
+
+  /* ------------------------- Drafts / branches ------------------------ */
+  server.registerTool(
+    'list_drafts',
+    {
+      title: 'List draft branches for a chart',
+      description: 'List open draft branches of a chart (agent proposals isolated from the live chart). Each draft shows its version, base version, author and diff summary against the current chart.',
+      inputSchema: {
+        chart_id: z.string().describe('Chart id'),
+        include_closed: z.boolean().optional().describe('Include merged drafts too (default false)'),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    ({ chart_id, include_closed }) =>
+      run(async () => {
+        const qs = include_closed ? '?includeClosed=1' : '';
+        const data = await apiJson<{ drafts: Array<Record<string, any>> }>('GET', `/api/charts/${chart_id}/drafts${qs}`);
+        if (data.drafts.length === 0) return text(`No drafts for chart ${chart_id}.`);
+        const lines = data.drafts.map(
+          (d) =>
+            `- ${d.id} — "${d.name}" · draft v${d.version} · base chart v${d.baseVersion} · ${d.status} · by ${d.actor ?? 'unknown'}${d.source ? `/${d.source}` : ''} · changes: ${d.diffSummary ?? 'n/a'}`,
+        );
+        return text(`Drafts for ${chart_id}:\n${lines.join('\n')}`);
+      }),
+  );
+
+  server.registerTool(
+    'create_draft',
+    {
+      title: 'Create a draft branch of a chart',
+      description: 'Snapshot the current chart (or a specific version) into an isolated draft branch. Edit the draft with edit_draft, inspect with diff_draft/render_draft, then merge_draft or discard_draft. Use drafts for larger re-designs so the user can review a visual diff before merging.',
+      inputSchema: {
+        chart_id: z.string().describe('Chart id'),
+        name: z.string().optional().describe('Human label for the draft'),
+        from_version: z.number().int().min(1).optional().describe('Optional chart version to branch from (defaults to current)'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    ({ chart_id, name, from_version }) =>
+      run(async () => {
+        const draft = await apiJson<Record<string, any>>('POST', `/api/charts/${chart_id}/drafts`, {
+          name,
+          fromVersion: from_version,
+        });
+        return text(`Created draft "${draft.name}" (${draft.id}) from chart v${draft.baseVersion} — draft v${draft.version}.`);
+      }),
+  );
+
+  server.registerTool(
+    'get_draft',
+    {
+      title: 'Get a draft branch',
+      description: 'Get a draft branch including its document metadata, current chart version and diff against the current chart.',
+      inputSchema: { id: z.string().describe('Draft id') },
+      annotations: { readOnlyHint: true },
+    },
+    ({ id }) =>
+      run(async () => {
+        const draft = await apiJson<Record<string, any>>('GET', `/api/drafts/${id}`);
+        return text(
+          [
+            `Draft ${draft.id} — "${draft.name}" · v${draft.version} · base chart v${draft.baseVersion} · current chart v${draft.currentChartVersion} · status ${draft.status}`,
+            `Diff vs current: ${draft.diff?.summary ?? 'no changes'}`,
+            `Size: ${draft.doc?.width}×${draft.doc?.height}`,
+          ].join('\n'),
+        );
+      }),
+  );
+
+  server.registerTool(
+    'diff_draft',
+    {
+      title: 'Diff a draft branch',
+      description: 'Return the structured diff for a draft branch against the current chart (default) or its base snapshot, including changed cells, bbox and color deltas.',
+      inputSchema: {
+        id: z.string().describe('Draft id'),
+        against: z.enum(['current', 'base']).optional().describe('Compare against the live chart (default) or the draft base snapshot'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    ({ id, against }) =>
+      run(async () => {
+        const qs = against === 'base' ? '?against=base' : '';
+        const data = await apiJson<Record<string, any>>('GET', `/api/drafts/${id}/diff${qs}`);
+        return text(
+          [
+            `Draft ${id} v${data.draftVersion} vs ${data.against} chart v${data.currentChartVersion}: ${data.diff?.summary ?? 'no changes'}`,
+            `Changed cells: ${data.diff?.changedCellsCount ?? 0}`,
+            ...(data.diff?.colorCountsDelta?.length
+              ? [`Color deltas: ${data.diff.colorCountsDelta.map((c: any) => `${c.name} ${c.delta >= 0 ? '+' : ''}${c.delta}`).join(', ')}`]
+              : []),
+          ].join('\n'),
+        );
+      }),
+  );
+
+  server.registerTool(
+    'edit_draft',
+    {
+      title: 'Edit a draft branch',
+      description: 'Apply a batch of chart ops to a draft branch (same ops as edit_chart). Requires the draft version guard (auto-fetched unless expected_version is supplied). Does not touch the live chart.',
+      inputSchema: {
+        id: z.string().describe('Draft id'),
+        ops: z.array(z.record(z.string(), z.unknown())).min(1).describe('Array of chart ops (same format as edit_chart)'),
+        note: z.string().optional().describe('Short label for this draft edit'),
+        expected_version: z.number().int().min(1).optional().describe('Draft version guard (defaults to auto-fetched current draft version)'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    ({ id, ops, note, expected_version }) =>
+      run(async () => {
+        const res = await apiJson<{ draft: Record<string, any>; applied: number }>('POST', `/api/drafts/${id}/ops`, {
+          ops,
+          note: note ?? 'edit_draft',
+          expectedVersion: expected_version,
+        });
+        return text(
+          `Applied ${res.applied} op(s) to draft "${res.draft.name}" (${res.draft.id}) → draft v${res.draft.version}. Live chart ${res.draft.chartId} unchanged (at v${res.draft.currentChartVersion}). Diff vs current: ${res.draft.diff?.summary ?? 'n/a'}`,
+        );
+      }),
+  );
+
+  server.registerTool(
+    'render_draft',
+    {
+      title: 'Render a draft branch (see the proposal)',
+      description: 'Render the draft branch as a PNG so the agent and user can visually review the proposal before merging.',
+      inputSchema: {
+        id: z.string().describe('Draft id'),
+        cell_size: z.number().int().min(8).max(80).optional(),
+        symbols: z.boolean().optional(),
+        grid: z.boolean().optional(),
+        numbers: z.boolean().optional(),
+        legend: z.boolean().optional(),
+        title: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    ({ id, cell_size, symbols, grid, numbers, legend, title }) =>
+      run(async () => {
+        const params = new URLSearchParams();
+        if (cell_size !== undefined) params.set('cellSize', String(cell_size));
+        if (symbols !== undefined) params.set('symbols', symbols ? '1' : '0');
+        if (grid !== undefined) params.set('grid', grid ? '1' : '0');
+        if (numbers !== undefined) params.set('numbers', numbers ? '1' : '0');
+        if (legend !== undefined) params.set('legend', legend ? '1' : '0');
+        if (title !== undefined) params.set('title', title ? '1' : '0');
+        const { bytes } = await apiBinary(`/api/drafts/${id}/render?${params.toString()}`);
+        const content: ToolResult['content'] = [
+          { type: 'text', text: `Rendered draft ${id} preview (${bytes.length} bytes).` },
+          { type: 'image', data: Buffer.from(bytes).toString('base64'), mimeType: 'image/png' },
+        ];
+        return { content };
+      }),
+  );
+
+  server.registerTool(
+    'merge_draft',
+    {
+      title: 'Merge a draft branch into the live chart',
+      description: 'Merge the reviewed draft into the live chart as a new saved version. Requires the draft version you reviewed and the current chart version you reviewed the diff against; if either moved, returns a conflict so you can re-read and retry.',
+      inputSchema: {
+        id: z.string().describe('Draft id'),
+        draft_version: z.number().int().min(1).describe('Draft version you reviewed'),
+        chart_version: z.number().int().min(1).describe('Current chart version you reviewed the diff against'),
+        note: z.string().optional().describe('Version history note for the merge'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    ({ id, draft_version, chart_version, note }) =>
+      run(async () => {
+        const res = await apiJson<{ chart: ChartRecord; draft: Record<string, any> }>('POST', `/api/drafts/${id}/merge`, {
+          draftVersion: draft_version,
+          chartVersion: chart_version,
+          note,
+        });
+        return text(
+          `Merged draft "${res.draft.name}" into chart ${res.chart.id} → now chart v${res.chart.version} (draft marked ${res.draft.status}).`,
+        );
+      }),
+  );
+
+  server.registerTool(
+    'discard_draft',
+    {
+      title: 'Discard a draft branch',
+      description: 'Delete a draft branch without touching the live chart. Requires the "delete" scope on the API key.',
+      inputSchema: { id: z.string().describe('Draft id') },
+      annotations: { destructiveHint: true },
+    },
+    ({ id }) =>
+      run(async () => {
+        await apiJson<{ ok: boolean }>('DELETE', `/api/drafts/${id}`);
+        return text(`Discarded draft ${id}.`);
       }),
   );
 

@@ -11,7 +11,7 @@ export function ProjectCard({ project }: { project: ProjectSummary }) {
   const queryClient = useQueryClient();
   const meta = CRAFT_META[project.craft as keyof typeof CRAFT_META] ?? CRAFT_META.pixel;
   const del = useMutation({
-    mutationFn: () => api.deleteProject(project.id),
+    mutationFn: () => api.deleteProject(project.id, undefined, project.version),
     onSuccess: () => {
       setConfirming(false);
       queryClient.invalidateQueries({ queryKey: ['projects'] });

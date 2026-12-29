@@ -297,6 +297,13 @@ export function ChartPromptPanel({ doc, activeColor, onOps, onNotify }: ChartPro
   const [mode, setMode] = useState<'auto' | 'ai'>('auto');
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState<{ tone: 'ok' | 'error'; text: string; changes?: string[] } | null>(null);
+  const [proposal, setProposal] = useState<{
+    summary: string;
+    changes: string[];
+    ops: ChartOp[];
+    baseVersion?: number;
+    stale: boolean;
+  } | null>(null);
 
   const runPrompt = async (input?: string) => {
     const text = (input ?? prompt).trim();
@@ -322,13 +329,33 @@ export function ChartPromptPanel({ doc, activeColor, onOps, onNotify }: ChartPro
         prompt: text,
         activeColorId: activeColor.id,
       });
-      await onOps(aiRes.ops);
-      setStatus({ tone: 'ok', text: aiRes.summary, changes: aiRes.changes });
-      onNotify?.(aiRes.summary, 'success');
-      if (!input) setPrompt('');
+      setProposal({
+        summary: aiRes.summary,
+        changes: aiRes.changes,
+        ops: aiRes.ops,
+        baseVersion: aiRes.baseVersion,
+        stale: aiRes.baseVersion !== undefined && aiRes.baseVersion !== doc.version,
+      });
+      setStatus(null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not apply chart change.';
       setStatus({ tone: 'error', text: msg });
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const applyProposal = async () => {
+    if (!proposal) return;
+    setPending(true);
+    try {
+      await onOps(proposal.ops);
+      setStatus({ tone: 'ok', text: proposal.summary, changes: proposal.changes });
+      onNotify?.(proposal.summary, 'success');
+      setProposal(null);
+      setPrompt('');
+    } catch (err) {
+      setStatus({ tone: 'error', text: err instanceof Error ? err.message : 'Could not apply AI suggestion.' });
     } finally {
       setPending(false);
     }
@@ -404,6 +431,34 @@ export function ChartPromptPanel({ doc, activeColor, onOps, onNotify }: ChartPro
           </button>
         ))}
       </div>
+
+      {proposal && (
+        <div className="rounded-xl border border-teal/30 bg-teal-soft/60 p-2.5 text-[11.5px] leading-snug">
+          <p className="font-semibold text-teal-dark">AI suggestion — review before applying</p>
+          {proposal.stale && (
+            <p className="mt-1 rounded-md bg-[#fff8e6] px-2 py-1 text-[10.5px] font-medium text-[#5c4300]">
+              The chart changed since this suggestion was generated (suggested from v{proposal.baseVersion}, current v{doc.version}). Applying will be conflict-checked.
+            </p>
+          )}
+          <p className="mt-1 text-ink">{proposal.summary}</p>
+          {proposal.changes.length > 0 && (
+            <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[10.5px] text-ink-soft">
+              {proposal.changes.map((c, idx) => (
+                <li key={idx}>{c}</li>
+              ))}
+            </ul>
+          )}
+          <div className="mt-2 flex gap-1.5">
+            <button type="button" onClick={() => void applyProposal()} disabled={pending} className="btn btn-primary px-2.5 py-1 text-[11px]">
+              {pending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wand2 className="h-3 w-3" />}
+              Apply {proposal.ops.length} op{proposal.ops.length === 1 ? '' : 's'}
+            </button>
+            <button type="button" onClick={() => setProposal(null)} disabled={pending} className="btn btn-outline px-2.5 py-1 text-[11px]">
+              Discard
+            </button>
+          </div>
+        </div>
+      )}
 
       {status && (
         <div

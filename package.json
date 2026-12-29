@@ -2,7 +2,7 @@
   "name": "stitchgrid",
   "private": true,
   "version": "0.1.0",
-  "description": "Agent-native pattern studio — design grid charts for pixel art, cross-stitch, fuse beads and diamond painting, with a REST API and MCP server for AI agents.",
+  "description": "Agent-native pattern studio \u2014 design grid charts for pixel art, cross-stitch, fuse beads and diamond painting, with a REST API and MCP server for AI agents.",
   "workspaces": [
     "packages/*",
     "apps/*"
@@ -17,7 +17,8 @@
     "seed": "bun scripts/seed-demo.ts",
     "demo": "bun apps/mcp/scripts/demo-agent.ts",
     "test": "bun test packages/core apps/api apps/mcp",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "pair": "bun scripts/pair-device.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.5.0",

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import sharp from 'sharp';
 import { createApi, type Api } from '../src/app.ts';
-import { cookieForNewUser } from './auth-helper.ts';
+import { autoVersionHeader, cookieForNewUser } from './auth-helper.ts';
 
 let api: Api;
 let authCookie = '';
@@ -9,6 +9,8 @@ let authCookie = '';
 async function call(method: string, path: string, body?: unknown) {
   const headers: Record<string, string> = { cookie: authCookie };
   if (body !== undefined) headers['content-type'] = 'application/json';
+  const auto = await autoVersionHeader(api, method, path, headers, body);
+  if (auto) headers['if-match'] = auto;
   const res = await api.app.handle(
     new Request(`http://localhost${path}`, {
       method,
@@ -205,7 +207,7 @@ describe('projects API', () => {
     expect(together.json.applied).toHaveLength(2);
     expect(together.json.applied.map((a: any) => a.label).sort()).toEqual(['Cap', 'Cuff']);
     const detail = together.json.project;
-    expect(detail.version).toBe(2);
+    expect(detail.version).toBe(3);
     expect(detail.parts[0].chart.version).toBe(3);
     expect(detail.parts[1].chart.version).toBe(2);
     expect(detail.parts[0].chart.cells[0][2]).toBe(0);

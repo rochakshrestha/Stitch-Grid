@@ -36,10 +36,84 @@ CREATE TABLE IF NOT EXISTS api_keys (
   name TEXT NOT NULL,
   key_hash TEXT NOT NULL UNIQUE,
   key_prefix TEXT NOT NULL,
+  scopes TEXT,
+  chart_ids TEXT,
+  client_id TEXT,
+  expires_at TEXT,
   created_at TEXT NOT NULL,
-  last_used_at TEXT
+  last_used_at TEXT,
+  last_used_ip TEXT,
+  last_used_user_agent TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_api_keys_user ON api_keys(user_id);
+CREATE TABLE IF NOT EXISTS api_key_activities (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  api_key_id TEXT NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  method TEXT NOT NULL,
+  path TEXT NOT NULL,
+  status INTEGER,
+  ip TEXT,
+  user_agent TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_api_key_activities_key ON api_key_activities(api_key_id, id);
+CREATE TABLE IF NOT EXISTS connected_clients (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  client_name TEXT,
+  client_version TEXT,
+  scopes TEXT,
+  chart_ids TEXT,
+  created_at TEXT NOT NULL,
+  last_seen_at TEXT,
+  revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_connected_clients_user ON connected_clients(user_id);
+CREATE TABLE IF NOT EXISTS device_codes (
+  id TEXT PRIMARY KEY,
+  device_code_hash TEXT NOT NULL UNIQUE,
+  user_code TEXT NOT NULL UNIQUE,
+  client_name TEXT,
+  client_version TEXT,
+  scopes TEXT,
+  chart_ids TEXT,
+  interval_seconds INTEGER NOT NULL DEFAULT 5,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  approved_at TEXT,
+  denied_at TEXT,
+  consumed_at TEXT,
+  user_id TEXT REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS device_refresh_tokens (
+  id TEXT PRIMARY KEY,
+  client_id TEXT NOT NULL REFERENCES connected_clients(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_device_refresh_client ON device_refresh_tokens(client_id);
+CREATE TABLE IF NOT EXISTS chart_drafts (
+  id TEXT PRIMARY KEY,
+  chart_id TEXT NOT NULL REFERENCES charts(id) ON DELETE CASCADE,
+  owner_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  base_version INTEGER NOT NULL,
+  base_snapshot TEXT NOT NULL,
+  doc TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  actor TEXT,
+  source TEXT,
+  status TEXT NOT NULL DEFAULT 'open',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  merged_at TEXT,
+  merged_version INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_chart_drafts_chart ON chart_drafts(chart_id, status);
+CREATE INDEX IF NOT EXISTS idx_chart_drafts_owner ON chart_drafts(owner_id);
 CREATE TABLE IF NOT EXISTS charts (
   id TEXT PRIMARY KEY,
   owner_id TEXT REFERENCES users(id) ON DELETE CASCADE,
@@ -54,6 +128,7 @@ CREATE TABLE IF NOT EXISTS charts (
   gauge TEXT,
   pattern TEXT,
   version INTEGER NOT NULL DEFAULT 1,
+  deleted_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -109,6 +184,7 @@ CREATE TABLE IF NOT EXISTS projects (
   source_height INTEGER,
   gauge TEXT,
   version INTEGER NOT NULL DEFAULT 1,
+  deleted_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -166,6 +242,14 @@ export function createDb(path: string) {
   ensureColumn(sqlite, 'projects', 'gauge', 'TEXT');
   ensureColumn(sqlite, 'charts', 'owner_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE');
   ensureColumn(sqlite, 'projects', 'owner_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE');
+  ensureColumn(sqlite, 'api_keys', 'scopes', 'TEXT');
+  ensureColumn(sqlite, 'api_keys', 'chart_ids', 'TEXT');
+  ensureColumn(sqlite, 'api_keys', 'client_id', 'TEXT');
+  ensureColumn(sqlite, 'api_keys', 'expires_at', 'TEXT');
+  ensureColumn(sqlite, 'api_keys', 'last_used_ip', 'TEXT');
+  ensureColumn(sqlite, 'api_keys', 'last_used_user_agent', 'TEXT');
+  ensureColumn(sqlite, 'charts', 'deleted_at', 'TEXT');
+  ensureColumn(sqlite, 'projects', 'deleted_at', 'TEXT');
   sqlite.exec('CREATE INDEX IF NOT EXISTS idx_charts_owner ON charts(owner_id); CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner_id);');
   const nowIso = new Date().toISOString();
   sqlite.query('DELETE FROM sessions WHERE expires_at <= ?').run(nowIso);

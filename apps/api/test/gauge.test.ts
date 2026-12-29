@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import sharp from 'sharp';
 import { createApi, type Api } from '../src/app.ts';
-import { cookieForNewUser } from './auth-helper.ts';
+import { autoVersionHeader, cookieForNewUser } from './auth-helper.ts';
 
 let api: Api;
 let authCookie = '';
@@ -9,6 +9,8 @@ let authCookie = '';
 async function call(method: string, path: string, body?: unknown) {
   const headers: Record<string, string> = { cookie: authCookie };
   if (body !== undefined) headers['content-type'] = 'application/json';
+  const auto = await autoVersionHeader(api, method, path, headers, body);
+  if (auto) headers['if-match'] = auto;
   const res = await api.app.handle(
     new Request(`http://localhost${path}`, {
       method,

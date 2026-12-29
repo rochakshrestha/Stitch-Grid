@@ -1,4 +1,4 @@
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import {
   ChartError,
   applyOps,
@@ -30,7 +30,7 @@ import {
 } from '@stitchgrid/core';
 import { chartVersions, charts, projectParts, projects, type ChartRow, type ProjectRow } from './db/schema.ts';
 import type { AppDb } from './db/client.ts';
-import { NotFoundError } from './charts.ts';
+import { NotFoundError, PreconditionRequiredError, VersionConflictError, type MutationMeta } from './charts.ts';
 
 const ID_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
 
@@ -183,19 +183,52 @@ function toChartDoc(row: ChartRow): ChartDoc {
   };
 }
 
-function requireProjectRow(db: AppDb, id: string, ownerId?: string): ProjectRow {
-  const where = ownerId === undefined ? eq(projects.id, id) : and(eq(projects.id, id), eq(projects.ownerId, ownerId));
+function requireProjectRow(db: AppDb, id: string, ownerId?: string, includeDeleted = false): ProjectRow {
+  const base = ownerId === undefined ? eq(projects.id, id) : and(eq(projects.id, id), eq(projects.ownerId, ownerId));
+  const where = includeDeleted ? base : and(base, isNull(projects.deletedAt));
   const row = db.select().from(projects).where(where).get();
-  if (!row) throw new NotFoundError(`Project "${id}" not found. Use GET /api/projects to see existing projects.`);
+  if (!row) {
+    if (!includeDeleted) {
+      const deleted = db
+        .select()
+        .from(projects)
+        .where(and(base, isNotNull(projects.deletedAt)))
+        .get();
+      if (deleted) {
+        throw new NotFoundError(`Project "${id}" is in the trash. Restore it via POST /api/trash/projects/${id}/restore first.`);
+      }
+    }
+    throw new NotFoundError(`Project "${id}" not found. Use GET /api/projects to see existing projects.`);
+  }
   return row;
 }
 
-function getPartRows(db: AppDb, projectId: string): Array<{ part: typeof projectParts.$inferSelect; chart: ChartRow }> {
+function assertProjectVersion(row: ProjectRow, expectedVersion?: number) {
+  if (expectedVersion === undefined) throw new PreconditionRequiredError();
+  if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
+    throw new ChartError('expectedVersion / If-Match must be a positive integer.');
+  }
+  if (row.version === expectedVersion) return;
+  throw new VersionConflictError(
+    `Version conflict: expected v${expectedVersion} but project "${row.id}" is at v${row.version}.`,
+    {
+      expectedVersion,
+      currentVersion: row.version,
+      diff: { title: row.title, version: row.version },
+      latestMeta: { version: row.version, updatedAt: row.updatedAt },
+    },
+  );
+}
+
+function getPartRows(db: AppDb, projectId: string, includeDeletedCharts = false): Array<{ part: typeof projectParts.$inferSelect; chart: ChartRow }> {
+  const where = includeDeletedCharts
+    ? eq(projectParts.projectId, projectId)
+    : and(eq(projectParts.projectId, projectId), isNull(charts.deletedAt));
   return db
     .select({ part: projectParts, chart: charts })
     .from(projectParts)
     .innerJoin(charts, eq(projectParts.chartId, charts.id))
-    .where(eq(projectParts.projectId, projectId))
+    .where(where)
     .orderBy(asc(projectParts.sortOrder), asc(projectParts.chartId))
     .all();
 }
@@ -364,7 +397,9 @@ function prepareParts(
     }
     if (typeof part.chartId === 'string' && part.chartId.trim()) {
       const chartId = part.chartId.trim();
-      const chartWhere = ownerId === undefined ? eq(charts.id, chartId) : and(eq(charts.id, chartId), eq(charts.ownerId, ownerId));
+      const chartWhere = ownerId === undefined
+        ? and(eq(charts.id, chartId), isNull(charts.deletedAt))
+        : and(eq(charts.id, chartId), eq(charts.ownerId, ownerId), isNull(charts.deletedAt));
       const row = db.select().from(charts).where(chartWhere).get();
       if (!row) throw new NotFoundError(`Chart "${chartId}" not found.`);
       ensureChartUnattached(db, chartId);
@@ -410,6 +445,7 @@ export function createProject(db: AppDb, input: CreateProjectRequest, ownerId?: 
     sourceHeight,
     gauge,
     version: 1,
+    deletedAt: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -491,8 +527,9 @@ export function listProjects(db: AppDb, ownerId?: string): Array<{
   createdAt: string;
   updatedAt: string;
 }> {
-  const query = db.select().from(projects);
-  return (ownerId === undefined ? query : query.where(eq(projects.ownerId, ownerId)))
+  const ownerWhere = ownerId === undefined ? undefined : eq(projects.ownerId, ownerId);
+  const where = ownerWhere ? and(ownerWhere, isNull(projects.deletedAt)) : isNull(projects.deletedAt);
+  return db.select().from(projects).where(where)
     .orderBy(desc(projects.updatedAt))
     .all()
     .map((row) => {
@@ -517,16 +554,24 @@ export function listProjects(db: AppDb, ownerId?: string): Array<{
     });
 }
 
-export function patchProject(db: AppDb, id: string, patch: { title?: string; gauge?: unknown }, ownerId?: string): ProjectView {
+export function patchProject(
+  db: AppDb,
+  id: string,
+  patch: { title?: string; gauge?: unknown },
+  ownerId?: string,
+  meta?: MutationMeta,
+): ProjectView {
   const row = requireProjectRow(db, id, ownerId);
+  assertProjectVersion(row, meta?.expectedVersion);
   const nextTitle = patch.title === undefined ? row.title : String(patch.title).trim().slice(0, 120);
   if (!nextTitle) throw new ChartError('Title cannot be empty.');
   const nextGauge = 'gauge' in patch ? normalizeGauge(patch.gauge) : (row.gauge ?? null);
   const now = new Date().toISOString();
-  db.update(projects)
+  const res = db.update(projects)
     .set({ title: nextTitle, gauge: nextGauge, version: row.version + 1, updatedAt: now })
-    .where(eq(projects.id, id))
-    .run();
+    .where(and(eq(projects.id, id), eq(projects.version, meta!.expectedVersion!)))
+    .returning().all();
+  if (res.length === 0) assertProjectVersion(requireProjectRow(db, id, ownerId, true), meta?.expectedVersion);
   return getProject(db, id, ownerId);
 }
 
@@ -535,21 +580,89 @@ export function deleteProject(
   id: string,
   opts: { keepCharts?: boolean } = {},
   ownerId?: string,
+  meta?: MutationMeta,
 ): { ok: true; id: string; deletedCharts: string[] } {
   const row = requireProjectRow(db, id, ownerId);
+  assertProjectVersion(row, meta?.expectedVersion);
   const partRows = getPartRows(db, id);
   const chartIds = partRows.map((p) => p.chart.id);
+  const now = new Date().toISOString();
   db.transaction((tx) => {
-    tx.delete(projects).where(eq(projects.id, id)).run();
-    if (!opts.keepCharts) {
-      for (const chartId of chartIds) tx.delete(charts).where(eq(charts.id, chartId)).run();
+    const res = tx.update(projects)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(and(eq(projects.id, id), eq(projects.version, meta!.expectedVersion!)))
+      .returning().all();
+    if (res.length === 0) assertProjectVersion(requireProjectRow(db, id, ownerId, true), meta?.expectedVersion);
+    if (opts.keepCharts) {
+      tx.delete(projectParts).where(eq(projectParts.projectId, id)).run();
+    } else {
+      for (const chartId of chartIds) {
+        tx.update(charts).set({ deletedAt: now, updatedAt: now }).where(eq(charts.id, chartId)).run();
+      }
     }
   });
   return { ok: true, id: row.id, deletedCharts: opts.keepCharts ? [] : chartIds };
 }
 
-export function addProjectPart(db: AppDb, projectId: string, input: ProjectPartInput, ownerId?: string): ProjectView {
+export function listTrashProjects(db: AppDb, ownerId?: string) {
+  const ownerWhere = ownerId === undefined ? undefined : eq(projects.ownerId, ownerId);
+  const where = ownerWhere ? and(ownerWhere, isNotNull(projects.deletedAt)) : isNotNull(projects.deletedAt);
+  return db
+    .select()
+    .from(projects)
+    .where(where)
+    .orderBy(desc(projects.deletedAt))
+    .all()
+    .map((row) => {
+      const parts = getPartRows(db, row.id, true);
+      return {
+        id: row.id,
+        title: row.title,
+        craft: row.craft as CraftId,
+        version: row.version,
+        partCount: parts.length,
+        chartIds: parts.map((p) => p.chart.id),
+        deletedAt: row.deletedAt,
+        updatedAt: row.updatedAt,
+      };
+    });
+}
+
+export function restoreDeletedProject(db: AppDb, id: string, ownerId?: string): ProjectView {
+  const row = requireProjectRow(db, id, ownerId, true);
+  if (!row.deletedAt) throw new ChartError(`Project "${id}" is not in the trash.`);
+  const now = new Date().toISOString();
+  db.transaction((tx) => {
+    tx.update(projects).set({ deletedAt: null, version: row.version + 1, updatedAt: now }).where(eq(projects.id, id)).run();
+    const parts = tx.select().from(projectParts).where(eq(projectParts.projectId, id)).all();
+    for (const part of parts) {
+      tx.update(charts).set({ deletedAt: null, updatedAt: now }).where(eq(charts.id, part.chartId)).run();
+    }
+  });
+  return getProject(db, id, ownerId);
+}
+
+export function purgeDeletedProject(db: AppDb, id: string, ownerId?: string): { ok: true; id: string } {
+  const row = requireProjectRow(db, id, ownerId, true);
+  if (!row.deletedAt) throw new ChartError(`Project "${id}" must be moved to trash before it can be permanently deleted.`);
+  const partRows = getPartRows(db, id, true);
+  const chartIds = partRows.map((p) => p.chart.id);
+  db.transaction((tx) => {
+    for (const chartId of chartIds) tx.delete(charts).where(eq(charts.id, chartId)).run();
+    tx.delete(projects).where(eq(projects.id, id)).run();
+  });
+  return { ok: true, id };
+}
+
+export function addProjectPart(
+  db: AppDb,
+  projectId: string,
+  input: ProjectPartInput,
+  ownerId?: string,
+  meta?: MutationMeta,
+): ProjectView {
   const project = requireProjectRow(db, projectId, ownerId);
+  assertProjectVersion(project, meta?.expectedVersion);
   const existing = getPartRows(db, projectId);
   const bottom = existing.reduce((max, p) => Math.max(max, p.part.y + p.part.height), 0);
   const prepared = prepareParts(
@@ -603,10 +716,11 @@ export function addProjectPart(db: AppDb, projectId: string, input: ProjectPartI
         createdAt: now,
       })
       .run();
-    tx.update(projects)
+    const res = tx.update(projects)
       .set({ version: project.version + 1, updatedAt: now })
-      .where(eq(projects.id, projectId))
-      .run();
+      .where(and(eq(projects.id, projectId), eq(projects.version, meta!.expectedVersion!)))
+      .returning().all();
+    if (res.length === 0) assertProjectVersion(requireProjectRow(db, projectId, ownerId, true), meta?.expectedVersion);
   });
   return getProject(db, projectId, ownerId);
 }
@@ -617,8 +731,10 @@ export function patchProjectPart(
   chartId: string,
   patch: { label?: string; placement?: PlacementInput },
   ownerId?: string,
+  meta?: MutationMeta,
 ): ProjectView {
   const project = requireProjectRow(db, projectId, ownerId);
+  assertProjectVersion(project, meta?.expectedVersion);
   const existing = getPartRows(db, projectId).find((p) => p.part.chartId === chartId);
   if (!existing) throw new NotFoundError(`Part "${chartId}" was not found in project "${projectId}".`);
   const part = existing.part;
@@ -651,10 +767,11 @@ export function patchProjectPart(
       .set({ label, x: placement.x, y: placement.y, width: placement.width, height: placement.height })
       .where(eq(projectParts.chartId, chartId))
       .run();
-    tx.update(projects)
+    const res = tx.update(projects)
       .set({ version: project.version + 1, updatedAt: now })
-      .where(eq(projects.id, projectId))
-      .run();
+      .where(and(eq(projects.id, projectId), eq(projects.version, meta!.expectedVersion!)))
+      .returning().all();
+    if (res.length === 0) assertProjectVersion(requireProjectRow(db, projectId, ownerId, true), meta?.expectedVersion);
   });
   return getProject(db, projectId, ownerId);
 }
@@ -665,18 +782,21 @@ export function removeProjectPart(
   chartId: string,
   opts: { deleteChart?: boolean } = {},
   ownerId?: string,
+  meta?: MutationMeta,
 ): ProjectView {
   const project = requireProjectRow(db, projectId, ownerId);
+  assertProjectVersion(project, meta?.expectedVersion);
   const existing = getPartRows(db, projectId).find((p) => p.part.chartId === chartId);
   if (!existing) throw new NotFoundError(`Part "${chartId}" was not found in project "${projectId}".`);
   const now = new Date().toISOString();
   db.transaction((tx) => {
     tx.delete(projectParts).where(eq(projectParts.chartId, chartId)).run();
-    if (opts.deleteChart) tx.delete(charts).where(eq(charts.id, chartId)).run();
-    tx.update(projects)
+    if (opts.deleteChart) tx.update(charts).set({ deletedAt: now, updatedAt: now }).where(eq(charts.id, chartId)).run();
+    const res = tx.update(projects)
       .set({ version: project.version + 1, updatedAt: now })
-      .where(eq(projects.id, projectId))
-      .run();
+      .where(and(eq(projects.id, projectId), eq(projects.version, meta!.expectedVersion!)))
+      .returning().all();
+    if (res.length === 0) assertProjectVersion(requireProjectRow(db, projectId, ownerId, true), meta?.expectedVersion);
   });
   return getProject(db, projectId, ownerId);
 }
@@ -698,8 +818,10 @@ export function applyProjectOps(
   rawOps: unknown[],
   note?: string,
   ownerId?: string,
+  meta?: MutationMeta,
 ): ProjectOpResult {
   const project = requireProjectRow(db, projectId, ownerId);
+  assertProjectVersion(project, meta?.expectedVersion);
   if (!Array.isArray(rawOps) || rawOps.length === 0) {
     throw new ChartError('"ops" must be a non-empty array of chart ops, each with a "part" selector (chart id or part label).');
   }
@@ -795,10 +917,11 @@ export function applyProjectOps(
         })
         .run();
     }
-    tx.update(projects)
+    const res = tx.update(projects)
       .set({ version: project.version + 1, updatedAt: now })
-      .where(eq(projects.id, projectId))
-      .run();
+      .where(and(eq(projects.id, projectId), eq(projects.version, meta!.expectedVersion!)))
+      .returning().all();
+    if (res.length === 0) assertProjectVersion(requireProjectRow(db, projectId, ownerId, true), meta?.expectedVersion);
   });
 
   return {

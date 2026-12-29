@@ -325,14 +325,18 @@ export function QuickEditMotifModal({
     setError(null);
     setSavingMode('source');
     try {
-      const updated = await api.replaceState(source.id, {
-        width,
-        height,
-        cells,
-        palette: palette.map((c) => ({ id: c.id, name: c.name, hex: c.hex, symbol: c.symbol, ...(c.stitch ? { stitch: c.stitch } : {}) })),
-        note: 'Quick edit in Garment Studio',
-        gauge: source.gauge ?? null,
-      });
+      const updated = await api.replaceState(
+        source.id,
+        {
+          width,
+          height,
+          cells,
+          palette: palette.map((c) => ({ id: c.id, name: c.name, hex: c.hex, symbol: c.symbol, ...(c.stitch ? { stitch: c.stitch } : {}) })),
+          note: 'Quick edit in Garment Studio',
+          gauge: source.gauge ?? null,
+        },
+        source.version,
+      );
       onSavedSource(updated);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not update source chart.');

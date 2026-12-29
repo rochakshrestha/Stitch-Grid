@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import sharp from 'sharp';
 import { createApi, type Api } from '../src/app.ts';
-import { cookieForNewUser } from './auth-helper.ts';
+import { autoVersionHeader, cookieForNewUser } from './auth-helper.ts';
 
 let api: Api;
 let authCookie = '';
@@ -9,6 +9,8 @@ let authCookie = '';
 async function call(method: string, path: string, body?: unknown) {
   const headers: Record<string, string> = { cookie: authCookie };
   if (body !== undefined) headers['content-type'] = 'application/json';
+  const auto = await autoVersionHeader(api, method, path, headers, body);
+  if (auto) headers['if-match'] = auto;
   const res = await api.app.handle(
     new Request(`http://localhost${path}`, {
       method,
@@ -666,5 +668,269 @@ describe('chart layers API', () => {
     expect(restoredLegacy.json.layers).toHaveLength(1);
     expect(restoredLegacy.json.layers[0].id).toBe('base');
     expect(restoredLegacy.json.cells[0][0]).toBe(-1);
+  });
+});
+
+describe('concurrency guard, trash and live presence', () => {
+  async function raw(method: string, path: string, opts: { body?: unknown; headers?: Record<string, string> } = {}) {
+    const h: Record<string, string> = { cookie: authCookie, ...(opts.headers ?? {}) };
+    if (opts.body !== undefined) h['content-type'] = 'application/json';
+    const res = await api.app.handle(
+      new Request(`http://localhost${path}`, {
+        method,
+        headers: h,
+        body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      }),
+    );
+    const text = await res.text();
+    let json: any = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      /* not json */
+    }
+    return { status: res.status, headers: res.headers, json, text };
+  }
+
+  test('mutations require a version guard and stale versions return 409 with diff', async () => {
+    const created = await call('POST', '/api/charts', { title: 'Guard test', craft: 'pixel', width: 4, height: 4 });
+    const id = created.json.id;
+
+    const missing = await raw('POST', `/api/charts/${id}/ops`, { body: { ops: [{ type: 'set', cells: [[1, 1, 'red']] }] } });
+    expect(missing.status).toBe(428);
+    expect(missing.json.code).toBe('PRECONDITION_REQUIRED');
+
+    const ok = await raw('POST', `/api/charts/${id}/ops`, {
+      headers: { 'if-match': '"1"' },
+      body: { ops: [{ type: 'set', cells: [[1, 1, 'red']] }] },
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.json.chart.version).toBe(2);
+
+    const stale = await raw('POST', `/api/charts/${id}/ops`, {
+      headers: { 'if-match': '"1"' },
+      body: { ops: [{ type: 'set', cells: [[2, 2, 'blue']] }] },
+    });
+    expect(stale.status).toBe(409);
+    expect(stale.json.code).toBe('VERSION_CONFLICT');
+    expect(stale.json.currentVersion).toBe(2);
+    expect(stale.json.expectedVersion).toBe(1);
+    expect(stale.json.latestMeta.version).toBe(2);
+
+    // chart content was not mutated by the stale request
+    const check = await raw('GET', `/api/charts/${id}`);
+    expect(check.json.version).toBe(2);
+    expect(check.json.cells[1][1]).toBe(-1);
+
+    // other guarded mutations also require the header
+    expect((await raw('PATCH', `/api/charts/${id}`, { body: { title: 'No guard' } })).status).toBe(428);
+    expect((await raw('PUT', `/api/charts/${id}/state`, { body: { cells: [[-1, -1, -1, -1]] } })).status).toBe(428);
+    expect((await raw('DELETE', `/api/charts/${id}`)).status).toBe(428);
+    expect((await raw('POST', `/api/charts/${id}/restore/1`)).status).toBe(428);
+
+    // stale metadata patch also conflicts
+    const stalePatch = await raw('PATCH', `/api/charts/${id}`, {
+      headers: { 'if-match': '"1"' },
+      body: { title: 'Stale title' },
+    });
+    expect(stalePatch.status).toBe(409);
+  });
+
+  test('delete moves charts/projects to trash; restore and purge work', async () => {
+    const created = await call('POST', '/api/charts', { title: 'Trash me', craft: 'pixel', width: 3, height: 3 });
+    const id = created.json.id;
+    const del = await call('DELETE', `/api/charts/${id}`);
+    expect(del.status).toBe(200);
+    expect(del.json.trashed).toBe(true);
+    expect((await call('GET', `/api/charts/${id}`)).status).toBe(404);
+    const list = await call('GET', '/api/charts');
+    expect(list.json.charts.some((c: any) => c.id === id)).toBe(false);
+    const trash = await call('GET', '/api/trash');
+    expect(trash.json.charts.some((c: any) => c.id === id)).toBe(true);
+
+    const restored = await call('POST', `/api/trash/charts/${id}/restore`);
+    expect(restored.status).toBe(200);
+    expect((await call('GET', `/api/charts/${id}`)).status).toBe(200);
+
+    await call('DELETE', `/api/charts/${id}`);
+    const purge = await call('DELETE', `/api/trash/charts/${id}`);
+    expect(purge.status).toBe(200);
+    const trash2 = await call('GET', '/api/trash');
+    expect(trash2.json.charts.some((c: any) => c.id === id)).toBe(false);
+    expect((await call('GET', `/api/charts/${id}`)).status).toBe(404);
+
+    // project soft delete + restore
+    const proj = await call('POST', '/api/projects', {
+      title: 'Trash project',
+      parts: [{ label: 'Body', chart: { title: 'Body', craft: 'pixel', width: 3, height: 3 } }],
+    });
+    const projectId = proj.json.id;
+    const partId = proj.json.parts[0].chartId;
+    const delProj = await call('DELETE', `/api/projects/${projectId}`);
+    expect(delProj.status).toBe(200);
+    expect(delProj.json.trashed).toBe(true);
+    expect((await call('GET', `/api/projects/${projectId}`)).status).toBe(404);
+    expect((await call('GET', `/api/charts/${partId}`)).status).toBe(404);
+    const restoreProj = await call('POST', `/api/trash/projects/${projectId}/restore`);
+    expect(restoreProj.status).toBe(200);
+    expect((await call('GET', `/api/projects/${projectId}`)).status).toBe(200);
+    expect((await call('GET', `/api/charts/${partId}`)).status).toBe(200);
+  });
+
+  test('SSE stream starts with hello and presence heartbeat is listed', async () => {
+    const created = await call('POST', '/api/charts', { title: 'Live test', craft: 'pixel', width: 3, height: 3 });
+    const id = created.json.id;
+    const presence = await call('POST', `/api/charts/${id}/presence`, { clientId: 'tab-1', name: 'Web editor' });
+    expect(presence.status).toBe(200);
+    expect(presence.json.participants.some((p: any) => p.id === 'tab-1')).toBe(true);
+
+    const res = await api.app.handle(new Request(`http://localhost/api/charts/${id}/events`, { headers: { cookie: authCookie } }));
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('text/event-stream');
+    const reader = res.body!.getReader();
+    const first = await reader.read();
+    const chunk = new TextDecoder().decode(first.value);
+    expect(chunk).toContain('event: hello');
+    expect(chunk).toContain('"presence"');
+    await reader.cancel();
+  });
+});
+
+describe('draft branches (visual merge workflow)', () => {
+  async function raw(method: string, path: string, opts: { body?: unknown; headers?: Record<string, string> } = {}) {
+    const h: Record<string, string> = { cookie: authCookie, ...(opts.headers ?? {}) };
+    if (opts.body !== undefined) h['content-type'] = 'application/json';
+    const res = await api.app.handle(
+      new Request(`http://localhost${path}`, {
+        method,
+        headers: h,
+        body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+      }),
+    );
+    const buf = await res.arrayBuffer();
+    const text = new TextDecoder().decode(buf);
+    let json: any = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      /* not json */
+    }
+    return { status: res.status, headers: res.headers, json, text, bytes: new Uint8Array(buf) };
+  }
+
+  test('create, edit, diff, render, merge, and discard a draft', async () => {
+    const created = await raw('POST', '/api/charts', {
+      body: { title: 'Draft target', craft: 'pixel', width: 4, height: 4 },
+    });
+    const chartId = created.json.id;
+
+    // Agent branches from chart v1
+    const draft = await raw('POST', `/api/charts/${chartId}/drafts`, { body: { name: 'Agent redesign' } });
+    expect(draft.status).toBe(201);
+    expect(draft.json.version).toBe(1);
+    expect(draft.json.baseVersion).toBe(1);
+    expect(draft.json.status).toBe('open');
+    const draftId = draft.json.id;
+
+    // Edit draft with version guard
+    const edited = await raw('POST', `/api/drafts/${draftId}/ops`, {
+      body: { expectedVersion: 1, ops: [{ type: 'set', cells: [[1, 1, 'red'], [2, 2, 'blue']] }], note: 'agent edit' },
+    });
+    expect(edited.status).toBe(200);
+    expect(edited.json.draft.version).toBe(2);
+    expect(edited.json.applied).toBe(1);
+
+    // Missing/stale draft guard
+    expect((await raw('POST', `/api/drafts/${draftId}/ops`, { body: { ops: [{ type: 'set', cells: [[1, 2, 'green']] }] } })).status).toBe(428);
+    const staleDraft = await raw('POST', `/api/drafts/${draftId}/ops`, {
+      body: { expectedVersion: 1, ops: [{ type: 'set', cells: [[1, 2, 'green']] }] },
+    });
+    expect(staleDraft.status).toBe(409);
+
+    // Live chart is untouched
+    const live = await raw('GET', `/api/charts/${chartId}`);
+    expect(live.json.version).toBe(1);
+    expect(live.json.cells[0][0]).toBe(-1);
+
+    // Diff + render preview
+    const diff = await raw('GET', `/api/drafts/${draftId}/diff`);
+    expect(diff.status).toBe(200);
+    expect(diff.json.diff.changedCellsCount).toBe(2);
+    const baseDiff = await raw('GET', `/api/drafts/${draftId}/diff?against=base`);
+    expect(baseDiff.json.diff.changedCellsCount).toBe(2);
+    const render = await raw('GET', `/api/drafts/${draftId}/render?cellSize=12&grid=0&numbers=0&legend=0`);
+    expect(render.status).toBe(200);
+    expect(render.headers.get('content-type')).toBe('image/png');
+    expect(Array.from(render.bytes.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+    // List drafts
+    const list = await raw('GET', `/api/charts/${chartId}/drafts`);
+    expect(list.json.drafts.some((d: any) => d.id === draftId)).toBe(true);
+
+    // Stale draft/chart merge guards
+    const staleChartMerge = await raw('POST', `/api/drafts/${draftId}/merge`, {
+      body: { draftVersion: 2, chartVersion: 99 },
+    });
+    expect(staleChartMerge.status).toBe(409);
+    const staleDraftMerge = await raw('POST', `/api/drafts/${draftId}/merge`, {
+      body: { draftVersion: 1, chartVersion: 1 },
+    });
+    expect(staleDraftMerge.status).toBe(409);
+
+    // Merge succeeds as new chart version
+    const merged = await raw('POST', `/api/drafts/${draftId}/merge`, {
+      body: { draftVersion: 2, chartVersion: 1, note: 'Approved draft' },
+    });
+    expect(merged.status).toBe(200);
+    expect(merged.json.chart.version).toBe(2);
+    expect(merged.json.chart.cells[0][0]).toBe(merged.json.chart.palette.findIndex((c: any) => c.id === 'red'));
+    expect(merged.json.draft.status).toBe('merged');
+    expect(merged.json.draft.mergedVersion).toBe(2);
+
+    const versions = await raw('GET', `/api/charts/${chartId}/versions`);
+    expect(versions.json.versions[0].note).toBe('Approved draft');
+
+    // Discard another draft
+    const draft2 = await raw('POST', `/api/charts/${chartId}/drafts`, { body: { name: 'Throwaway' } });
+    expect(draft2.status).toBe(201);
+    expect((await raw('DELETE', `/api/drafts/${draft2.json.id}`)).status).toBe(200);
+    expect((await raw('GET', `/api/drafts/${draft2.json.id}`)).status).toBe(404);
+    const open = await raw('GET', `/api/charts/${chartId}/drafts`);
+    expect(open.json.drafts.some((d: any) => d.id === draft2.json.id)).toBe(false);
+  });
+
+  test('merge detects concurrent chart changes and reviews latest diff', async () => {
+    const created = await raw('POST', '/api/charts', { body: { title: 'Concurrent draft', craft: 'pixel', width: 4, height: 4 } });
+    const chartId = created.json.id;
+    const draft = await raw('POST', `/api/charts/${chartId}/drafts`, { body: { name: 'Parallel work' } });
+    const draftId = draft.json.id;
+    await raw('POST', `/api/drafts/${draftId}/ops`, {
+      body: { expectedVersion: 1, ops: [{ type: 'set', cells: [[1, 1, 'red']] }] },
+    });
+    // User edits the live chart concurrently (v1 → v2)
+    const liveEdit = await raw('POST', `/api/charts/${chartId}/ops`, {
+      headers: { 'if-match': '"1"' },
+      body: { ops: [{ type: 'set', cells: [[2, 2, 'blue']] }] },
+    });
+    expect(liveEdit.status).toBe(200);
+    expect(liveEdit.json.chart.version).toBe(2);
+
+    // Merge with pre-edit chartVersion fails, draft remains open
+    const stale = await raw('POST', `/api/drafts/${draftId}/merge`, {
+      body: { draftVersion: 2, chartVersion: 1 },
+    });
+    expect(stale.status).toBe(409);
+    const afterFail = await raw('GET', `/api/drafts/${draftId}`);
+    expect(afterFail.json.status).toBe('open');
+
+    // Review updated diff (against current v2) then merge with chartVersion 2
+    const diff = await raw('GET', `/api/drafts/${draftId}/diff`);
+    expect(diff.json.currentChartVersion).toBe(2);
+    expect(diff.json.diff.changedCellsCount).toBeGreaterThan(0);
+    const merged = await raw('POST', `/api/drafts/${draftId}/merge`, {
+      body: { draftVersion: 2, chartVersion: 2 },
+    });
+    expect(merged.status).toBe(200);
+    expect(merged.json.chart.version).toBe(3);
   });
 });

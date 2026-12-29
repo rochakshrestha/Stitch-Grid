@@ -40,6 +40,7 @@ It is automatically built and pushed by `.github/workflows/docker-publish.yml` w
 | `STITCHGRID_INVITE_CODE` | *(empty)* | Optional invite code required to register |
 | `STITCHGRID_MAX_VERSIONS` | `100` | Version history snapshots kept per chart (`0` disables pruning) |
 | `STITCHGRID_FROM_EMAIL` | *(empty)* | Sender address for password reset emails (e.g., `StitchGrid <noreply@yourdomain.com>`) |
+| `STITCHGRID_API_KEY_RATE_LIMIT` | `240` | Max requests/min per API key |
 | `STITCHGRID_PUBLIC_URL` | *(empty)* | Public site URL used in reset links (e.g., `https://your-domain.example`) |
 | `BREVO_API_KEY` | *(empty)* | Optional (1st priority): Brevo HTTP API key for password reset emails |
 | `SMTP_HOST` | *(empty)* | Optional (2nd priority): generic SMTP server (`SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`) |

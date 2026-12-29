@@ -16,7 +16,7 @@ import {
 } from '@stitchgrid/core';
 import type { AppDb } from './db/client.ts';
 import { garments, type GarmentRow } from './db/schema.ts';
-import { NotFoundError, VersionConflictError, getChart, getGarmentLayout } from './charts.ts';
+import { NotFoundError, PreconditionRequiredError, VersionConflictError, getChart, getGarmentLayout } from './charts.ts';
 
 export class GarmentValidationError extends Error {
   status = 400;
@@ -151,26 +151,25 @@ export function updateGarment(
 ): VersionedGarmentRecord {
   const existing = requireGarmentRow(db, id, ownerId);
   const currentVersion = existing.version ?? 1;
-  if (patch.expectedVersion !== undefined) {
-    if (!Number.isInteger(patch.expectedVersion) || patch.expectedVersion < 1) {
-      throw new ChartError('expectedVersion / If-Match must be a positive integer.');
-    }
-    if (patch.expectedVersion !== currentVersion) {
-      throw new VersionConflictError(
-        `Version conflict: expected v${patch.expectedVersion} but garment "${id}" is at v${currentVersion}.`,
-        {
-          expectedVersion: patch.expectedVersion,
-          currentVersion,
-          diff: {
-            garment: existing.state.garment,
-            motifCount: existing.state.motifs?.length ?? 0,
-            stripeCount: existing.state.stripes?.length ?? 0,
-            title: existing.title,
-          },
-          latestMeta: { version: currentVersion, updatedAt: existing.updatedAt },
+  if (patch.expectedVersion === undefined) throw new PreconditionRequiredError();
+  if (!Number.isInteger(patch.expectedVersion) || patch.expectedVersion < 1) {
+    throw new ChartError('expectedVersion / If-Match must be a positive integer.');
+  }
+  if (patch.expectedVersion !== currentVersion) {
+    throw new VersionConflictError(
+      `Version conflict: expected v${patch.expectedVersion} but garment "${id}" is at v${currentVersion}.`,
+      {
+        expectedVersion: patch.expectedVersion,
+        currentVersion,
+        diff: {
+          garment: existing.state.garment,
+          motifCount: existing.state.motifs?.length ?? 0,
+          stripeCount: existing.state.stripes?.length ?? 0,
+          title: existing.title,
         },
-      );
-    }
+        latestMeta: { version: currentVersion, updatedAt: existing.updatedAt },
+      },
+    );
   }
   const nextTitle =
     patch.title !== undefined
@@ -186,10 +185,27 @@ export function updateGarment(
       : normalizeGarmentLayout(existing.state);
   const nextVersion = currentVersion + 1;
   const now = new Date().toISOString();
-  db.update(garments)
+  const res = db.update(garments)
     .set({ title: nextTitle, state: nextState, version: nextVersion, updatedAt: now })
-    .where(eq(garments.id, id))
-    .run();
+    .where(and(eq(garments.id, id), eq(garments.version, patch.expectedVersion)))
+    .returning().all();
+  if (res.length === 0) {
+    const latest = requireGarmentRow(db, id, ownerId);
+    throw new VersionConflictError(
+      `Version conflict: expected v${patch.expectedVersion} but garment "${id}" is at v${latest.version}.`,
+      {
+        expectedVersion: patch.expectedVersion,
+        currentVersion: latest.version,
+        diff: {
+          garment: latest.state.garment,
+          motifCount: latest.state.motifs?.length ?? 0,
+          stripeCount: latest.state.stripes?.length ?? 0,
+          title: latest.title,
+        },
+        latestMeta: { version: latest.version, updatedAt: latest.updatedAt },
+      },
+    );
+  }
   return {
     id: existing.id,
     title: nextTitle,
@@ -219,9 +235,21 @@ export function duplicateGarment(db: AppDb, id: string, ownerId?: string): Versi
   return toRecord(row);
 }
 
-export function deleteGarment(db: AppDb, id: string, ownerId?: string): { ok: true; id: string } {
-  requireGarmentRow(db, id, ownerId);
-  db.delete(garments).where(eq(garments.id, id)).run();
+export function deleteGarment(db: AppDb, id: string, ownerId?: string, expectedVersion?: number): { ok: true; id: string } {
+  const existing = requireGarmentRow(db, id, ownerId);
+  if (expectedVersion === undefined) throw new PreconditionRequiredError();
+  if (expectedVersion !== existing.version) {
+    throw new VersionConflictError(
+      `Version conflict: expected v${expectedVersion} but garment "${id}" is at v${existing.version}.`,
+      {
+        expectedVersion,
+        currentVersion: existing.version,
+        diff: { garment: existing.state.garment, title: existing.title },
+        latestMeta: { version: existing.version, updatedAt: existing.updatedAt },
+      },
+    );
+  }
+  db.delete(garments).where(and(eq(garments.id, id), eq(garments.version, expectedVersion))).run();
   return { ok: true, id };
 }
 

@@ -14,6 +14,7 @@ import {
   LogOut,
   Menu,
   Plus,
+  RotateCcw,
   Search,
   Settings,
   Shirt,
@@ -25,6 +26,7 @@ import {
 import type { CraftId, GarmentType } from '@stitchgrid/core';
 import { Brand } from '@/components/Brand';
 import { AccountSettingsDialog } from '@/components/AccountSettingsDialog';
+import { DevicePairDialog } from '@/components/DevicePairDialog';
 import { PixelBirdArt } from '@/components/PixelBirdArt';
 import { CreateChartPanel, type CreateChartMode } from '@/components/CreateChartPanel';
 import { McpSetup, ToolChips } from '@/components/McpSetup';
@@ -44,6 +46,21 @@ function HomePage() {
   const queryClient = useQueryClient();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [pairCode, setPairCode] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    return new URLSearchParams(window.location.search).get('pair') ?? '';
+  });
+  const closePairDialog = () => {
+    setPairCode('');
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('pair');
+      window.history.replaceState({}, '', url.toString());
+    } catch {
+      /* ignore */
+    }
+  };
   const [signingOut, setSigningOut] = useState(false);
   const [chartSearch, setChartSearch] = useState('');
   const [chartCraft, setChartCraft] = useState<'all' | CraftId>('all');
@@ -64,6 +81,16 @@ function HomePage() {
   const projects = projectsQuery.data?.projects ?? [];
   const garmentsQuery = useQuery({ queryKey: ['garments'], queryFn: api.listGarments });
   const garments = garmentsQuery.data?.garments ?? [];
+  const trashQuery = useQuery({ queryKey: ['trash'], queryFn: api.listTrash, enabled: trashOpen });
+  const invalidateTrash = () => {
+    void queryClient.invalidateQueries({ queryKey: ['trash'] });
+    void queryClient.invalidateQueries({ queryKey: ['charts'] });
+    void queryClient.invalidateQueries({ queryKey: ['projects'] });
+  };
+  const restoreChartMut = useMutation({ mutationFn: (id: string) => api.restoreTrashChart(id), onSuccess: invalidateTrash });
+  const purgeChartMut = useMutation({ mutationFn: (id: string) => api.purgeTrashChart(id), onSuccess: invalidateTrash });
+  const restoreProjectMut = useMutation({ mutationFn: (id: string) => api.restoreTrashProject(id), onSuccess: invalidateTrash });
+  const purgeProjectMut = useMutation({ mutationFn: (id: string) => api.purgeTrashProject(id), onSuccess: invalidateTrash });
 
   const createGarmentMut = useMutation({
     mutationFn: (garment: GarmentType) => api.createGarment({ garment }),
@@ -82,7 +109,7 @@ function HomePage() {
   });
 
   const deleteGarmentMut = useMutation({
-    mutationFn: (id: string) => api.deleteGarment(id),
+    mutationFn: (input: { id: string; version: number }) => api.deleteGarment(input.id, input.version),
     onSuccess: () => {
       setConfirmDeleteGarmentId(null);
       void queryClient.invalidateQueries({ queryKey: ['garments'] });
@@ -154,6 +181,15 @@ function HomePage() {
           <div className="flex shrink-0 items-center gap-2">
             {authEnabled && (
               <div className="hidden items-center gap-1.5 md:flex">
+                <button
+                  type="button"
+                  onClick={() => setTrashOpen(true)}
+                  className="icon-btn"
+                  aria-label="Trash"
+                  title="Trash (deleted charts & projects)"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
                 <button
                   type="button"
                   onClick={() => setAccountOpen(true)}
@@ -264,6 +300,107 @@ function HomePage() {
         )}
       </header>
       {authEnabled && <AccountSettingsDialog open={accountOpen} onClose={() => setAccountOpen(false)} />}
+      <DevicePairDialog open={Boolean(pairCode)} code={pairCode} onClose={closePairDialog} />
+      {trashOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Trash"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setTrashOpen(false);
+          }}
+        >
+          <div className="animate-pop card w-full max-w-lg overflow-hidden">
+            <div className="flex items-center justify-between border-b border-line px-5 py-4">
+              <div>
+                <h2 className="font-display text-xl font-semibold text-ink">Trash</h2>
+                <p className="text-xs text-ink-soft">Deleted charts and projects stay recoverable until purged.</p>
+              </div>
+              <button type="button" onClick={() => setTrashOpen(false)} className="icon-btn" aria-label="Close trash">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="thin-scroll max-h-[65vh] space-y-4 overflow-y-auto p-5">
+              {(restoreChartMut.isError || purgeChartMut.isError || restoreProjectMut.isError || purgeProjectMut.isError) && (
+                <p role="alert" className="rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
+                  {((restoreChartMut.error || purgeChartMut.error || restoreProjectMut.error || purgeProjectMut.error) as Error)?.message || 'Trash action failed.'}
+                </p>
+              )}
+              {trashQuery.isPending ? (
+                <p className="flex items-center gap-2 py-6 text-xs text-ink-soft"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading trash…</p>
+              ) : trashQuery.isError ? (
+                <p className="text-xs text-coral-dark">Could not load trash.</p>
+              ) : (trashQuery.data?.charts.length ?? 0) + (trashQuery.data?.projects.length ?? 0) === 0 ? (
+                <p className="rounded-xl border border-dashed border-line-strong py-8 text-center text-xs text-ink-soft">Trash is empty.</p>
+              ) : (
+                <>
+                  {(trashQuery.data?.charts.length ?? 0) > 0 && (
+                    <div>
+                      <p className="mb-1.5 text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">Charts</p>
+                      <ul className="divide-y divide-line rounded-xl border border-line bg-white">
+                        {trashQuery.data!.charts.map((c) => (
+                          <li key={c.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-ink">{c.title}</p>
+                              <p className="text-[10.5px] text-ink-soft">{c.width}×{c.height} · deleted {c.deletedAt ? new Date(c.deletedAt).toLocaleDateString() : ''}</p>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <button type="button" onClick={() => restoreChartMut.mutate(c.id)} disabled={restoreChartMut.isPending} className="btn btn-outline px-2 py-1 text-[11px]">
+                                <RotateCcw className="h-3 w-3" /> Restore
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => { if (window.confirm(`Permanently delete "${c.title}"? This cannot be undone.`)) purgeChartMut.mutate(c.id); }}
+                                disabled={purgeChartMut.isPending}
+                                className="icon-btn text-coral-dark hover:bg-coral-soft"
+                                aria-label={`Permanently delete ${c.title}`}
+                                title="Delete forever"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {(trashQuery.data?.projects.length ?? 0) > 0 && (
+                    <div>
+                      <p className="mb-1.5 text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">Projects</p>
+                      <ul className="divide-y divide-line rounded-xl border border-line bg-white">
+                        {trashQuery.data!.projects.map((pr) => (
+                          <li key={pr.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-ink">{pr.title}</p>
+                              <p className="text-[10.5px] text-ink-soft">{pr.partCount} part{pr.partCount === 1 ? '' : 's'} · deleted {pr.deletedAt ? new Date(pr.deletedAt).toLocaleDateString() : ''}</p>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <button type="button" onClick={() => restoreProjectMut.mutate(pr.id)} disabled={restoreProjectMut.isPending} className="btn btn-outline px-2 py-1 text-[11px]">
+                                <RotateCcw className="h-3 w-3" /> Restore
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => { if (window.confirm(`Permanently delete project "${pr.title}" and its part charts? This cannot be undone.`)) purgeProjectMut.mutate(pr.id); }}
+                                disabled={purgeProjectMut.isPending}
+                                className="icon-btn text-coral-dark hover:bg-coral-soft"
+                                aria-label={`Permanently delete ${pr.title}`}
+                                title="Delete forever"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <main>
         {/* Hero */}
@@ -512,7 +649,7 @@ function HomePage() {
                             <button
                               type="button"
                               disabled={deleteGarmentMut.isPending}
-                              onClick={() => deleteGarmentMut.mutate(g.id)}
+                              onClick={() => deleteGarmentMut.mutate({ id: g.id, version: g.version })}
                               className="rounded bg-coral-dark px-2 py-1 font-semibold text-white hover:opacity-90 disabled:opacity-50"
                             >
                               Delete

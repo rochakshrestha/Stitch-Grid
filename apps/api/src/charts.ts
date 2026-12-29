@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import {
   BASE_LAYER_ID,
   ChartError,
@@ -35,13 +35,21 @@ import {
   type PaletteInputColor,
   type PatternSettings,
 } from '@stitchgrid/core';
-import { chartProgress, chartVersions, charts, garmentLayouts, type ChartRow } from './db/schema.ts';
+import { chartProgress, chartVersions, charts, garmentLayouts, projectParts, projects, type ChartRow } from './db/schema.ts';
 import type { AppDb } from './db/client.ts';
 
 export class NotFoundError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'NotFoundError';
+  }
+}
+
+export class PreconditionRequiredError extends Error {
+  status = 428;
+  constructor(message = 'If-Match header or expectedVersion is required for this mutation. Read the chart version first (ETag / GET /api/charts/:id) and send it back to avoid overwriting concurrent edits.') {
+    super(message);
+    this.name = 'PreconditionRequiredError';
   }
 }
 
@@ -90,8 +98,8 @@ function sanitizeLabel(value: string | null | undefined, maxLen = 80): string | 
   return trimmed || null;
 }
 
-function assertChartVersion(db: AppDb, row: ChartRow, expectedVersion?: number) {
-  if (expectedVersion === undefined) return;
+function assertChartVersion(db: Pick<AppDb, 'select'>, row: ChartRow, expectedVersion?: number) {
+  if (expectedVersion === undefined) throw new PreconditionRequiredError();
   if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
     throw new ChartError('expectedVersion / If-Match must be a positive integer.');
   }
@@ -223,15 +231,36 @@ function toDoc(row: ChartRow): ChartDoc {
   };
 }
 
-function getRow(db: AppDb, id: string, ownerId?: string): ChartRow | undefined {
-  const where = ownerId === undefined ? eq(charts.id, id) : and(eq(charts.id, id), eq(charts.ownerId, ownerId));
+function getRow(db: AppDb, id: string, ownerId?: string, includeDeleted = false): ChartRow | undefined {
+  const base = ownerId === undefined ? eq(charts.id, id) : and(eq(charts.id, id), eq(charts.ownerId, ownerId));
+  const where = includeDeleted ? base : and(base, isNull(charts.deletedAt));
   return db.select().from(charts).where(where).get();
 }
 
-function requireRow(db: AppDb, id: string, ownerId?: string): ChartRow {
-  const row = getRow(db, id, ownerId);
-  if (!row) throw new NotFoundError(`Chart "${id}" not found. Use list_charts / GET /api/charts to see existing chart ids.`);
+function requireRow(db: AppDb, id: string, ownerId?: string, includeDeleted = false): ChartRow {
+  const row = getRow(db, id, ownerId, includeDeleted);
+  if (!row) {
+    if (!includeDeleted) {
+      const deleted = getRow(db, id, ownerId, true);
+      if (deleted) {
+        throw new NotFoundError(`Chart "${id}" is in the trash. Restore it via POST /api/trash/charts/${id}/restore before editing.`);
+      }
+    }
+    throw new NotFoundError(`Chart "${id}" not found. Use list_charts / GET /api/charts to see existing chart ids.`);
+  }
   return row;
+}
+
+/** Bump the owning project's version when a part chart changes outside project ops. */
+function touchProjectForChart(tx: Pick<AppDb, 'select' | 'update'>, chartId: string, now: string) {
+  const part = tx.select().from(projectParts).where(eq(projectParts.chartId, chartId)).get();
+  if (!part) return;
+  const project = tx.select().from(projects).where(eq(projects.id, part.projectId)).get();
+  if (!project || project.deletedAt) return;
+  tx.update(projects)
+    .set({ version: project.version + 1, updatedAt: now })
+    .where(eq(projects.id, part.projectId))
+    .run();
 }
 
 export interface CreateChartRequest {
@@ -275,6 +304,7 @@ export function createChart(
     gauge,
     pattern,
     version: 1,
+    deletedAt: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -299,30 +329,42 @@ export function getChart(db: AppDb, id: string, ownerId?: string): ChartRecord {
   return toRecord(requireRow(db, id, ownerId));
 }
 
+function toSummary(row: ChartRow): ChartSummary & { deletedAt?: string | null } {
+  const stats = computeStats(toDoc(row));
+  const gauge = row.gauge ?? null;
+  return {
+    id: row.id,
+    title: row.title,
+    craft: row.craft as CraftId,
+    width: row.width,
+    height: row.height,
+    version: row.version,
+    stitches: stats.totalStitches,
+    colorsUsed: stats.colorsUsed,
+    gauge,
+    pattern: row.pattern ?? null,
+    finishedSize: finishedSizeForGrid(row.width, row.height, gauge),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
 export function listCharts(db: AppDb, ownerId?: string): ChartSummary[] {
-  const query = db.select().from(charts);
-  return (ownerId === undefined ? query : query.where(eq(charts.ownerId, ownerId)))
-    .orderBy(desc(charts.updatedAt))
+  const ownerWhere = ownerId === undefined ? undefined : eq(charts.ownerId, ownerId);
+  const where = ownerWhere ? and(ownerWhere, isNull(charts.deletedAt)) : isNull(charts.deletedAt);
+  return db.select().from(charts).where(where).orderBy(desc(charts.updatedAt)).all().map(toSummary);
+}
+
+export function listTrashCharts(db: AppDb, ownerId?: string) {
+  const ownerWhere = ownerId === undefined ? undefined : eq(charts.ownerId, ownerId);
+  const where = ownerWhere ? and(ownerWhere, isNotNull(charts.deletedAt)) : isNotNull(charts.deletedAt);
+  return db
+    .select()
+    .from(charts)
+    .where(where)
+    .orderBy(desc(charts.deletedAt))
     .all()
-    .map((row) => {
-      const stats = computeStats(toDoc(row));
-      const gauge = row.gauge ?? null;
-      return {
-        id: row.id,
-        title: row.title,
-        craft: row.craft as CraftId,
-        width: row.width,
-        height: row.height,
-        version: row.version,
-        stitches: stats.totalStitches,
-        colorsUsed: stats.colorsUsed,
-        gauge,
-        pattern: row.pattern ?? null,
-        finishedSize: finishedSizeForGrid(row.width, row.height, gauge),
-        createdAt: row.createdAt,
-        updatedAt: row.updatedAt,
-      };
-    });
+    .map((row) => ({ ...toSummary(row), deletedAt: row.deletedAt }));
 }
 
 export function patchChart(
@@ -348,15 +390,53 @@ export function patchChart(
     nextActiveLayerId = idValue;
   }
   const now = new Date().toISOString();
-  db.update(charts)
-    .set({ title: nextTitle, gauge: nextGauge, pattern: nextPattern, activeLayerId: nextActiveLayerId, updatedAt: now })
-    .where(eq(charts.id, id))
-    .run();
+  db.transaction((tx) => {
+    const res = tx.update(charts)
+      .set({ title: nextTitle, gauge: nextGauge, pattern: nextPattern, activeLayerId: nextActiveLayerId, updatedAt: now })
+      .where(meta?.expectedVersion !== undefined ? and(eq(charts.id, id), eq(charts.version, meta.expectedVersion)) : eq(charts.id, id))
+      .returning().all();
+    if (meta?.expectedVersion !== undefined && res.length === 0) {
+      const latest = tx.select().from(charts).where(eq(charts.id, id)).get()!;
+      assertChartVersion(tx, latest, meta.expectedVersion);
+    }
+    touchProjectForChart(tx, id, now);
+  });
   return toRecord({ ...row, title: nextTitle, gauge: nextGauge, pattern: nextPattern, activeLayerId: nextActiveLayerId, updatedAt: now });
 }
 
-export function deleteChart(db: AppDb, id: string, ownerId?: string): { ok: true; id: string } {
-  requireRow(db, id, ownerId);
+export function deleteChart(db: AppDb, id: string, ownerId?: string, meta?: MutationMeta): { ok: true; id: string } {
+  const row = requireRow(db, id, ownerId);
+  assertChartVersion(db, row, meta?.expectedVersion);
+  if (meta?.expectedVersion === undefined) throw new PreconditionRequiredError();
+  const now = new Date().toISOString();
+  db.transaction((tx) => {
+    const res = tx.update(charts)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(and(eq(charts.id, id), eq(charts.version, meta.expectedVersion!)))
+      .returning().all();
+    if (res.length === 0) {
+      const latest = tx.select().from(charts).where(eq(charts.id, id)).get()!;
+      assertChartVersion(tx, latest, meta.expectedVersion);
+    }
+    touchProjectForChart(tx, id, now);
+  });
+  return { ok: true, id };
+}
+
+export function restoreDeletedChart(db: AppDb, id: string, ownerId?: string): ChartRecord {
+  const row = requireRow(db, id, ownerId, true);
+  if (!row.deletedAt) throw new ChartError(`Chart "${id}" is not in the trash.`);
+  const now = new Date().toISOString();
+  db.transaction((tx) => {
+    tx.update(charts).set({ deletedAt: null, updatedAt: now }).where(eq(charts.id, id)).run();
+    touchProjectForChart(tx, id, now);
+  });
+  return toRecord({ ...row, deletedAt: null, updatedAt: now } as ChartRow);
+}
+
+export function purgeDeletedChart(db: AppDb, id: string, ownerId?: string): { ok: true; id: string } {
+  const row = requireRow(db, id, ownerId, true);
+  if (!row.deletedAt) throw new ChartError(`Chart "${id}" must be moved to trash before it can be permanently deleted.`);
   db.delete(charts).where(eq(charts.id, id)).run();
   return { ok: true, id };
 }
@@ -402,7 +482,7 @@ export function applyChartOps(
       coalesced = true;
       version = row.version;
       const snapshot: ChartDoc = { ...next, version };
-      tx.update(charts)
+      const res = tx.update(charts)
         .set({
           width: next.width,
           height: next.height,
@@ -412,17 +492,22 @@ export function applyChartOps(
           activeLayerId: next.activeLayerId ?? null,
           updatedAt: now,
         })
-        .where(eq(charts.id, id))
-        .run();
+        .where(meta?.expectedVersion !== undefined ? and(eq(charts.id, id), eq(charts.version, meta.expectedVersion)) : eq(charts.id, id))
+        .returning().all();
+      if (meta?.expectedVersion !== undefined && res.length === 0) {
+        const latest = tx.select().from(charts).where(eq(charts.id, id)).get()!;
+        assertChartVersion(tx, latest, meta.expectedVersion);
+      }
       tx.update(chartVersions)
         .set({ snapshot, createdAt: now })
         .where(eq(chartVersions.id, latestVersion.id))
         .run();
+      touchProjectForChart(tx, id, now);
       return;
     }
 
     const snapshot: ChartDoc = { ...next, version };
-    tx.update(charts)
+    const res = tx.update(charts)
       .set({
         width: next.width,
         height: next.height,
@@ -433,11 +518,16 @@ export function applyChartOps(
         version,
         updatedAt: now,
       })
-      .where(eq(charts.id, id))
-      .run();
+      .where(meta?.expectedVersion !== undefined ? and(eq(charts.id, id), eq(charts.version, meta.expectedVersion)) : eq(charts.id, id))
+      .returning().all();
+    if (meta?.expectedVersion !== undefined && res.length === 0) {
+      const latest = tx.select().from(charts).where(eq(charts.id, id)).get()!;
+      assertChartVersion(tx, latest, meta.expectedVersion);
+    }
     tx.insert(chartVersions)
       .values({ chartId: id, version, note: cleanNote, actor, source, snapshot, createdAt: now })
       .run();
+    touchProjectForChart(tx, id, now);
     pruneChartVersions(tx, id);
   });
   return {
@@ -571,7 +661,7 @@ export function replaceChartState(
   const actor = sanitizeLabel(meta?.actor);
   const source = sanitizeLabel(meta?.source, 32);
   db.transaction((tx) => {
-    tx.update(charts)
+    const res = tx.update(charts)
       .set({
         width,
         height,
@@ -584,8 +674,12 @@ export function replaceChartState(
         version,
         updatedAt: now,
       })
-      .where(eq(charts.id, id))
-      .run();
+      .where(meta?.expectedVersion !== undefined ? and(eq(charts.id, id), eq(charts.version, meta.expectedVersion)) : eq(charts.id, id))
+      .returning().all();
+    if (meta?.expectedVersion !== undefined && res.length === 0) {
+      const latest = tx.select().from(charts).where(eq(charts.id, id)).get()!;
+      assertChartVersion(tx, latest, meta.expectedVersion);
+    }
     tx.insert(chartVersions)
       .values({
         chartId: id,
@@ -597,6 +691,7 @@ export function replaceChartState(
         createdAt: now,
       })
       .run();
+    touchProjectForChart(tx, id, now);
     pruneChartVersions(tx, id);
   });
   return toRecord({
@@ -713,7 +808,7 @@ export function restoreVersion(
     pattern: restoredPattern,
   };
   db.transaction((tx) => {
-    tx.update(charts)
+    const res = tx.update(charts)
       .set({
         width: snap.width,
         height: snap.height,
@@ -726,11 +821,16 @@ export function restoreVersion(
         version: newVersion,
         updatedAt: now,
       })
-      .where(eq(charts.id, id))
-      .run();
+      .where(meta?.expectedVersion !== undefined ? and(eq(charts.id, id), eq(charts.version, meta.expectedVersion)) : eq(charts.id, id))
+      .returning().all();
+    if (meta?.expectedVersion !== undefined && res.length === 0) {
+      const latest = tx.select().from(charts).where(eq(charts.id, id)).get()!;
+      assertChartVersion(tx, latest, meta.expectedVersion);
+    }
     tx.insert(chartVersions)
       .values({ chartId: id, version: newVersion, note: `Restored v${version}`, actor, source, snapshot, createdAt: now })
       .run();
+    touchProjectForChart(tx, id, now);
     pruneChartVersions(tx, id);
   });
   return toRecord({

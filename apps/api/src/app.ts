@@ -59,7 +59,7 @@ import { renderChartPNG, renderChartSVG, renderGarmentPNG, renderProjectPNG, typ
 import { renderChartDOCX, renderChartXLSX } from '@stitchgrid/core/office';
 import { renderProjectSVG } from '@stitchgrid/core';
 import { createDb } from './db/client.ts';
-import { gaugePresets } from './db/schema.ts';
+import { chartDrafts, gaugePresets, projectParts, projects as projectsTable } from './db/schema.ts';
 import * as auth from './auth.ts';
 import * as charts from './charts.ts';
 import * as garments from './garments.ts';
@@ -67,6 +67,7 @@ import * as garmentAiFit from './garmentAiFit.ts';
 import * as chartAiEdit from './chartAiEdit.ts';
 import * as knitCalibration from './knitCalibration.ts';
 import * as projects from './projects.ts';
+import * as drafts from './drafts.ts';
 import { agentGuide } from './agent-guide.ts';
 import { analyzeImportRequest, IMPORT_FIELDS_DOC } from './image-import.ts';
 import { loadEmailConfig, sendEmail } from './email.ts';
@@ -88,6 +89,8 @@ export interface ApiOptions {
   allowSignup?: boolean;
   /** Override auth rate limits (mainly useful for tests). */
   authLimits?: { loginMax?: number; registerMax?: number; windowMs?: number };
+  /** Max requests per minute per API key (default STITCHGRID_API_KEY_RATE_LIMIT or 240). */
+  apiKeyRatePerMinute?: number;
 }
 
 const DEFAULT_DB = resolve(import.meta.dir, '../../../data/stitchgrid.sqlite');
@@ -212,6 +215,16 @@ function parseExpectedVersion(
   return parsed;
 }
 
+function requireExpectedVersion(
+  request: Request,
+  bodyVal?: unknown,
+  queryVal?: string,
+): number {
+  const v = parseExpectedVersion(request, bodyVal, queryVal);
+  if (v === undefined) throw new charts.PreconditionRequiredError();
+  return v;
+}
+
 function resolveActorMeta(
   request: Request,
   authCtx: auth.AuthContext | null,
@@ -239,6 +252,14 @@ function setEtag(set: { headers?: Record<string, string | number> }, version: nu
 }
 
 function handleError(set: { status?: number | string }, err: unknown) {
+  if (err instanceof auth.DeviceTokenError) {
+    set.status = err.status;
+    return { error: err.code, error_description: err.message };
+  }
+  if (err instanceof charts.PreconditionRequiredError) {
+    set.status = 428;
+    return { error: err.message, code: 'PRECONDITION_REQUIRED' };
+  }
   if (err instanceof charts.VersionConflictError) {
     set.status = 409;
     return {
@@ -372,6 +393,58 @@ export function createApi(opts: ApiOptions = {}) {
     registerMax: opts.authLimits?.registerMax ?? 20,
     windowMs: opts.authLimits?.windowMs ?? 15 * 60 * 1000,
   });
+  const apiKeyLimiter = new auth.ApiKeyRateLimiter({
+    max: opts.apiKeyRatePerMinute ?? (Number.parseInt(process.env.STITCHGRID_API_KEY_RATE_LIMIT ?? '', 10) || 240),
+    windowMs: 60_000,
+  });
+
+  // In-memory per-chart event stream (SSE) + advisory presence. Single-process only; harmless if multi-instance.
+  type ChartEventPayload = {
+    version: number;
+    updatedAt: string;
+    actor?: string | null;
+    source?: string | null;
+    note?: string | null;
+    kind: string;
+  };
+  type PresenceEntry = { id: string; name: string; lastSeen: number };
+  const chartListeners = new Map<string, Set<(event: string, data: string) => void>>();
+  const presenceByChart = new Map<string, Map<string, PresenceEntry>>();
+  const PRESENCE_TTL_MS = 45_000;
+  const broadcastChart = (chartId: string, payload: ChartEventPayload) => {
+    const listeners = chartListeners.get(chartId);
+    if (!listeners || listeners.size === 0) return;
+    const data = JSON.stringify(payload);
+    for (const fn of [...listeners]) {
+      try {
+        fn('chart', data);
+      } catch {
+        /* listener closed */
+      }
+    }
+  };
+  const currentPresence = (chartId: string) => {
+    const map = presenceByChart.get(chartId);
+    if (!map) return [];
+    const cutoff = Date.now() - PRESENCE_TTL_MS;
+    for (const [key, entry] of map) {
+      if (entry.lastSeen < cutoff) map.delete(key);
+    }
+    if (map.size === 0) presenceByChart.delete(chartId);
+    return [...(presenceByChart.get(chartId)?.values() ?? [])].map((p) => ({ id: p.id, name: p.name }));
+  };
+  const broadcastPresence = (chartId: string) => {
+    const listeners = chartListeners.get(chartId);
+    if (!listeners || listeners.size === 0) return;
+    const data = JSON.stringify({ participants: currentPresence(chartId) });
+    for (const fn of [...listeners]) {
+      try {
+        fn('presence', data);
+      } catch {
+        /* listener closed */
+      }
+    }
+  };
   const requireAuthCtx = (ctx: auth.AuthContext | null): auth.AuthContext => {
     if (!ctx) throw new auth.AuthError('Authentication required. Log in or send an API key via Authorization: Bearer <key>.', 401);
     return ctx;
@@ -383,8 +456,8 @@ export function createApi(opts: ApiOptions = {}) {
       cors({
         origin: (request) => auth.isAllowedCorsOrigin(request),
         credentials: true,
-        allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'If-Match', 'X-Actor', 'X-Source', 'Prefer'],
-        exposeHeaders: ['ETag'],
+        allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'If-Match', 'X-Actor', 'X-Source', 'X-Client-Id', 'X-Client-Name', 'Idempotency-Key', 'Prefer'],
+        exposeHeaders: ['ETag', 'Retry-After'],
         methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       }),
     )
@@ -412,37 +485,173 @@ export function createApi(opts: ApiOptions = {}) {
             { name: 'Garments', description: 'Garment Studio schemas, deterministic fitting, mockups, schematics, instructions and exports' },
             { name: 'Knit Calibration', description: 'Global stockinette stitch photo ingestion and live preview shader calibration' },
             { name: 'History', description: 'Version snapshots, diffs and restore' },
+            { name: 'Trash', description: 'Soft-deleted charts/projects, restore and purge' },
+            { name: 'Drafts', description: 'Draft branches for agents: create, edit, diff, render, merge or discard' },
           ],
         },
       }),
     )
     .derive(({ request }) => {
-      const resolved = auth.resolveRequestAuth(db, request);
-      if (resolved) return { authCtx: resolved };
-      if (!authEnabled) {
-        const localUser = auth.getOrCreateLocalUser(db);
-        return { authCtx: { user: localUser, via: 'session' as const } };
-      }
-      return { authCtx: null as auth.AuthContext | null };
+      const ctx: auth.AuthContext | null = (() => {
+        const resolved = auth.resolveRequestAuth(db, request);
+        if (resolved) return resolved;
+        if (!authEnabled) {
+          const localUser = auth.getOrCreateLocalUser(db);
+          return { user: localUser, via: 'session' as const };
+        }
+        return null;
+      })();
+      return { authCtx: ctx };
     })
     .onBeforeHandle(({ request, authCtx, set }) => {
       const method = request.method.toUpperCase();
-      if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return;
       const pathname = new URL(request.url).pathname;
-      const isAuthCookieRoute =
-        pathname === '/api/auth/login' ||
-        pathname === '/api/auth/register' ||
-        pathname === '/api/auth/logout' ||
-        pathname === '/api/auth/forgot-password' ||
-        pathname === '/api/auth/reset-password';
-      if (isAuthCookieRoute || authCtx?.via === 'session') {
-        if (!auth.verifySameOrigin(request)) {
+      if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+        const isAuthCookieRoute =
+          pathname === '/api/auth/login' ||
+          pathname === '/api/auth/register' ||
+          pathname === '/api/auth/logout' ||
+          pathname === '/api/auth/forgot-password' ||
+          pathname === '/api/auth/reset-password';
+        if (isAuthCookieRoute || authCtx?.via === 'session') {
+          if (!auth.verifySameOrigin(request)) {
+            set.status = 403;
+            return { error: 'Cross-origin request blocked.' };
+          }
+        }
+      }
+      if (authCtx?.via !== 'api-key') return;
+      // API key requests are scoped + rate limited. Session requests are unrestricted.
+      const keyId = authCtx.apiKeyId ?? 'unknown';
+      const rate = apiKeyLimiter.check(keyId);
+      if (!rate.ok) {
+        set.status = 429;
+        set.headers['retry-after'] = String(rate.retryAfterSec);
+        return { error: `API key rate limit exceeded. Retry in ${rate.retryAfterSec}s.` };
+      }
+      const publicPaths = new Set([
+        '/api/health',
+        '/api/crafts',
+        '/llms.txt',
+        '/agent.md',
+        '/api/auth/login',
+        '/api/auth/register',
+        '/api/auth/forgot-password',
+        '/api/auth/reset-password',
+        '/api/auth/device/code',
+        '/api/auth/device/token',
+      ]);
+      if (publicPaths.has(pathname)) return;
+      if (
+        pathname === '/api/auth/api-keys' ||
+        pathname.startsWith('/api/auth/api-keys/') ||
+        pathname === '/api/auth/change-password' ||
+        pathname.startsWith('/api/auth/clients') ||
+        pathname.startsWith('/api/auth/device/')
+      ) {
+        set.status = 403;
+        return { error: 'API keys cannot manage API keys, connected clients or change passwords. Sign in in the web app instead.' };
+      }
+      let required: auth.ApiScope;
+      if (method === 'DELETE') required = 'delete';
+      else if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') required = 'read';
+      else if (pathname.startsWith('/api/plugins')) required = 'plugins';
+      else if (pathname.endsWith('/ai-edit') || pathname === '/api/garment-studio/ai-fit') required = 'ai';
+      else required = 'write';
+      if (!auth.hasApiScope(authCtx, required)) {
+        set.status = 403;
+        return {
+          error: `API key "${authCtx.apiKeyName ?? keyId}" lacks the "${required}" scope. Create a key with that scope in Account settings → API keys.`,
+          code: 'API_KEY_SCOPE_REQUIRED',
+          requiredScope: required,
+          keyScopes: authCtx.scopes ?? [],
+        };
+      }
+      // Optional per-chart allowlist on keys / paired device clients.
+      const allowedCharts = authCtx.chartIds;
+      if (allowedCharts && allowedCharts.length > 0) {
+        const allowed = new Set(allowedCharts);
+        const denyChartScoped = (msg: string) => {
           set.status = 403;
-          return { error: 'Cross-origin request blocked.' };
+          return { error: msg, code: 'API_KEY_CHART_SCOPE_REQUIRED' };
+        };
+        const projectAllowed = (projectId: string): boolean => {
+          if (allowed.has(projectId)) return true;
+          const parts = db.select().from(projectParts).where(eq(projectParts.projectId, projectId)).all();
+          return parts.length > 0 && parts.every((p) => allowed.has(p.chartId));
+        };
+        if (pathname === '/api/charts' && method === 'POST') {
+          return denyChartScoped('This API key is limited to specific charts and cannot create new charts.');
+        }
+        if ((pathname === '/api/charts/import' || pathname === '/api/charts/qr') && method === 'POST') {
+          return denyChartScoped('This API key is limited to specific charts and cannot import/create charts.');
+        }
+        if (pathname === '/api/projects' && method === 'POST') {
+          return denyChartScoped('This API key is limited to specific charts and cannot create projects.');
+        }
+        if (pathname.startsWith('/api/garments') || pathname === '/api/garment-studio/fit' || pathname === '/api/garment-studio/ai-fit') {
+          return denyChartScoped('This API key is limited to specific charts and cannot access Garment Studio.');
+        }
+        const chartMatch = /^\/api\/charts\/([^/]+)(?:\/|$)/.exec(pathname);
+        if (chartMatch && !['import', 'qr'].includes(chartMatch[1]!)) {
+          if (!allowed.has(chartMatch[1]!)) {
+            return denyChartScoped(`This API key is not scoped to chart "${chartMatch[1]}".`);
+          }
+        }
+        const draftMatch = /^\/api\/drafts\/([^/]+)(?:\/|$)/.exec(pathname);
+        if (draftMatch) {
+          const draft = db.select({ chartId: chartDrafts.chartId }).from(chartDrafts).where(eq(chartDrafts.id, draftMatch[1]!)).get();
+          if (draft && !allowed.has(draft.chartId)) {
+            return denyChartScoped(`This API key is not scoped to the chart behind draft "${draftMatch[1]}".`);
+          }
+        }
+        const projectMatch = /^\/api\/projects\/([^/]+)(?:\/|$)/.exec(pathname);
+        if (projectMatch && !projectAllowed(projectMatch[1]!)) {
+          return denyChartScoped(`This API key is not scoped to project "${projectMatch[1]}".`);
+        }
+        const trashChartMatch = /^\/api\/trash\/charts\/([^/]+)/.exec(pathname);
+        if (trashChartMatch && !allowed.has(trashChartMatch[1]!)) {
+          return denyChartScoped(`This API key is not scoped to chart "${trashChartMatch[1]}".`);
+        }
+        const trashProjectMatch = /^\/api\/trash\/projects\/([^/]+)/.exec(pathname);
+        if (trashProjectMatch && !projectAllowed(trashProjectMatch[1]!)) {
+          return denyChartScoped(`This API key is not scoped to project "${trashProjectMatch[1]}".`);
+        }
+        const allowedPrefixes = [
+          '/api/charts',
+          '/api/drafts',
+          '/api/projects',
+          '/api/trash',
+          '/api/auth/me',
+          '/api/health',
+          '/api/crafts',
+          '/api/preview/render',
+          '/api/import/image',
+        ];
+        if (pathname.startsWith('/api/') && !allowedPrefixes.some((pre) => pathname === pre || pathname.startsWith(`${pre}/`))) {
+          return denyChartScoped('This API key is limited to specific charts and cannot access that resource.');
         }
       }
     })
+    .onAfterResponse(({ request, authCtx, set }) => {
+      if (authCtx?.via !== 'api-key' || !authCtx.apiKeyId) return;
+      try {
+        const pathname = new URL(request.url).pathname;
+        const status = typeof set.status === 'number' ? set.status : 200;
+        auth.recordApiKeyActivityStatus(db, authCtx.apiKeyId, request.method.toUpperCase(), pathname, status);
+      } catch {
+        /* audit logging must never break requests */
+      }
+    })
     .onError(({ code, error, set }) => {
+      if (error instanceof auth.DeviceTokenError) {
+        set.status = error.status;
+        return { error: error.code, error_description: error.message };
+      }
+      if (error instanceof charts.PreconditionRequiredError) {
+        set.status = 428;
+        return { error: error.message, code: 'PRECONDITION_REQUIRED' };
+      }
       if (error instanceof charts.VersionConflictError) {
         set.status = 409;
         return {
@@ -733,20 +942,30 @@ export function createApi(opts: ApiOptions = {}) {
       '/api/auth/api-keys',
       ({ authCtx, set }) => {
         try {
-          const ctx = requireAuthCtx(authCtx);
+          const ctx = auth.requireSessionAuth(authCtx, 'manage API keys');
           return { apiKeys: auth.listApiKeys(db, ctx.user.id) };
         } catch (err) {
           return handleError(set, err);
         }
       },
-      { detail: { tags: ['Auth'], summary: 'List API keys for the current user (key values are shown only once at creation)' } },
+      {
+        detail: {
+          tags: ['Auth'],
+          summary: 'List API keys for the current user (key values are shown only once at creation; session-only)',
+        },
+      },
     )
     .post(
       '/api/auth/api-keys',
       ({ authCtx, body, set }) => {
         try {
-          const ctx = requireAuthCtx(authCtx);
-          const created = auth.createApiKey(db, ctx.user.id, body?.name);
+          const ctx = auth.requireSessionAuth(authCtx, 'create API keys');
+          const created = auth.createApiKey(db, ctx.user.id, {
+            name: body?.name,
+            scopes: body?.scopes,
+            chartIds: body?.chartIds,
+            expiresInDays: body?.expiresInDays === null ? null : body?.expiresInDays,
+          });
           set.status = 201;
           return created;
         } catch (err) {
@@ -754,15 +973,83 @@ export function createApi(opts: ApiOptions = {}) {
         }
       },
       {
-        body: t.Optional(t.Object({ name: t.Optional(t.String({ description: 'Label for the key, e.g. "MCP on laptop"' })) })),
-        detail: { tags: ['Auth'], summary: 'Create an API key for MCP/agent access; the full key is returned once' },
+        body: t.Optional(
+          t.Object({
+            name: t.Optional(t.String({ description: 'Label for the key, e.g. "MCP on laptop"' })),
+            scopes: t.Optional(
+              t.Array(t.String(), {
+                description: 'Allowed scopes: read, write, delete, ai, plugins. Defaults to read + write.',
+              }),
+            ),
+            chartIds: t.Optional(
+              t.Array(t.String(), {
+                description: 'Optional allowlist of chart ids this key may access (empty/omitted = all charts).',
+              }),
+            ),
+            expiresInDays: t.Optional(
+              t.Union([t.Integer({ minimum: 0, maximum: 3650 }), t.Null()], {
+                description: 'Days until expiry (default 90). 0 or null = never expires.',
+              }),
+            ),
+          }),
+        ),
+        detail: {
+          tags: ['Auth'],
+          summary: 'Create a scoped API key for MCP/agent access; full key returned once (session-only)',
+        },
+      },
+    )
+    .post(
+      '/api/auth/api-keys/revoke-all',
+      ({ authCtx, set }) => {
+        try {
+          const ctx = auth.requireSessionAuth(authCtx, 'revoke API keys');
+          return auth.revokeAllApiKeys(db, ctx.user.id);
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      { detail: { tags: ['Auth'], summary: 'Revoke all API keys for the current user (session-only)' } },
+    )
+    .get(
+      '/api/auth/api-keys/:id/activity',
+      ({ authCtx, params, query, set }) => {
+        try {
+          const ctx = auth.requireSessionAuth(authCtx, 'view API key activity');
+          const limit = query.limit ? Number.parseInt(query.limit, 10) : undefined;
+          return { activities: auth.listApiKeyActivities(db, ctx.user.id, params.id, limit) };
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        query: t.Object({ limit: t.Optional(t.String()) }),
+        detail: { tags: ['Auth'], summary: 'Recent requests made with an API key (session-only)' },
+      },
+    )
+    .post(
+      '/api/auth/api-keys/:id/rotate',
+      ({ authCtx, params, body, set }) => {
+        try {
+          const ctx = auth.requireSessionAuth(authCtx, 'rotate API keys');
+          const rotated = auth.rotateApiKey(db, ctx.user.id, params.id, body?.expiresInDays);
+          return rotated;
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        body: t.Optional(t.Object({ expiresInDays: t.Optional(t.Union([t.Integer({ minimum: 0, maximum: 3650 }), t.Null()])) })),
+        detail: { tags: ['Auth'], summary: 'Rotate an API key secret (old key stops working immediately; session-only)' },
       },
     )
     .delete(
       '/api/auth/api-keys/:id',
       ({ authCtx, params, set }) => {
         try {
-          const ctx = requireAuthCtx(authCtx);
+          const ctx = auth.requireSessionAuth(authCtx, 'revoke API keys');
           return auth.revokeApiKey(db, ctx.user.id, params.id);
         } catch (err) {
           return handleError(set, err);
@@ -770,14 +1057,163 @@ export function createApi(opts: ApiOptions = {}) {
       },
       {
         params: t.Object({ id: t.String() }),
-        detail: { tags: ['Auth'], summary: 'Revoke an API key' },
+        detail: { tags: ['Auth'], summary: 'Revoke an API key (session-only)' },
       },
     )
 
+    .post(
+      '/api/auth/device/code',
+      ({ body, request, set }) => {
+        try {
+          if (!limiter.check('register', auth.clientIp(request))) {
+            set.status = 429;
+            return { error: 'Too many pairing requests. Try again later.' };
+          }
+          const data = auth.createDeviceAuthorization(db, body ?? {});
+          const base = publicBaseUrl(request);
+          return {
+            ...data,
+            verification_uri: `${base}/`,
+            verification_uri_complete: `${base}/?pair=${encodeURIComponent(data.user_code)}`,
+          };
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        body: t.Optional(
+          t.Object({
+            clientName: t.Optional(t.String({ maxLength: 80 })),
+            clientVersion: t.Optional(t.String({ maxLength: 40 })),
+            scopes: t.Optional(t.Array(t.String())),
+            chartIds: t.Optional(t.Array(t.String())),
+          }),
+        ),
+        detail: { tags: ['Auth'], summary: 'Start a device pairing flow (returns device_code + user_code to approve in the web app)' },
+      },
+    )
+    .post(
+      '/api/auth/device/token',
+      ({ body, set }) => {
+        try {
+          const grantType = String((body as { grant_type?: string })?.grant_type ?? '');
+          if (grantType === 'refresh_token' || (!grantType && (body as { refresh_token?: string })?.refresh_token)) {
+            return auth.refreshDeviceToken(db, String((body as { refresh_token?: string })?.refresh_token ?? ''));
+          }
+          const deviceCode = String((body as { device_code?: string })?.device_code ?? '');
+          return auth.exchangeDeviceAuthorization(db, deviceCode);
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        body: t.Object({
+          grant_type: t.Optional(t.String()),
+          device_code: t.Optional(t.String()),
+          refresh_token: t.Optional(t.String()),
+        }),
+        detail: { tags: ['Auth'], summary: 'Exchange an approved device code or refresh a paired-device token (auto-rotating)' },
+      },
+    )
+    .get(
+      '/api/auth/device/lookup',
+      ({ authCtx, query, set }) => {
+        try {
+          auth.requireSessionAuth(authCtx, 'look up pairing requests');
+          return auth.lookupDeviceAuthorization(db, query.code);
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        query: t.Object({ code: t.String() }),
+        detail: { tags: ['Auth'], summary: 'Look up a pending pairing request by user code (session-only)' },
+      },
+    )
+    .post(
+      '/api/auth/device/approve',
+      ({ authCtx, body, set }) => {
+        try {
+          const ctx = auth.requireSessionAuth(authCtx, 'approve pairing requests');
+          const overrides: { scopes?: unknown; chartIds?: unknown } = {};
+          if (body.scopes !== undefined) overrides.scopes = body.scopes;
+          if (body.chartIds !== undefined) overrides.chartIds = body.chartIds;
+          return auth.approveDeviceAuthorization(db, ctx.user.id, body.userCode, overrides);
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        body: t.Object({
+          userCode: t.String(),
+          scopes: t.Optional(t.Array(t.String())),
+          chartIds: t.Optional(t.Array(t.String())),
+        }),
+        detail: { tags: ['Auth'], summary: 'Approve a device pairing request and connect the client (session-only)' },
+      },
+    )
+    .post(
+      '/api/auth/device/deny',
+      ({ authCtx, body, set }) => {
+        try {
+          auth.requireSessionAuth(authCtx, 'deny pairing requests');
+          return auth.denyDeviceAuthorization(db, body.userCode);
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        body: t.Object({ userCode: t.String() }),
+        detail: { tags: ['Auth'], summary: 'Deny a device pairing request (session-only)' },
+      },
+    )
+    .get(
+      '/api/auth/clients',
+      ({ authCtx, set }) => {
+        try {
+          const ctx = auth.requireSessionAuth(authCtx, 'manage connected clients');
+          return { clients: auth.listConnectedClients(db, ctx.user.id) };
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      { detail: { tags: ['Auth'], summary: 'List connected paired clients/devices (session-only)' } },
+    )
+    .post(
+      '/api/auth/clients/revoke-all',
+      ({ authCtx, set }) => {
+        try {
+          const ctx = auth.requireSessionAuth(authCtx, 'manage connected clients');
+          return auth.revokeAllConnectedClients(db, ctx.user.id);
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      { detail: { tags: ['Auth'], summary: 'Disconnect all paired clients (session-only)' } },
+    )
+    .delete(
+      '/api/auth/clients/:id',
+      ({ authCtx, params, set }) => {
+        try {
+          const ctx = auth.requireSessionAuth(authCtx, 'manage connected clients');
+          return auth.revokeConnectedClient(db, ctx.user.id, params.id);
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      { params: t.Object({ id: t.String() }), detail: { tags: ['Auth'], summary: 'Disconnect a paired client and revoke its tokens (session-only)' } },
+    )
+
     /* ---------------------------- Charts ---------------------------- */
-    .get('/api/charts', ({ authCtx }) => ({ charts: charts.listCharts(db, ownerOf(authCtx)) }), {
-      detail: { tags: ['Charts'], summary: 'List charts (newest first)' },
-    })
+    .get(
+      '/api/charts',
+      ({ authCtx }) => {
+        const all = charts.listCharts(db, ownerOf(authCtx));
+        const allowed = authCtx?.chartIds;
+        return { charts: allowed && allowed.length > 0 ? all.filter((c) => allowed.includes(c.id)) : all };
+      },
+      { detail: { tags: ['Charts'], summary: 'List charts (newest first)' } },
+    )
     .post(
       '/api/charts',
       ({ body, request, set, authCtx }) => {
@@ -1244,6 +1680,14 @@ export function createApi(opts: ApiOptions = {}) {
           if (body.activeLayerId !== undefined) patch.activeLayerId = body.activeLayerId;
           const record = charts.patchChart(db, params.id, patch, ownerOf(authCtx), meta);
           setEtag(set, record.version);
+          broadcastChart(params.id, {
+            version: record.version,
+            updatedAt: record.updatedAt,
+            actor: meta.actor,
+            source: meta.source,
+            note: 'metadata',
+            kind: 'patch',
+          });
           return record;
         } catch (err) {
           return handleError(set, err);
@@ -1278,14 +1722,19 @@ export function createApi(opts: ApiOptions = {}) {
     )
     .delete(
       '/api/charts/:id',
-      ({ params, set, authCtx }) => {
+      ({ params, query, request, set, authCtx }) => {
         try {
-          return charts.deleteChart(db, params.id, ownerOf(authCtx));
+          const meta = resolveActorMeta(request, authCtx, undefined, query);
+          return { ...charts.deleteChart(db, params.id, ownerOf(authCtx), meta), trashed: true };
         } catch (err) {
           return handleError(set, err);
         }
       },
-      { params: t.Object({ id: t.String() }), detail: { tags: ['Charts'], summary: 'Delete a chart' } },
+      {
+        params: t.Object({ id: t.String() }),
+        query: t.Object({ expectedVersion: t.Optional(t.String({ description: 'Optimistic concurrency version precondition (or If-Match header)' })) }),
+        detail: { tags: ['Charts'], summary: 'Move a chart to trash (soft delete; restore via /api/trash/charts/{id}/restore)' },
+      },
     )
     .post(
       '/api/charts/:id/ops',
@@ -1300,6 +1749,14 @@ export function createApi(opts: ApiOptions = {}) {
           const meta = resolveActorMeta(request, authCtx, body, query);
           const result = charts.applyChartOps(db, params.id, body.ops as ChartOp[], body.note, owner, meta);
           setEtag(set, result.chart.version);
+          broadcastChart(params.id, {
+            version: result.chart.version,
+            updatedAt: result.chart.updatedAt,
+            actor: meta.actor,
+            source: meta.source,
+            note: body.note ?? null,
+            kind: 'ops',
+          });
           return result;
         } catch (err) {
           return handleError(set, err);
@@ -1366,11 +1823,12 @@ export function createApi(opts: ApiOptions = {}) {
           const owner = ownerOf(authCtx);
           requireAuthCtx(authCtx);
           const current = charts.getChart(db, params.id, owner);
-          return await chartAiEdit.suggestChartAiEdit({
+          const suggestion = await chartAiEdit.suggestChartAiEdit({
             prompt: body.prompt,
             doc: docOf(current),
             activeColorId: body.activeColorId,
           });
+          return { ...suggestion, baseVersion: current.version };
         } catch (err) {
           return handleError(set, err);
         }
@@ -1416,6 +1874,14 @@ export function createApi(opts: ApiOptions = {}) {
           const meta = resolveActorMeta(request, authCtx, body, query);
           const record = charts.replaceChartState(db, params.id, input, owner, meta);
           setEtag(set, record.version);
+          broadcastChart(params.id, {
+            version: record.version,
+            updatedAt: record.updatedAt,
+            actor: meta.actor,
+            source: meta.source,
+            note: input.note ?? null,
+            kind: 'state',
+          });
           return record;
         } catch (err) {
           return handleError(set, err);
@@ -2100,16 +2566,18 @@ export function createApi(opts: ApiOptions = {}) {
     )
     .delete(
       '/api/garments/:id',
-      ({ params, set, authCtx }) => {
+      ({ params, query, request, set, authCtx }) => {
         try {
-          return garments.deleteGarment(db, params.id, ownerOf(authCtx));
+          const expectedVersion = parseExpectedVersion(request, undefined, query.expectedVersion);
+          return garments.deleteGarment(db, params.id, ownerOf(authCtx), expectedVersion);
         } catch (err) {
           return handleError(set, err);
         }
       },
       {
         params: t.Object({ id: t.String() }),
-        detail: { tags: ['Garments'], summary: 'Delete a standalone Garment Studio project' },
+        query: t.Object({ expectedVersion: t.Optional(t.String()) }),
+        detail: { tags: ['Garments'], summary: 'Delete a standalone Garment Studio project (requires expectedVersion / If-Match)' },
       },
     )
     .post(
@@ -2425,9 +2893,19 @@ export function createApi(opts: ApiOptions = {}) {
     )
 
     /* ---------------------------- Projects -------------------------- */
-    .get('/api/projects', ({ authCtx }) => ({ projects: projects.listProjects(db, ownerOf(authCtx)) }), {
-      detail: { tags: ['Projects'], summary: 'List multi-part projects (newest first)' },
-    })
+    .get(
+      '/api/projects',
+      ({ authCtx }) => {
+        const all = projects.listProjects(db, ownerOf(authCtx));
+        const allowed = authCtx?.chartIds;
+        if (!allowed || allowed.length === 0) return { projects: all };
+        const set = new Set(allowed);
+        return {
+          projects: all.filter((p) => set.has(p.id) || (p.parts.length > 0 && p.parts.every((part) => set.has(part.chartId)))),
+        };
+      },
+      { detail: { tags: ['Projects'], summary: 'List multi-part projects (newest first)' } },
+    )
     .post(
       '/api/projects',
       ({ body, set, authCtx }) => {
@@ -2483,72 +2961,85 @@ export function createApi(opts: ApiOptions = {}) {
     )
     .patch(
       '/api/projects/:id',
-      ({ params, body, set, authCtx }) => {
+      ({ params, body, request, query, set, authCtx }) => {
         try {
+          const meta = resolveActorMeta(request, authCtx, body as { expectedVersion?: number; actor?: string; source?: string }, query);
           const patch: { title?: string; gauge?: unknown } = {};
           if (body.title !== undefined) patch.title = body.title;
           if (Object.prototype.hasOwnProperty.call(body, 'gauge')) patch.gauge = body.gauge;
-          return projects.patchProject(db, params.id, patch, ownerOf(authCtx));
+          return projects.patchProject(db, params.id, patch, ownerOf(authCtx), meta);
         } catch (err) {
           return handleError(set, err);
         }
       },
       {
         params: t.Object({ id: t.String() }),
+        query: t.Object({ expectedVersion: t.Optional(t.String()) }),
         body: t.Object({
           title: t.Optional(t.String()),
           gauge: t.Optional(t.Any({ description: 'Project-wide swatch/gauge object, or null to clear. Omit to leave unchanged.' })),
+          expectedVersion: t.Optional(t.Integer({ minimum: 1 })),
         }),
-        detail: { tags: ['Projects'], summary: 'Rename a project and/or set its swatch gauge' },
+        detail: { tags: ['Projects'], summary: 'Rename a project and/or set its swatch gauge (requires expectedVersion / If-Match)' },
       },
     )
     .delete(
       '/api/projects/:id',
-      ({ params, query, set, authCtx }) => {
+      ({ params, query, request, set, authCtx }) => {
         try {
-          return projects.deleteProject(db, params.id, { keepCharts: parseBool(query.keepCharts, false) }, ownerOf(authCtx));
+          const meta = resolveActorMeta(request, authCtx, undefined, query);
+          return { ...projects.deleteProject(db, params.id, { keepCharts: parseBool(query.keepCharts, false) }, ownerOf(authCtx), meta), trashed: true };
         } catch (err) {
           return handleError(set, err);
         }
       },
       {
         params: t.Object({ id: t.String() }),
-        query: t.Object({ keepCharts: t.Optional(t.String({ description: '1 — detach and keep part charts instead of deleting them' })) }),
-        detail: { tags: ['Projects'], summary: 'Delete a project (by default also deletes its part charts; keepCharts=1 keeps them)' },
+        query: t.Object({
+          keepCharts: t.Optional(t.String({ description: '1 — detach and keep part charts instead of deleting them' })),
+          expectedVersion: t.Optional(t.String()),
+        }),
+        detail: { tags: ['Projects'], summary: 'Move a project (and its part charts by default) to trash; keepCharts=1 detaches charts' },
       },
     )
     .post(
       '/api/projects/:id/parts',
-      ({ params, body, set, authCtx }) => {
+      ({ params, body, request, query, set, authCtx }) => {
         try {
-          return projects.addProjectPart(db, params.id, body as unknown as projects.ProjectPartInput, ownerOf(authCtx));
+          const meta = resolveActorMeta(request, authCtx, body as { expectedVersion?: number }, query);
+          const input = { ...(body as Record<string, unknown>) };
+          delete input.expectedVersion;
+          return projects.addProjectPart(db, params.id, input as unknown as projects.ProjectPartInput, ownerOf(authCtx), meta);
         } catch (err) {
           return handleError(set, err);
         }
       },
       {
         params: t.Object({ id: t.String() }),
+        query: t.Object({ expectedVersion: t.Optional(t.String()) }),
         body: t.Any(),
         detail: {
           tags: ['Projects'],
-          summary: 'Add a part to a project (attach chartId or inline chart data + placement)',
+          summary: 'Add a part to a project (attach chartId or inline chart data + placement; requires expectedVersion)',
           description:
-            'Body is one part: `{ label?, placement?: {x,y,width,height}, chartId }` or inline chart fields (`craft`, `title`, `width`, `height`, `palette`, `cells`, `rows`, `mapping`). ' +
+            'Body is one part: `{ label?, placement?: {x,y,width,height}, chartId }` or inline chart fields (`craft`, `title`, `width`, `height`, `palette`, `cells`, `rows`, `mapping`) plus `expectedVersion`. ' +
             'Placement defaults to 10 px per cell, stacked below existing parts.',
         },
       },
     )
     .patch(
       '/api/projects/:id/parts/:chartId',
-      ({ params, body, set, authCtx }) => {
+      ({ params, body, request, query, set, authCtx }) => {
         try {
-          return projects.patchProjectPart(db, params.id, params.chartId, { label: body.label, placement: body.placement }, ownerOf(authCtx));
+          const meta = resolveActorMeta(request, authCtx, body as { expectedVersion?: number }, query);
+          return projects.patchProjectPart(db, params.id, params.chartId, { label: body.label, placement: body.placement }, ownerOf(authCtx), meta);
         } catch (err) {
           return handleError(set, err);
         }
       },
       {
         params: t.Object({ id: t.String(), chartId: t.String() }),
+        query: t.Object({ expectedVersion: t.Optional(t.String()) }),
         body: t.Object({
           label: t.Optional(t.String({ description: 'Part label, e.g. "Cap" or "Cuff"' })),
           placement: t.Optional(
@@ -2559,36 +3050,54 @@ export function createApi(opts: ApiOptions = {}) {
               height: t.Optional(t.Number()),
             }),
           ),
+          expectedVersion: t.Optional(t.Integer({ minimum: 1 })),
         }),
-        detail: { tags: ['Projects'], summary: 'Update a part label and/or placement box' },
+        detail: { tags: ['Projects'], summary: 'Update a part label and/or placement box (requires expectedVersion / If-Match)' },
       },
     )
     .delete(
       '/api/projects/:id/parts/:chartId',
-      ({ params, query, set, authCtx }) => {
+      ({ params, query, request, set, authCtx }) => {
         try {
-          return projects.removeProjectPart(db, params.id, params.chartId, { deleteChart: parseBool(query.deleteChart, false) }, ownerOf(authCtx));
+          const meta = resolveActorMeta(request, authCtx, undefined, query);
+          return projects.removeProjectPart(db, params.id, params.chartId, { deleteChart: parseBool(query.deleteChart, false) }, ownerOf(authCtx), meta);
         } catch (err) {
           return handleError(set, err);
         }
       },
       {
         params: t.Object({ id: t.String(), chartId: t.String() }),
-        query: t.Object({ deleteChart: t.Optional(t.String({ description: '1 — also delete the detached chart' })) }),
-        detail: { tags: ['Projects'], summary: 'Remove a part from a project (detaches the chart by default; deleteChart=1 deletes it)' },
+        query: t.Object({
+          deleteChart: t.Optional(t.String({ description: '1 — also move the detached chart to trash' })),
+          expectedVersion: t.Optional(t.String()),
+        }),
+        detail: { tags: ['Projects'], summary: 'Remove a part from a project (detaches the chart by default; requires expectedVersion / If-Match)' },
       },
     )
     .post(
       '/api/projects/:id/ops',
-      ({ params, body, set, authCtx }) => {
+      ({ params, body, request, query, set, authCtx }) => {
         try {
-          return projects.applyProjectOps(db, params.id, body.ops as unknown[], body.note, ownerOf(authCtx));
+          const meta = resolveActorMeta(request, authCtx, body as { expectedVersion?: number; actor?: string; source?: string }, query);
+          const result = projects.applyProjectOps(db, params.id, body.ops as unknown[], body.note, ownerOf(authCtx), meta);
+          for (const applied of result.applied) {
+            broadcastChart(applied.chartId, {
+              version: applied.version,
+              updatedAt: result.project.updatedAt,
+              actor: meta.actor,
+              source: meta.source,
+              note: body.note ?? 'Project edit',
+              kind: 'ops',
+            });
+          }
+          return result;
         } catch (err) {
           return handleError(set, err);
         }
       },
       {
         params: t.Object({ id: t.String() }),
+        query: t.Object({ expectedVersion: t.Optional(t.String()) }),
         body: t.Object({
           ops: t.Array(t.Any(), {
             description:
@@ -2596,6 +3105,7 @@ export function createApi(opts: ApiOptions = {}) {
               'When the project has one part the selector may be omitted. All ops are validated and applied atomically.',
           }),
           note: t.Optional(t.String({ description: 'Optional version note for every affected part' })),
+          expectedVersion: t.Optional(t.Integer({ minimum: 1 })),
         }),
         detail: {
           tags: ['Projects'],
@@ -2834,6 +3344,370 @@ export function createApi(opts: ApiOptions = {}) {
       },
     )
 
+    /* -------------------------- Live / presence --------------------- */
+    .get(
+      '/api/charts/:id/events',
+      ({ params, request, authCtx, set }) => {
+        try {
+          const owner = ownerOf(authCtx);
+          const current = charts.getChart(db, params.id, owner);
+          const chartId = params.id;
+          const encoder = new TextEncoder();
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              let closed = false;
+              const send = (event: string, data: string) => {
+                if (closed) return;
+                try {
+                  controller.enqueue(encoder.encode(`event: ${event}\ndata: ${data}\n\n`));
+                } catch {
+                  closed = true;
+                }
+              };
+              send('hello', JSON.stringify({ version: current.version, updatedAt: current.updatedAt, presence: currentPresence(chartId) }));
+              const listener = (event: string, data: string) => send(event, data);
+              let listeners = chartListeners.get(chartId);
+              if (!listeners) {
+                listeners = new Set();
+                chartListeners.set(chartId, listeners);
+              }
+              listeners.add(listener);
+              const heartbeat = setInterval(() => {
+                if (closed) return;
+                try {
+                  controller.enqueue(encoder.encode(': ping\n\n'));
+                } catch {
+                  closed = true;
+                }
+              }, 25_000);
+              const cleanup = () => {
+                if (closed) return;
+                closed = true;
+                clearInterval(heartbeat);
+                const set = chartListeners.get(chartId);
+                set?.delete(listener);
+                if (set && set.size === 0) chartListeners.delete(chartId);
+                try {
+                  controller.close();
+                } catch {
+                  /* already closed */
+                }
+              };
+              request.signal.addEventListener('abort', cleanup);
+            },
+          });
+          set.headers['cache-control'] = 'no-cache, no-transform';
+          set.headers['x-accel-buffering'] = 'no';
+          return new Response(stream, {
+            headers: {
+              'content-type': 'text/event-stream; charset=utf-8',
+              'cache-control': 'no-cache, no-transform',
+              connection: 'keep-alive',
+              'x-accel-buffering': 'no',
+            },
+          });
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        detail: { tags: ['Charts'], summary: 'Server-Sent Events stream for chart version updates and presence (session cookie)' },
+      },
+    )
+    .post(
+      '/api/charts/:id/presence',
+      ({ params, body, authCtx, set }) => {
+        try {
+          const ctx = requireAuthCtx(authCtx);
+          charts.getChart(db, params.id, ctx.user.id);
+          const clientId = String(body?.clientId ?? '').trim().slice(0, 80);
+          if (!clientId) throw new ChartError('clientId is required.');
+          const name =
+            String(body?.name ?? '').trim().slice(0, 60) ||
+            ctx.apiKeyName ||
+            ctx.user.name ||
+            ctx.user.email ||
+            'Anonymous';
+          let map = presenceByChart.get(params.id);
+          if (!map) {
+            map = new Map();
+            presenceByChart.set(params.id, map);
+          }
+          map.set(clientId, { id: clientId, name, lastSeen: Date.now() });
+          broadcastPresence(params.id);
+          return { ok: true, participants: currentPresence(params.id) };
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        body: t.Object({ clientId: t.String({ maxLength: 80 }), name: t.Optional(t.String({ maxLength: 60 })) }),
+        detail: { tags: ['Charts'], summary: 'Advisory presence heartbeat for an open chart editor/agent' },
+      },
+    )
+
+    /* ----------------------- Drafts (agent branches) ---------------- */
+    .get(
+      '/api/charts/:id/drafts',
+      ({ params, query, set, authCtx }) => {
+        try {
+          const includeClosed = parseBool(query.includeClosed, false);
+          return { drafts: drafts.listDrafts(db, params.id, ownerOf(authCtx), includeClosed) };
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        query: t.Object({ includeClosed: t.Optional(t.String()) }),
+        detail: { tags: ['Drafts'], summary: 'List draft branches for a chart (open drafts by default)' },
+      },
+    )
+    .post(
+      '/api/charts/:id/drafts',
+      ({ params, body, request, set, authCtx }) => {
+        try {
+          const meta = resolveActorMeta(request, authCtx, body as { actor?: string; source?: string });
+          const rec = drafts.createDraft(
+            db,
+            params.id,
+            { name: body?.name, fromVersion: body?.fromVersion },
+            ownerOf(authCtx),
+            meta,
+          );
+          set.status = 201;
+          return rec;
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        body: t.Optional(
+          t.Object({
+            name: t.Optional(t.String({ maxLength: 80 })),
+            fromVersion: t.Optional(t.Integer({ minimum: 1 })),
+          }),
+        ),
+        detail: { tags: ['Drafts'], summary: 'Create a draft branch snapshot of a chart for an agent to edit safely' },
+      },
+    )
+    .get(
+      '/api/drafts/:id',
+      ({ params, set, authCtx }) => {
+        try {
+          return drafts.getDraft(db, params.id, ownerOf(authCtx));
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      { params: t.Object({ id: t.String() }), detail: { tags: ['Drafts'], summary: 'Get a draft branch with diff against the current chart and its base' } },
+    )
+    .get(
+      '/api/drafts/:id/diff',
+      ({ params, query, set, authCtx }) => {
+        try {
+          const against = query.against === 'base' ? 'base' : 'current';
+          return drafts.getDraftDiff(db, params.id, ownerOf(authCtx), against);
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        query: t.Object({ against: t.Optional(t.String({ description: '"current" (default) or "base"' })) }),
+        detail: { tags: ['Drafts'], summary: 'Structured diff for a draft against the current chart or its base snapshot' },
+      },
+    )
+    .get(
+      '/api/drafts/:id/render',
+      ({ params, query, set, authCtx }) => {
+        try {
+          const { doc } = drafts.getDraftDoc(db, params.id, ownerOf(authCtx));
+          const format = (query.format ?? 'png').toLowerCase();
+          if (format !== 'png' && format !== 'svg') {
+            set.status = 400;
+            return { error: 'format must be "png" or "svg".' };
+          }
+          const opts = renderOptionsFromQuery(query);
+          if (format === 'svg') {
+            const svg = renderChartSVG(doc, opts);
+            return new Response(svg, { headers: { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'no-cache' } });
+          }
+          const png = renderChartPNG(doc, opts);
+          return new Response(Buffer.from(png), { headers: { 'content-type': 'image/png', 'cache-control': 'no-cache' } });
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        query: t.Object({
+          format: t.Optional(t.String()),
+          cellSize: t.Optional(t.String()),
+          grid: t.Optional(t.String()),
+          symbols: t.Optional(t.String()),
+          numbers: t.Optional(t.String()),
+          legend: t.Optional(t.String()),
+          title: t.Optional(t.String()),
+        }),
+        detail: { tags: ['Drafts'], summary: 'Render a draft branch as PNG or SVG for visual review' },
+      },
+    )
+    .post(
+      '/api/drafts/:id/ops',
+      ({ params, body, query, request, set, authCtx }) => {
+        try {
+          const meta = resolveActorMeta(request, authCtx, body, query);
+          const rec = drafts.applyDraftOps(
+            db,
+            params.id,
+            body.ops as ChartOp[],
+            body.note,
+            ownerOf(authCtx),
+            meta,
+          );
+          setEtag(set, rec.draft.version);
+          return rec;
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        query: t.Object({ expectedVersion: t.Optional(t.String()) }),
+        body: t.Object({
+          ops: t.Array(t.Any(), { description: 'Chart ops applied to the draft copy (same ops as /api/charts/{id}/ops)' }),
+          note: t.Optional(t.String()),
+          expectedVersion: t.Optional(t.Integer({ minimum: 1, description: 'Draft version guard (required; or If-Match header)' })),
+          actor: t.Optional(t.String()),
+          source: t.Optional(t.String()),
+        }),
+        detail: { tags: ['Drafts'], summary: 'Apply ops to a draft branch (requires draft expectedVersion / If-Match)' },
+      },
+    )
+    .post(
+      '/api/drafts/:id/merge',
+      ({ params, body, query, request, set, authCtx }) => {
+        try {
+          const meta = resolveActorMeta(request, authCtx, body as { actor?: string; source?: string }, query);
+          const merged = drafts.mergeDraft(
+            db,
+            params.id,
+            { draftVersion: body.draftVersion, chartVersion: body.chartVersion, note: body.note },
+            ownerOf(authCtx),
+            meta,
+          );
+          setEtag(set, merged.chart.version);
+          broadcastChart(merged.chart.id, {
+            version: merged.chart.version,
+            updatedAt: merged.chart.updatedAt,
+            actor: meta.actor,
+            source: meta.source,
+            note: `Merged draft "${merged.draft.name}"`,
+            kind: 'merge',
+          });
+          return { ok: true, chart: merged.chart, draft: merged.draft };
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        query: t.Object({ expectedVersion: t.Optional(t.String()) }),
+        body: t.Object({
+          draftVersion: t.Integer({ minimum: 1, description: 'Draft version you reviewed' }),
+          chartVersion: t.Integer({ minimum: 1, description: 'Current chart version you reviewed the diff against (optimistic guard)' }),
+          note: t.Optional(t.String()),
+          actor: t.Optional(t.String()),
+          source: t.Optional(t.String()),
+        }),
+        detail: {
+          tags: ['Drafts'],
+          summary: 'Merge a draft branch into the chart as a new version (guarded by draftVersion + chartVersion)',
+          description:
+            'Replaces the chart with the reviewed draft content as a new saved version (full history preserved). If the chart moved since you reviewed the diff, returns 409 with the latest metadata — re-fetch the draft diff and retry.',
+        },
+      },
+    )
+    .delete(
+      '/api/drafts/:id',
+      ({ params, set, authCtx }) => {
+        try {
+          return drafts.discardDraft(db, params.id, ownerOf(authCtx));
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      { params: t.Object({ id: t.String() }), detail: { tags: ['Drafts'], summary: 'Discard (delete) a draft branch' } },
+    )
+
+    /* ----------------------------- Trash ---------------------------- */
+    .get(
+      '/api/trash',
+      ({ authCtx }) => {
+        const owner = ownerOf(authCtx);
+        const allowed = authCtx?.chartIds;
+        const trashCharts = charts.listTrashCharts(db, owner);
+        const trashProjects = projects.listTrashProjects(db, owner);
+        if (!allowed || allowed.length === 0) return { charts: trashCharts, projects: trashProjects };
+        const set = new Set(allowed);
+        return {
+          charts: trashCharts.filter((c) => set.has(c.id)),
+          projects: trashProjects.filter((p) => set.has(p.id) || ((p as { chartIds?: string[] }).chartIds ?? []).every((id) => set.has(id))),
+        };
+      },
+      { detail: { tags: ['Trash'], summary: 'List soft-deleted charts and projects' } },
+    )
+    .post(
+      '/api/trash/charts/:id/restore',
+      ({ params, set, authCtx }) => {
+        try {
+          const record = charts.restoreDeletedChart(db, params.id, ownerOf(authCtx));
+          setEtag(set, record.version);
+          return record;
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      { params: t.Object({ id: t.String() }), detail: { tags: ['Trash'], summary: 'Restore a chart from trash' } },
+    )
+    .delete(
+      '/api/trash/charts/:id',
+      ({ params, set, authCtx }) => {
+        try {
+          return charts.purgeDeletedChart(db, params.id, ownerOf(authCtx));
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      { params: t.Object({ id: t.String() }), detail: { tags: ['Trash'], summary: 'Permanently delete a chart from trash' } },
+    )
+    .post(
+      '/api/trash/projects/:id/restore',
+      ({ params, set, authCtx }) => {
+        try {
+          return projects.restoreDeletedProject(db, params.id, ownerOf(authCtx));
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      { params: t.Object({ id: t.String() }), detail: { tags: ['Trash'], summary: 'Restore a project (and its trashed part charts) from trash' } },
+    )
+    .delete(
+      '/api/trash/projects/:id',
+      ({ params, set, authCtx }) => {
+        try {
+          return projects.purgeDeletedProject(db, params.id, ownerOf(authCtx));
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      { params: t.Object({ id: t.String() }), detail: { tags: ['Trash'], summary: 'Permanently delete a project and its part charts from trash' } },
+    )
+
     /* ---------------------------- History --------------------------- */
     .get(
       '/api/charts/:id/versions',
@@ -2883,6 +3757,14 @@ export function createApi(opts: ApiOptions = {}) {
           const meta = resolveActorMeta(request, authCtx, undefined, query);
           const record = charts.restoreVersion(db, params.id, version, ownerOf(authCtx), meta);
           setEtag(set, record.version);
+          broadcastChart(params.id, {
+            version: record.version,
+            updatedAt: record.updatedAt,
+            actor: meta.actor,
+            source: meta.source,
+            note: `Restored v${version}`,
+            kind: 'restore',
+          });
           return record;
         } catch (err) {
           return handleError(set, err);

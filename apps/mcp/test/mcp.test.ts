@@ -506,6 +506,61 @@ describe('mcp server', () => {
     expect(textOf(blocked)).toContain('locked');
   });
 
+  test('optimistic concurrency conflicts and delete scope are enforced', async () => {
+    const conflicted = (await client.callTool({
+      name: 'edit_chart',
+      arguments: { id: chartId, expected_version: 9999, ops: [{ type: 'set', cells: [[1, 1, 'red']] }] },
+    })) as any;
+    expect(conflicted.isError).toBe(true);
+    const conflictText = textOf(conflicted);
+    expect(conflictText).toContain('Version conflict');
+    expect(conflictText).toContain('current v');
+
+    const deniedDelete = (await client.callTool({ name: 'delete_chart', arguments: { id: chartId } })) as any;
+    expect(deniedDelete.isError).toBe(true);
+    expect(textOf(deniedDelete)).toContain('"delete"');
+  });
+
+  test('draft branch tools create, edit, diff and merge', async () => {
+    const created = textOf(
+      (await client.callTool({ name: 'create_draft', arguments: { chart_id: chartId, name: 'MCP draft' } })) as any,
+    );
+    expect(created).toContain('Created draft "MCP draft"');
+    const draftId = /\(([^)]+)\)/.exec(created)![1]!;
+
+    const edited = textOf(
+      (await client.callTool({
+        name: 'edit_draft',
+        arguments: { id: draftId, ops: [{ type: 'set', cells: [[1, 1, 'red']] }], note: 'mcp draft edit' },
+      })) as any,
+    );
+    expect(edited).toContain('draft v2');
+
+    const diff = textOf((await client.callTool({ name: 'diff_draft', arguments: { id: draftId } })) as any);
+    expect(diff).toContain('Changed cells');
+
+    const listed = textOf((await client.callTool({ name: 'list_drafts', arguments: { chart_id: chartId } })) as any);
+    expect(listed).toContain(draftId);
+
+    const render = (await client.callTool({ name: 'render_draft', arguments: { id: draftId, cell_size: 12 } })) as any;
+    expect((render.content ?? []).some((c: any) => c.type === 'image' && c.mimeType === 'image/png')).toBe(true);
+
+    const detail = textOf((await client.callTool({ name: 'get_draft', arguments: { id: draftId } })) as any);
+    const chartVersion = Number(/current chart v(\d+)/.exec(detail)![1]);
+    const merged = textOf(
+      (await client.callTool({
+        name: 'merge_draft',
+        arguments: { id: draftId, draft_version: 2, chart_version: chartVersion },
+      })) as any,
+    );
+    expect(merged).toContain('now chart v');
+
+    // discard requires delete scope (this key is read+write)
+    const discardDenied = (await client.callTool({ name: 'discard_draft', arguments: { id: draftId } })) as any;
+    expect(discardDenied.isError).toBe(true);
+    expect(textOf(discardDenied)).toContain('"delete"');
+  });
+
   test('errors are reported cleanly', async () => {
     const missing = (await client.callTool({ name: 'get_chart', arguments: { id: 'nope' } })) as any;
     expect(missing.isError).toBe(true);

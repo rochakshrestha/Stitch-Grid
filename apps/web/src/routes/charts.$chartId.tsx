@@ -3,6 +3,7 @@ import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
 import {
+  AlertTriangle,
   ArrowLeft,
   BetweenHorizontalStart,
   BetweenVerticalEnd,
@@ -25,6 +26,7 @@ import {
   FlipHorizontal2,
   FlipVertical2,
   Frame,
+  GitBranch,
   Grid3x3,
   Hand,
   History,
@@ -88,7 +90,7 @@ import {
   type GaugeSpec,
   type PaletteColor,
 } from '@stitchgrid/core';
-import { api, instructionsUrl, offlineChartUrl, renderUrl } from '@/lib/api';
+import { api, instructionsUrl, isVersionConflict, offlineChartUrl, renderUrl } from '@/lib/api';
 import { EditorCanvas, type ClipboardData, type SymmetryMode, type Tool } from '@/components/editor/EditorCanvas';
 import { PaletteRail } from '@/components/editor/PaletteRail';
 import { LayersPanel } from '@/components/editor/LayersPanel';
@@ -101,6 +103,7 @@ import { QuickCreateChartPanel } from '@/components/editor/QuickCreateChartPanel
 import { InstructionsDrawer } from '@/components/editor/InstructionsDrawer';
 import { PatternCheckDrawer } from '@/components/editor/PatternCheckDrawer';
 import { HistoryDrawer } from '@/components/editor/HistoryDrawer';
+import { DraftReviewDrawer } from '@/components/editor/DraftReviewDrawer';
 import { ResizeDialog } from '@/components/editor/ResizeDialog';
 import { ShiftChartDialog } from '@/components/editor/ShiftChartDialog';
 import { ImportImageDialog } from '@/components/editor/ImportImageDialog';
@@ -295,6 +298,7 @@ function EditorPage() {
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [checkOpen, setCheckOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [draftsOpen, setDraftsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [arrangeOpen, setArrangeOpen] = useState(false);
@@ -367,6 +371,8 @@ function EditorPage() {
   const [commandOpen, setCommandOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
+  const [conflict, setConflict] = useState<{ message: string; latestVersion?: number; latest: ChartRecord | null; canRetry: boolean } | null>(null);
+  const [presence, setPresence] = useState<Array<{ id: string; name: string }>>([]);
   const [, bumpHist] = useReducer((x: number) => x + 1, 0);
 
   const selectionRef = useRef<Selection | null>(null);
@@ -380,6 +386,13 @@ function EditorPage() {
   const undoRef = useRef<Snapshot[]>([]);
   const redoRef = useRef<Snapshot[]>([]);
   const queueRef = useRef<Promise<void>>(Promise.resolve());
+  const queueEpochRef = useRef(0);
+  const conflictRetryRef = useRef<(() => void) | null>(null);
+  const clientIdRef = useRef<string>(
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? crypto.randomUUID()
+      : `web-${Math.random().toString(36).slice(2)}`,
+  );
   const pendingRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -423,6 +436,125 @@ function EditorPage() {
     },
     [],
   );
+
+  const handleConflict = useCallback(
+    async (err: unknown, retry?: () => void) => {
+      if (!isVersionConflict(err)) return false;
+      queueEpochRef.current += 1;
+      pendingRef.current = 0;
+      let latest: ChartRecord | null = null;
+      try {
+        latest = await api.getChart(chartId);
+      } catch {
+        /* still show the conflict notice */
+      }
+      const data = (err as { data?: any }).data ?? {};
+      const meta = data.latestMeta;
+      const actor = meta?.actor || meta?.source || 'Another client';
+      const latestVersion = data.currentVersion ?? meta?.version ?? latest?.version;
+      if (latest) {
+        const resolved = resolveChartLayers(latest);
+        activeLayerIdRef.current = resolved.activeLayerId;
+        setActiveLayerId(resolved.activeLayerId);
+        applyDoc(latest);
+        setTitleInput(latest.title);
+      }
+      conflictRetryRef.current = retry ?? null;
+      setSaving(false);
+      setConflict({
+        message: `${actor} updated this chart${latestVersion ? ` to v${latestVersion}` : ''} while you were editing. Your view has been refreshed to the latest version.`,
+        latestVersion,
+        latest,
+        canRetry: Boolean(retry),
+      });
+      return true;
+    },
+    [activeLayerIdRef, applyDoc, chartId, setTitleInput],
+  );
+
+  const dismissConflict = useCallback(() => {
+    setConflict(null);
+    conflictRetryRef.current = null;
+  }, []);
+
+  const retryOnLatest = useCallback(() => {
+    const retry = conflictRetryRef.current;
+    setConflict(null);
+    conflictRetryRef.current = null;
+    if (retry) retry();
+  }, []);
+
+  const handleRemoteChartEvent = useCallback(
+    async (payload: { version?: number; updatedAt?: string; actor?: string | null; note?: string | null; kind?: string }) => {
+      const cur = docRef.current;
+      if (!cur) return;
+      const newerVersion = typeof payload.version === 'number' && payload.version > cur.version;
+      const newerTimestamp = typeof payload.updatedAt === 'string' && payload.updatedAt > cur.updatedAt;
+      if (!newerVersion && !newerTimestamp) return;
+      if (pendingRef.current > 0) return; // let the pending save detect the conflict (409)
+      try {
+        const latest = await api.getChart(chartId);
+        if (pendingRef.current > 0) return;
+        if (latest.version <= (docRef.current?.version ?? 0) && latest.updatedAt <= (docRef.current?.updatedAt ?? '')) return;
+        const resolved = resolveChartLayers(latest);
+        activeLayerIdRef.current = resolved.activeLayerId;
+        setActiveLayerId(resolved.activeLayerId);
+        applyDoc(latest);
+        setTitleInput(latest.title);
+        queryClient.invalidateQueries({ queryKey: ['charts'] });
+        queryClient.invalidateQueries({ queryKey: ['versions', chartId] });
+        const who = payload.actor || 'Another client';
+        const what = payload.note ? ` (${payload.note})` : '';
+        notify(`${who} updated this chart to v${latest.version}${what} — refreshed.`, 'info');
+      } catch {
+        /* transient network error; EventSource will reconnect */
+      }
+    },
+    [applyDoc, chartId, notify, queryClient],
+  );
+
+  useEffect(() => {
+    if (typeof EventSource === 'undefined') return;
+    let closed = false;
+    const clientId = clientIdRef.current;
+    const es = new EventSource(`/api/charts/${chartId}/events`);
+    const parse = (event: Event) => {
+      try {
+        return JSON.parse((event as MessageEvent<string>).data);
+      } catch {
+        return null;
+      }
+    };
+    es.addEventListener('hello', (event) => {
+      const data = parse(event);
+      if (data?.presence) setPresence(data.presence);
+    });
+    es.addEventListener('chart', (event) => {
+      const data = parse(event);
+      if (data) void handleRemoteChartEvent(data);
+    });
+    es.addEventListener('presence', (event) => {
+      const data = parse(event);
+      if (Array.isArray(data?.participants)) setPresence(data.participants);
+    });
+    const beat = () => {
+      if (closed) return;
+      void fetch(`/api/charts/${chartId}/presence`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json', 'x-requested-with': 'StitchGrid' },
+        body: JSON.stringify({ clientId, name: 'Web editor' }),
+      }).catch(() => {});
+    };
+    const beatTimer = window.setInterval(beat, 15_000);
+    const firstBeat = window.setTimeout(beat, 400);
+    return () => {
+      closed = true;
+      window.clearInterval(beatTimer);
+      window.clearTimeout(firstBeat);
+      es.close();
+    };
+  }, [chartId, handleRemoteChartEvent]);
 
   // Hydrate local editor state when the chart loads (or the route param changes).
   useEffect(() => {
@@ -470,9 +602,10 @@ function EditorPage() {
       });
       let next: ChartRecord;
       let nextActive = targetLayerId;
+      const prevVersion = cur.version;
       try {
         const applied = applyOps(cur, opsToApply);
-        next = { ...cur, ...applied };
+        next = { ...cur, ...applied, version: prevVersion + 1 };
         if (opsToApply.some((op) => ACTIVE_LAYER_CHANGING_OPS.has(op.type))) {
           const resolved = resolveChartLayers(next);
           nextActive = resolved.activeLayerId;
@@ -491,10 +624,20 @@ function EditorPage() {
       }
       setSaving(true);
       pendingRef.current++;
+      const epoch = queueEpochRef.current;
       const task = async () => {
+        if (epoch !== queueEpochRef.current) {
+          pendingRef.current = Math.max(0, pendingRef.current - 1);
+          if (pendingRef.current === 0) setSaving(false);
+          return;
+        }
         try {
-          const res = await api.ops(cur.id, opsToApply, label);
-          pendingRef.current--;
+          const res = await api.ops(cur.id, opsToApply, label, prevVersion);
+          pendingRef.current = Math.max(0, pendingRef.current - 1);
+          if (epoch !== queueEpochRef.current) {
+            if (pendingRef.current === 0) setSaving(false);
+            return;
+          }
           if (pendingRef.current === 0) {
             const resolved = resolveChartLayers(res.chart);
             const kept = resolved.layers.some((l) => l.id === activeLayerIdRef.current)
@@ -508,8 +651,13 @@ function EditorPage() {
           queryClient.invalidateQueries({ queryKey: ['charts'] });
           queryClient.invalidateQueries({ queryKey: ['versions', cur.id] });
         } catch (err) {
-          pendingRef.current--;
-          if (pendingRef.current === 0) {
+          if (isVersionConflict(err)) {
+            pendingRef.current = Math.max(0, pendingRef.current - 1);
+            void handleConflict(err, () => applyOpsRef.current(opsToApply, label));
+            return;
+          }
+          pendingRef.current = Math.max(0, pendingRef.current - 1);
+          if (pendingRef.current === 0 && epoch === queueEpochRef.current) {
             applyDoc(cur);
             activeLayerIdRef.current = previousActive;
             setActiveLayerId(previousActive);
@@ -520,8 +668,10 @@ function EditorPage() {
       };
       queueRef.current = queueRef.current.then(task, task);
     },
-    [applyDoc, notify, pushUndo, queryClient],
+    [applyDoc, handleConflict, notify, pushUndo, queryClient],
   );
+  const applyOpsRef = useRef<(ops: ChartOp[], label: string) => void>(() => {});
+  applyOpsRef.current = applyOpsAndSave;
 
   const replaceStateAndSave = useCallback(
     (snap: Snapshot, cur: ChartRecord, note: string, gauge?: GaugeSpec | null) => {
@@ -532,6 +682,7 @@ function EditorPage() {
           : snapLayers[snapLayers.length - 1]!.id;
       activeLayerIdRef.current = snapActive;
       setActiveLayerId(snapActive);
+      const prevVersion = cur.version;
       applyDoc({
         ...cur,
         width: snap.width,
@@ -540,6 +691,7 @@ function EditorPage() {
         cells: snap.cells,
         layers: snapLayers,
         activeLayerId: snapActive,
+        version: prevVersion + 1,
         ...(gauge !== undefined ? { gauge } : {}),
       });
       // Undo/redo can restore different colors or grid dimensions, so drop pixel-set selections
@@ -551,19 +703,33 @@ function EditorPage() {
       }
       setSaving(true);
       pendingRef.current++;
+      const epoch = queueEpochRef.current;
       const task = async () => {
+        if (epoch !== queueEpochRef.current) {
+          pendingRef.current = Math.max(0, pendingRef.current - 1);
+          if (pendingRef.current === 0) setSaving(false);
+          return;
+        }
         try {
-          const res = await api.replaceState(cur.id, {
-            width: snap.width,
-            height: snap.height,
-            cells: snap.cells,
-            palette: snap.palette,
-            layers: snapLayers,
-            activeLayerId: snapActive,
-            note,
-            ...(gauge !== undefined ? { gauge } : {}),
-          });
-          pendingRef.current--;
+          const res = await api.replaceState(
+            cur.id,
+            {
+              width: snap.width,
+              height: snap.height,
+              cells: snap.cells,
+              palette: snap.palette,
+              layers: snapLayers,
+              activeLayerId: snapActive,
+              note,
+              ...(gauge !== undefined ? { gauge } : {}),
+            },
+            prevVersion,
+          );
+          pendingRef.current = Math.max(0, pendingRef.current - 1);
+          if (epoch !== queueEpochRef.current) {
+            if (pendingRef.current === 0) setSaving(false);
+            return;
+          }
           if (pendingRef.current === 0) {
             applyDoc(res);
             setSaving(false);
@@ -571,8 +737,16 @@ function EditorPage() {
           queryClient.invalidateQueries({ queryKey: ['versions', cur.id] });
           queryClient.invalidateQueries({ queryKey: ['charts'] });
         } catch (err) {
-          pendingRef.current--;
-          if (pendingRef.current === 0) {
+          if (isVersionConflict(err)) {
+            pendingRef.current = Math.max(0, pendingRef.current - 1);
+            void handleConflict(err, () => {
+              const latest = docRef.current;
+              if (latest) replaceStateAndSaveRef.current(snap, latest, note, gauge);
+            });
+            return;
+          }
+          pendingRef.current = Math.max(0, pendingRef.current - 1);
+          if (pendingRef.current === 0 && epoch === queueEpochRef.current) {
             applyDoc(cur);
             setSaving(false);
           }
@@ -581,8 +755,10 @@ function EditorPage() {
       };
       queueRef.current = queueRef.current.then(task, task);
     },
-    [applyDoc, notify, queryClient],
+    [applyDoc, handleConflict, notify, queryClient],
   );
+  const replaceStateAndSaveRef = useRef<typeof replaceStateAndSave>(replaceStateAndSave);
+  replaceStateAndSaveRef.current = replaceStateAndSave;
 
   const handleUndo = useCallback(() => {
     const cur = docRef.current;
@@ -614,10 +790,10 @@ function EditorPage() {
 
   /* ------------------------------- Title & zoom ------------------------------ */
 
-  const saveTitle = useCallback(async () => {
+  const saveTitle = useCallback(async (titleOverride?: string) => {
     const cur = docRef.current;
     if (!cur) return;
-    const next = titleInput.trim().slice(0, 120);
+    const next = (titleOverride ?? titleInput).trim().slice(0, 120);
     if (!next) {
       setTitleInput(cur.title);
       return;
@@ -626,16 +802,27 @@ function EditorPage() {
       setTitleInput(next);
       return;
     }
-    try {
-      const res = await api.patchChart(cur.id, { title: next });
-      applyDoc(res);
-      setTitleInput(res.title);
-      queryClient.invalidateQueries({ queryKey: ['charts'] });
-    } catch (err) {
-      setTitleInput(cur.title);
-      notify(err instanceof Error ? err.message : 'Could not rename the chart.', 'error');
-    }
-  }, [applyDoc, notify, queryClient, titleInput]);
+    const task = async () => {
+      const latest = docRef.current;
+      if (!latest) return;
+      try {
+        const res = await api.patchChart(latest.id, { title: next }, latest.version);
+        applyDoc({ ...latest, ...res });
+        setTitleInput(res.title);
+        queryClient.invalidateQueries({ queryKey: ['charts'] });
+      } catch (err) {
+        if (isVersionConflict(err)) {
+          void handleConflict(err, () => void saveTitleRef.current(next));
+          return;
+        }
+        setTitleInput(docRef.current?.title ?? cur.title);
+        notify(err instanceof Error ? err.message : 'Could not rename the chart.', 'error');
+      }
+    };
+    queueRef.current = queueRef.current.then(task, task);
+  }, [applyDoc, handleConflict, notify, queryClient, titleInput]);
+  const saveTitleRef = useRef(saveTitle);
+  saveTitleRef.current = saveTitle;
 
   const zoom = useCallback((direction: 1 | -1) => {
     setCellSize((s) => {
@@ -1690,8 +1877,15 @@ function EditorPage() {
       setPasteMode(false);
       setPasteNewLayer(false);
       applyDoc({ ...cur, activeLayerId: id });
-      void api.patchChart(cur.id, { activeLayerId: id }).catch(() => {
-        /* non-critical persisted preference */
+      queueRef.current = queueRef.current.then(async () => {
+        const latest = docRef.current;
+        if (!latest || latest.activeLayerId !== id) return;
+        try {
+          const res = await api.patchChart(latest.id, { activeLayerId: id }, latest.version);
+          applyDoc({ ...latest, ...res });
+        } catch {
+          /* non-critical persisted preference; may conflict with concurrent edits */
+        }
       });
     },
     [applyDoc],
@@ -1903,16 +2097,31 @@ function EditorPage() {
 
   const saveGauge = useCallback(
     async (gauge: GaugeSpec | null) => {
+      try {
+        await queueRef.current;
+      } catch {
+        /* queue failures are handled by their own tasks */
+      }
       const cur = docRef.current;
       if (!cur) return;
-      const res = await api.patchChart(cur.id, { gauge });
-      const latest = docRef.current ?? cur;
-      applyDoc({ ...latest, gauge: res.gauge ?? null, updatedAt: res.updatedAt });
-      queryClient.invalidateQueries({ queryKey: ['charts'] });
-      notify(gauge ? 'Swatch saved — finished size updated.' : 'Swatch cleared.', 'success');
+      try {
+        const res = await api.patchChart(cur.id, { gauge }, cur.version);
+        const latest = docRef.current ?? cur;
+        applyDoc({ ...latest, gauge: res.gauge ?? null, updatedAt: res.updatedAt });
+        queryClient.invalidateQueries({ queryKey: ['charts'] });
+        notify(gauge ? 'Swatch saved — finished size updated.' : 'Swatch cleared.', 'success');
+      } catch (err) {
+        if (isVersionConflict(err)) {
+          void handleConflict(err, () => void saveGaugeRef.current(gauge));
+          return;
+        }
+        notify(err instanceof Error ? err.message : 'Could not save the swatch.', 'error');
+      }
     },
-    [applyDoc, notify, queryClient],
+    [applyDoc, handleConflict, notify, queryClient],
   );
+  const saveGaugeRef = useRef(saveGauge);
+  saveGaugeRef.current = saveGauge;
 
   const handleRestored = useCallback(
     (chart: ChartRecord, version: number) => {
@@ -2790,6 +2999,18 @@ function EditorPage() {
                     </span>
                   </>
                 )}
+                {presence.filter((p) => p.id !== clientIdRef.current).length > 0 && (
+                  <>
+                    <span aria-hidden="true" className="hidden opacity-45 sm:inline">·</span>
+                    <span
+                      className="hidden shrink-0 items-center gap-1 whitespace-nowrap text-teal-dark sm:inline-flex"
+                      title={`Also editing: ${presence.filter((p) => p.id !== clientIdRef.current).map((p) => p.name).join(', ')}`}
+                    >
+                      <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal" />
+                      {presence.filter((p) => p.id !== clientIdRef.current).length} here
+                    </span>
+                  </>
+                )}
                 <span aria-hidden="true" className="hidden opacity-45 sm:inline">·</span>
                 <span className="hidden shrink-0 items-center gap-1 whitespace-nowrap sm:inline-flex">
                   {saving ? (
@@ -2815,6 +3036,15 @@ function EditorPage() {
               </button>
               <button type="button" onClick={handleRedo} disabled={!canRedo} className="icon-btn qtip" data-tip={redoTip} aria-label={nextRedoLabel ? `Redo ${nextRedoLabel}` : 'Redo'}>
                 <Redo2 className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setDraftsOpen(true)}
+                className="icon-btn qtip relative hidden sm:inline-flex"
+                data-tip="Review draft branches"
+                aria-label="Review draft branches"
+              >
+                <GitBranch className="h-4 w-4" />
               </button>
               <button
                 type="button"
@@ -3971,7 +4201,7 @@ function EditorPage() {
               <ChartPromptPanel
                 doc={doc}
                 activeColor={currentColor}
-                onOps={applyOpsAndSave}
+                onOps={(ops) => applyOpsAndSave(ops, 'AI edit')}
                 onNotify={notify}
               />
             </SidebarAccordion>
@@ -4119,6 +4349,17 @@ function EditorPage() {
         chartId={doc.id}
         currentVersion={doc.version}
         onRestored={handleRestored}
+        onError={(m) => notify(m, 'error')}
+      />
+      <DraftReviewDrawer
+        open={draftsOpen}
+        onClose={() => setDraftsOpen(false)}
+        chartId={doc.id}
+        currentVersion={doc.version}
+        onMerged={(chart) => {
+          handleRestored(chart, chart.version);
+          notify(`Merged draft into chart → v${chart.version}`, 'success');
+        }}
         onError={(m) => notify(m, 'error')}
       />
       <ResizeDialog open={resizeOpen} onClose={() => setResizeOpen(false)} doc={doc} onApply={resizeAndSave} />
@@ -4452,6 +4693,28 @@ function EditorPage() {
         })()}
       />
 
+      {conflict && (
+        <div
+          role="alert"
+          className="animate-pop fixed top-16 left-1/2 z-[70] flex w-[min(92vw,620px)] -translate-x-1/2 items-start gap-3 rounded-2xl border border-amber-300 bg-[#fff8e6] px-4 py-3 text-[12.5px] text-[#5c4300] shadow-pop"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <div className="min-w-0 flex-1">
+            <p className="font-semibold">Concurrent edit detected</p>
+            <p className="mt-0.5 leading-snug">{conflict.message}</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {conflict.canRetry && (
+                <button type="button" onClick={retryOnLatest} className="btn btn-dark px-3 py-1.5 text-[11.5px]">
+                  Re-apply my change on latest
+                </button>
+              )}
+              <button type="button" onClick={dismissConflict} className="btn btn-outline px-3 py-1.5 text-[11.5px]">
+                Dismiss
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {toast && (
         <div
           role="status"

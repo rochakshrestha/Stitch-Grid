@@ -11,7 +11,7 @@ export function ChartCard({ chart }: { chart: ChartSummary }) {
   const queryClient = useQueryClient();
   const meta = CRAFT_META[chart.craft] ?? CRAFT_META.pixel;
   const del = useMutation({
-    mutationFn: () => api.deleteChart(chart.id),
+    mutationFn: () => api.deleteChart(chart.id, chart.version),
     onSuccess: () => {
       setConfirming(false);
       queryClient.invalidateQueries({ queryKey: ['charts'] });

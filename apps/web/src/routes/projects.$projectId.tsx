@@ -277,6 +277,9 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
     },
     [project.id, queryClient],
   );
+  const versionRef = useRef(project.version);
+  versionRef.current = project.version;
+  const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
 
   const commitChanges = useCallback(
     async (changes: CellChange[], note: string) => {
@@ -299,18 +302,24 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
         });
       }
       if (ops.length === 0) return;
-      setSaving(true);
-      try {
-        const res = await api.projectOps(project.id, ops, note);
-        setProjectCache(res.project);
-        queryClient.invalidateQueries({ queryKey: ['projects'] });
-        queryClient.invalidateQueries({ queryKey: ['charts'] });
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Could not save the edit.');
-        queryClient.invalidateQueries({ queryKey: ['project', project.id] });
-      } finally {
-        setSaving(false);
-      }
+      const run = async () => {
+        setSaving(true);
+        try {
+          const res = await api.projectOps(project.id, ops, note, versionRef.current);
+          versionRef.current = res.project.version;
+          setProjectCache(res.project);
+          queryClient.invalidateQueries({ queryKey: ['projects'] });
+          queryClient.invalidateQueries({ queryKey: ['charts'] });
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Could not save the edit.');
+          queryClient.invalidateQueries({ queryKey: ['project', project.id] });
+        } finally {
+          setSaving(false);
+        }
+      };
+      const next = saveQueueRef.current.then(run, run);
+      saveQueueRef.current = next.then(() => undefined, () => undefined);
+      await next;
     },
     [project.id, project.parts, queryClient, setProjectCache],
   );
@@ -698,7 +707,8 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
   const saveGauge = useCallback(
     async (gauge: GaugeSpec | null) => {
       setError(null);
-      const updated = await api.patchProject(project.id, { gauge });
+      const updated = await api.patchProject(project.id, { gauge }, versionRef.current);
+      versionRef.current = updated.version;
       setProjectCache(updated);
       queryClient.invalidateQueries({ queryKey: ['projects'] });
     },
@@ -714,7 +724,8 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
     }
     setError(null);
     try {
-      const updated = await api.patchProjectPart(project.id, activePart.chartId, { label: next });
+      const updated = await api.patchProjectPart(project.id, activePart.chartId, { label: next }, versionRef.current);
+      versionRef.current = updated.version;
       setProjectCache(updated);
       queryClient.invalidateQueries({ queryKey: ['projects'] });
     } catch (err) {

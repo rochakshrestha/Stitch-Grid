@@ -131,6 +131,7 @@ STITCHGRID_API_KEY=sg_... bun run demo   # real MCP client creates "Sunset over 
 | `bun run build` | Build the web editor into `apps/web/dist` |
 | `bun run start` | Production mode: one port (`:3001`) serves the API **and** the built web app (plus `/docs`) |
 | `bun run mcp` | The MCP server over stdio (this is what MCP clients launch) |
+| `bun run pair` | Device-code pairing flow; saves auto-refreshing credentials for MCP |
 | `bun run seed` | Create demo charts through the public REST API |
 | `bun run demo` | Run a full MCP client session (create → stamp → render → instructions) |
 | `bun test` | Core engine, API, MCP & web selection-helper tests |
@@ -166,7 +167,7 @@ claude mcp add stitchgrid -- bun run "/absolute/path/to/stitchgrid/apps/mcp/src/
 
 The landing page → “For agents” tab generates this snippet with your machine’s real path baked in.
 
-Register/sign in through the web app to get a session cookie, create an API key with `POST /api/auth/api-keys` while signed in, and set it on the MCP server as `STITCHGRID_API_KEY` — the MCP client sends it as `Authorization: Bearer <key>`.
+Register/sign in through the web app to get a session cookie, create a scoped API key in **Account settings → API keys** (default `read + write`, optional expiry/scopes/chart allowlist; keys cannot manage keys), and set it on the MCP server as `STITCHGRID_API_KEY` — the MCP client sends it as `Authorization: Bearer <key>`. Or use **device pairing** (`bun run pair --name "My agent"`, approve the printed `?pair=` link in the browser) to store auto-rotating short-lived credentials in `~/.config/stitchgrid/credentials.json` (no static key in the MCP config); manage/disconnect paired clients in **Account settings → Clients**. Every chart/project/garment mutation requires an optimistic-concurrency guard (`If-Match` / `expectedVersion`): missing → `428`, stale → `409` with diff, so user and agent edits don't silently overwrite each other.
 
 ### How the agent loop works
 
