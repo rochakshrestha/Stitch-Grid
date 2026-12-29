@@ -1319,25 +1319,37 @@ export function sampleCleanCellRaster(image: RgbaImage, grid: GridSpec, insetFra
 }
 
 /**
- * Refine a user-measured single-square reference box against the entire crop's edge transitions.
+ * Refine a user-measured reference box against the entire crop's edge transitions.
+ * The box may cover one cell or a larger area; pass how many `cols` × `rows` cells it spans
+ * so the seed pitch is derived from the whole measured area.
  */
 export function refineGridFromSampleBox(
   cropped: RgbaImage,
   relBox: ImageCrop,
-  opts: { snap?: boolean; maxSide?: number } = {},
+  opts: { snap?: boolean; maxSide?: number; cols?: number; rows?: number } = {},
 ): { grid: GridSpec; snapped: boolean } {
   const maxSide = clamp(Math.round(opts.maxSide ?? 200), 1, 200);
-  const rawW = Math.max(2, relBox.width);
-  const rawH = Math.max(2, relBox.height);
-  const rawOffsetX = ((relBox.x % rawW) + rawW) % rawW;
-  const rawOffsetY = ((relBox.y % rawH) + rawH) % rawH;
+  const boxCols = clamp(Math.round(opts.cols ?? 1), 1, maxSide);
+  const boxRows = clamp(Math.round(opts.rows ?? 1), 1, maxSide);
+  const rawW = Math.max(1, relBox.width / boxCols);
+  const rawH = Math.max(1, relBox.height / boxRows);
+  // Normalize the lattice offset to (-pitch, 0] so the grid always starts at or
+  // before the crop edge and fully covers the selected area.
+  const coverOffset = (phase: number, pitch: number) => {
+    let offset = ((phase % pitch) + pitch) % pitch;
+    if (offset > 0) offset -= pitch;
+    if (Math.abs(offset) < 0.05) offset = 0;
+    return offset;
+  };
+  const rawOffsetX = coverOffset(relBox.x, rawW);
+  const rawOffsetY = coverOffset(relBox.y, rawH);
   const fallback: GridSpec = {
     offsetX: round4(rawOffsetX),
     offsetY: round4(rawOffsetY),
     cellWidth: round4(rawW),
     cellHeight: round4(rawH),
-    cols: clamp(Math.floor((cropped.width - rawOffsetX) / rawW), 1, maxSide),
-    rows: clamp(Math.floor((cropped.height - rawOffsetY) / rawH), 1, maxSide),
+    cols: clamp(Math.max(1, Math.ceil((cropped.width - rawOffsetX) / rawW - 1e-6)), 1, maxSide),
+    rows: clamp(Math.max(1, Math.ceil((cropped.height - rawOffsetY) / rawH - 1e-6)), 1, maxSide),
   };
 
   if (opts.snap === false || cropped.width < 16 || cropped.height < 16) {
@@ -1382,11 +1394,11 @@ export function refineGridFromSampleBox(
   if (!rx && !ry) return { grid: fallback, snapped: false };
 
   const cellWidth = rx ? rx.pitch : rawW;
-  const offsetX = rx ? rx.offset : rawOffsetX;
+  const offsetX = coverOffset(rx ? rx.offset : rawOffsetX, cellWidth);
   const cellHeight = ry ? ry.pitch : rawH;
-  const offsetY = ry ? ry.offset : rawOffsetY;
-  const cols = clamp(Math.round((cropped.width - offsetX) / cellWidth), 1, maxSide);
-  const rows = clamp(Math.round((cropped.height - offsetY) / cellHeight), 1, maxSide);
+  const offsetY = coverOffset(ry ? ry.offset : rawOffsetY, cellHeight);
+  const cols = clamp(Math.max(1, Math.ceil((cropped.width - offsetX) / cellWidth - 1e-6)), 1, maxSide);
+  const rows = clamp(Math.max(1, Math.ceil((cropped.height - offsetY) / cellHeight - 1e-6)), 1, maxSide);
 
   return {
     grid: { offsetX: round4(offsetX), offsetY: round4(offsetY), cellWidth: round4(cellWidth), cellHeight: round4(cellHeight), cols, rows },
@@ -1708,7 +1720,7 @@ export function detectRepeatingTile(
   // Try to isolate the main body band when a stark stripe/separator divides body from cuff.
   const findBestPeriod = (axis: 'x' | 'y', r0: number, r1: number) => {
     const bandRows = r1 - r0;
-    const maxP = Math.min(Math.round(opts.maxPeriod ?? 40), Math.floor((axis === 'x' ? cols : bandRows) * 0.62));
+    const maxP = Math.min(Math.round(opts.maxPeriod ?? 64), Math.floor((axis === 'x' ? cols : bandRows) * 0.62));
     if (maxP < minP) return null;
 
     let best: { p: number; err: number; comparisons: number } | null = null;
@@ -1758,19 +1770,24 @@ export function detectRepeatingTile(
   for (const [r0, r1] of candidateBands) {
     const px = findBestPeriod('x', r0, r1);
     const py = findBestPeriod('y', r0, r1);
-    if (!px || !py) continue;
+    // A band can loop only horizontally (e.g. a single-repeat border) or only
+    // vertically (e.g. a narrow side panel); fall back to the full band on the
+    // non-repeating axis so the repeating axis still gets reconstructed.
+    if (!px && !py) continue;
+    const periodX = px ? px.p : cols;
+    const periodY = py ? py.p : r1 - r0;
 
     // Build consensus tile by majority vote across all repeats in [r0, r1).
     const tile: number[][] = [];
     let agreed = 0;
     let total = 0;
-    for (let tr = 0; tr < py.p; tr++) {
+    for (let tr = 0; tr < periodY; tr++) {
       const tileRow: number[] = [];
-      for (let tc = 0; tc < px.p; tc++) {
+      for (let tc = 0; tc < periodX; tc++) {
         const counts = new Map<number, number>();
         let sum = 0;
-        for (let r = r0 + tr; r < r1; r += py.p) {
-          for (let c = tc; c < cols; c += px.p) {
+        for (let r = r0 + tr; r < r1; r += periodY) {
+          for (let c = tc; c < cols; c += periodX) {
             const v = cells[r]![c]!;
             if (v < 0) continue;
             counts.set(v, (counts.get(v) ?? 0) + 1);
@@ -1797,14 +1814,17 @@ export function detectRepeatingTile(
     }
 
     const confidence = total > 0 ? round4(agreed / total) : 0;
-    if (confidence >= 0.85 && (!bestResult || confidence > bestResult.confidence)) {
+    // Avoid rewarding a full-width/full-height fallback as a "repeat" unless the
+    // other axis actually repeats more than once.
+    const hasRepeat = (px ? px.p < cols : false) || (py ? py.p < r1 - r0 : false);
+    if (hasRepeat && confidence >= 0.85 && (!bestResult || confidence > bestResult.confidence)) {
       bestResult = {
-        periodX: px.p,
-        periodY: py.p,
+        periodX,
+        periodY,
         startRow: r0,
         endRow: r1,
-        errorX: round4(px.err),
-        errorY: round4(py.err),
+        errorX: px ? round4(px.err) : 0,
+        errorY: py ? round4(py.err) : 0,
         confidence,
         tile,
       };

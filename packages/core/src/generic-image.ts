@@ -23,6 +23,11 @@ export interface GenericImageOptions {
   cellAspect?: number;
   /** Maximum colors to detect when no target palette is supplied (default 12). */
   maxColors?: number;
+  /**
+   * Image clarity (0–100, default 0). Higher values merge subtle gradients and near-identical
+   * shades (in perceptual Lab space) before quantization so smooth areas stay clean.
+   */
+  clarity?: number;
   /** Optional target palette to quantize into instead of detecting colors. */
   palette?: Array<{ id?: string; name?: string; hex: string; symbol?: string }>;
   /** Background removal mode: "auto" (border color), "none", or hex color. */
@@ -243,7 +248,11 @@ function detectBorderColor(buf: Float32Array, cols: number, rows: number, alphaT
 /**
  * Deterministic perceptual palette clustering in CIE Lab space (farthest-point init + weighted k-means).
  */
-function buildPerceptualPalette(samples: Array<{ rgb: Rgb; lab: Lab; weight: number }>, maxColors: number): Rgb[] {
+function buildPerceptualPalette(
+  samples: Array<{ rgb: Rgb; lab: Lab; weight: number }>,
+  maxColors: number,
+  clarity = 0,
+): Rgb[] {
   if (samples.length === 0) return [];
   const k = Math.min(maxColors, samples.length);
 
@@ -269,7 +278,40 @@ function buildPerceptualPalette(samples: Array<{ rgb: Rgb; lab: Lab; weight: num
     })
     .sort((a, b) => b.weight - a.weight);
 
-  if (pts.length <= k) return pts.map((p) => p.rgb);
+  const clarityNorm = clamp(clarity / 100, 0, 1);
+  const mergeClose = (entries: Array<{ rgb: Rgb; weight: number }>): Rgb[] => {
+    if (clarityNorm <= 0) return entries.map((o) => o.rgb);
+    // Collapse palette entries whose perceptual distance is tiny (subtle gradients/compression noise).
+    const thresholdSq = (clarityNorm * 15) ** 2;
+    const merged: Array<{ rgb: Rgb; lab: Lab; weight: number }> = [];
+    for (const entry of entries) {
+      const lab = rgbToLab(entry.rgb[0], entry.rgb[1], entry.rgb[2]);
+      let target: { rgb: Rgb; lab: Lab; weight: number } | null = null;
+      let bestD = thresholdSq;
+      for (const m of merged) {
+        const d = labDistSq(lab, m.lab);
+        if (d <= bestD) {
+          bestD = d;
+          target = m;
+        }
+      }
+      if (target) {
+        const total = target.weight + entry.weight;
+        target.rgb = [
+          Math.round((target.rgb[0] * target.weight + entry.rgb[0] * entry.weight) / total),
+          Math.round((target.rgb[1] * target.weight + entry.rgb[1] * entry.weight) / total),
+          Math.round((target.rgb[2] * target.weight + entry.rgb[2] * entry.weight) / total),
+        ];
+        target.lab = rgbToLab(target.rgb[0], target.rgb[1], target.rgb[2]);
+        target.weight = total;
+      } else {
+        merged.push({ rgb: entry.rgb, lab, weight: entry.weight });
+      }
+    }
+    return merged.sort((a, b) => b.weight - a.weight).map((o) => o.rgb);
+  };
+
+  if (pts.length <= k) return mergeClose(pts.map((p) => ({ rgb: p.rgb, weight: p.weight })));
 
   // Deterministic farthest-point seeding biased by frequency (high-quality k-means++ without randomness).
   const centers: Lab[] = [pts[0]!.lab];
@@ -354,7 +396,7 @@ function buildPerceptualPalette(samples: Array<{ rgb: Rgb; lab: Lab; weight: num
     }
   }
   out.sort((a, b) => b.weight - a.weight);
-  return out.map((o) => o.rgb);
+  return mergeClose(out);
 }
 
 /**
@@ -372,6 +414,7 @@ export function convertGenericImage(source: RgbaImage, options: GenericImageOpti
     options.cellAspect ?? 1,
   );
   const maxColors = clamp(Math.round(options.maxColors ?? 12), 1, LIMITS.maxPalette);
+  const clarity = clamp(Number.isFinite(options.clarity) ? Number(options.clarity) : 0, 0, 100);
   const alphaThreshold = clamp(options.alphaThreshold ?? 16, 0, 255);
   const bgTol = clamp(options.backgroundTolerance ?? 36, 0, 442);
   const bgTolSq = bgTol * bgTol;
@@ -422,7 +465,7 @@ export function convertGenericImage(source: RgbaImage, options: GenericImageOpti
         }),
       )
     : finalizePalette(
-        buildPerceptualPalette(samples, maxColors).map((rgb) => {
+        buildPerceptualPalette(samples, maxColors, clarity).map((rgb) => {
           const hex = rgbToHex(rgb);
           return { name: describeColor(hex), hex };
         }),

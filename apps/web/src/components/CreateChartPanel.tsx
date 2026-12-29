@@ -32,14 +32,26 @@ function sizeValidator(label: string) {
   };
 }
 
-export function CreateChartPanel({ crafts }: { crafts: CraftDef[] }) {
-  const [mode, setMode] = useState<'blank' | 'image' | 'project' | 'qr'>('blank');
+export type CreateChartMode = 'blank' | 'image' | 'project' | 'qr';
+
+export function CreateChartPanel({
+  crafts,
+  onModeChange,
+}: {
+  crafts: CraftDef[];
+  onModeChange?: (mode: CreateChartMode) => void;
+}) {
+  const [mode, setMode] = useState<CreateChartMode>('blank');
+  const selectMode = (next: CreateChartMode) => {
+    setMode(next);
+    onModeChange?.(next);
+  };
   return (
-    <div className="card overflow-hidden">
+    <div className="card w-full overflow-hidden">
       <div className="flex flex-wrap items-center gap-1.5 border-b border-line bg-paper/60 p-2">
         <button
           type="button"
-          onClick={() => setMode('blank')}
+          onClick={() => selectMode('blank')}
           aria-pressed={mode === 'blank'}
           className={cn(
             'inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-[12.5px] font-semibold transition cursor-pointer',
@@ -51,7 +63,7 @@ export function CreateChartPanel({ crafts }: { crafts: CraftDef[] }) {
         </button>
         <button
           type="button"
-          onClick={() => setMode('image')}
+          onClick={() => selectMode('image')}
           aria-pressed={mode === 'image'}
           className={cn(
             'inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-[12.5px] font-semibold transition cursor-pointer',
@@ -71,7 +83,7 @@ export function CreateChartPanel({ crafts }: { crafts: CraftDef[] }) {
         </button>
         <button
           type="button"
-          onClick={() => setMode('project')}
+          onClick={() => selectMode('project')}
           aria-pressed={mode === 'project'}
           className={cn(
             'inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-[12.5px] font-semibold transition cursor-pointer',
@@ -91,7 +103,7 @@ export function CreateChartPanel({ crafts }: { crafts: CraftDef[] }) {
         </button>
         <button
           type="button"
-          onClick={() => setMode('qr')}
+          onClick={() => selectMode('qr')}
           aria-pressed={mode === 'qr'}
           className={cn(
             'inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-[12.5px] font-semibold transition cursor-pointer',

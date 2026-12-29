@@ -2,7 +2,8 @@ import { Elysia, t } from 'elysia';
 import { cors } from '@elysiajs/cors';
 import { swagger } from '@elysiajs/swagger';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import { join, resolve, sep } from 'node:path';
 import { and, asc, eq } from 'drizzle-orm';
 import {
@@ -2905,8 +2906,25 @@ export function createApi(opts: ApiOptions = {}) {
     app.get('/charts/:id', () => html());
     app.get('/make/:id', () => html());
     app.get('/projects/:id', () => html());
-    app.get('/favicon.svg', () => new Response(Bun.file(join(webDist, 'favicon.svg'))));
-    app.get('/assets/*', ({ params, set, authCtx }) => {
+    app.get('/favicon.svg', () => new Response(Bun.file(join(webDist, 'favicon.svg')), {
+      headers: { 'cache-control': 'public, max-age=86400' },
+    }));
+    const assetMime: Record<string, string> = {
+      '.js': 'text/javascript;charset=utf-8',
+      '.mjs': 'text/javascript;charset=utf-8',
+      '.css': 'text/css;charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.woff2': 'font/woff2',
+      '.woff': 'font/woff',
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.json': 'application/json;charset=utf-8',
+      '.map': 'application/json;charset=utf-8',
+    };
+    const assetGzipCache = new Map<string, { key: string; body: ArrayBuffer }>();
+    app.get('/assets/*', async ({ params, set, request }) => {
       const rel = String((params as Record<string, string>)['*'] ?? '');
       const assetsRoot = join(webDist, 'assets');
       const file = resolve(assetsRoot, rel);
@@ -2914,7 +2932,31 @@ export function createApi(opts: ApiOptions = {}) {
         set.status = 404;
         return 'Not found';
       }
-      return new Response(Bun.file(file));
+      const ext = file.slice(file.lastIndexOf('.')).toLowerCase();
+      const contentType = assetMime[ext] ?? 'application/octet-stream';
+      const headers: Record<string, string> = {
+        'content-type': contentType,
+        'cache-control': 'public, max-age=31536000, immutable',
+        vary: 'Accept-Encoding',
+      };
+      const acceptsGzip = /\bgzip\b/.test(request.headers.get('accept-encoding') ?? '');
+      const stat = statSync(file);
+      if (acceptsGzip && stat.size > 1024) {
+        const key = `${stat.mtimeMs}:${stat.size}`;
+        let cached = assetGzipCache.get(file);
+        if (!cached || cached.key !== key) {
+          const source = new Uint8Array(await Bun.file(file).arrayBuffer());
+          const compressed = gzipSync(source, { level: 6 });
+          const body = compressed.buffer.slice(
+            compressed.byteOffset,
+            compressed.byteOffset + compressed.byteLength,
+          ) as ArrayBuffer;
+          cached = { key, body };
+          assetGzipCache.set(file, cached);
+        }
+        return new Response(cached.body, { headers: { ...headers, 'content-encoding': 'gzip' } });
+      }
+      return new Response(Bun.file(file), { headers });
     });
   }
 

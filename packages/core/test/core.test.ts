@@ -6,10 +6,12 @@ import {
   applyOps,
   chartToAscii,
   computeStats,
+  convertGenericImage,
   createChartDoc,
   cropRgba,
   describeColor,
   detectGrid,
+  detectRepeatingTile,
   finalizePalette,
   generateInstructions,
   gridFromInput,
@@ -20,6 +22,8 @@ import {
   parseSvgGrid,
   parseSymbolRows,
   planPages,
+  reconstructRepeatingPattern,
+  refineGridFromSampleBox,
   resolveColorIndex,
   type RgbaImage,
 } from '../src/index.ts';
@@ -512,6 +516,41 @@ describe('image import helpers', () => {
     expect(cleanGrid.cellHeight).toBeCloseTo(10, 1);
   });
 
+  test('clarity merges subtle gradients in grid and generic imports', () => {
+    const grid = { offsetX: 0, offsetY: 0, cellWidth: 10, cellHeight: 10, cols: 4, rows: 4 };
+    const gradientGrid = makeImage(40, 40, (x, y) => {
+      const cell = (Math.floor(x / 10) + Math.floor(y / 10)) % 2;
+      return cell === 0 ? [210, 60, 50] : [240, 85, 75];
+    });
+    const sharp = analyzeImage(gradientGrid, { grid, sample: 'center', maxColors: 4, background: 'none', clarity: 0 });
+    const cleaned = analyzeImage(gradientGrid, { grid, sample: 'center', maxColors: 4, background: 'none', clarity: 100 });
+    expect(sharp.palette.length).toBe(2);
+    expect(cleaned.palette.length).toBe(1);
+
+    const gradientPhoto = makeImage(20, 20, (x) => (x < 10 ? [100, 120, 140] : [116, 132, 150]));
+    const genericSharp = convertGenericImage(gradientPhoto, { targetWidth: 4, targetHeight: 4, maxColors: 6, background: 'none', clarity: 0 });
+    const genericCleaned = convertGenericImage(gradientPhoto, { targetWidth: 4, targetHeight: 4, maxColors: 6, background: 'none', clarity: 100 });
+    expect(genericSharp.palette.length).toBe(2);
+    expect(genericCleaned.palette.length).toBe(1);
+  });
+
+  test('refineGridFromSampleBox derives cell pitch from a multi-cell reference box', () => {
+    const img = makeImage(100, 80, (x, y) => ((Math.floor(x / 10) + Math.floor(y / 10)) % 2 === 0 ? [255, 0, 0] : [0, 0, 255]));
+    const fromArea = refineGridFromSampleBox(img, { x: 20, y: 30, width: 40, height: 20 }, { snap: false, cols: 4, rows: 2 });
+    expect(fromArea.snapped).toBe(false);
+    expect(fromArea.grid.cellWidth).toBeCloseTo(10, 5);
+    expect(fromArea.grid.cellHeight).toBeCloseTo(10, 5);
+    expect(fromArea.grid.cols).toBe(10);
+    expect(fromArea.grid.rows).toBe(8);
+    expect(fromArea.grid.offsetX).toBe(0);
+    expect(fromArea.grid.offsetY).toBe(0);
+
+    // 40px wide box over 3 columns => 13.333px cells.
+    const thirds = refineGridFromSampleBox(img, { x: 0, y: 0, width: 40, height: 40 }, { snap: false, cols: 3, rows: 4 });
+    expect(thirds.grid.cellWidth).toBeCloseTo(40 / 3, 4);
+    expect(thirds.grid.cellHeight).toBeCloseTo(10, 4);
+  });
+
   test('analyzeImage detects palette, removes background and samples cells', () => {
     const img = makeImage(80, 40, (x, y) => {
       const cx = Math.floor(x / 10);
@@ -752,5 +791,66 @@ describe('layers', () => {
     expect(out.layers![0]!.id).toBe('base');
     expect(out.layers![0]!.cells[0]![0]).toBe(0);
     expect(out.activeLayerId).toBe(out.layers![1]!.id);
+  });
+});
+
+describe('repeating pattern detection', () => {
+  const motif = [
+    [0, 1, 2, 3],
+    [1, 2, 3, 0],
+    [2, 3, 0, 1],
+    [3, 0, 1, 2],
+  ];
+
+  test('detects a 2D looped motif and repairs stray disagreements', () => {
+    const cells = Array.from({ length: 16 }, (_, r) => Array.from({ length: 24 }, (_, c) => motif[r % 4]![c % 4]!));
+    cells[5]![7] = (cells[5]![7]! + 1) % 4;
+    cells[10]![13] = (cells[10]![13]! + 1) % 4;
+    const detected = detectRepeatingTile(cells);
+    expect(detected?.periodX).toBe(4);
+    expect(detected?.periodY).toBe(4);
+    const rebuilt = reconstructRepeatingPattern(cells);
+    expect(rebuilt.applied).toBe(true);
+    expect(rebuilt.changedCells).toBe(2);
+    expect(rebuilt.cells[5]![7]).toBe(motif[1]![3]);
+    expect(rebuilt.cells[10]![13]).toBe(motif[2]![1]);
+  });
+
+  test('detects a horizontally only looped border band', () => {
+    const rows = [
+      [0, 1, 1, 2, 0],
+      [1, 2, 0, 0, 2],
+      [2, 0, 2, 1, 1],
+      [0, 2, 1, 0, 2],
+      [1, 1, 0, 2, 0],
+      [2, 2, 1, 1, 1],
+      [0, 0, 2, 1, 2],
+      [1, 2, 2, 0, 1],
+      [2, 1, 0, 2, 2],
+      [0, 2, 0, 1, 0],
+    ];
+    const cells = Array.from({ length: rows.length }, (_, r) => Array.from({ length: 20 }, (_, c) => rows[r]![c % 5]!));
+    cells[2]![7] = (cells[2]![7]! + 1) % 3;
+    const detected = detectRepeatingTile(cells);
+    expect(detected?.periodX).toBe(5);
+    const rebuilt = reconstructRepeatingPattern(cells);
+    expect(rebuilt.applied).toBe(true);
+    expect(rebuilt.cells[2]![7]).toBe(rows[2]![2]);
+  });
+
+  test('detects a vertically only looped side panel', () => {
+    const rows = [
+      [0, 1, 2, 0, 1, 2, 0, 1, 2, 0],
+      [2, 0, 1, 2, 0, 1, 2, 0, 1, 2],
+      [1, 2, 0, 1, 2, 0, 1, 2, 0, 1],
+      [0, 1, 1, 2, 0, 2, 2, 1, 1, 0],
+    ];
+    const cells = Array.from({ length: 16 }, (_, r) => Array.from({ length: 10 }, (_, c) => rows[r % 4]![c]!));
+    cells[9]![4] = (cells[9]![4]! + 1) % 3;
+    const detected = detectRepeatingTile(cells);
+    expect(detected?.periodY).toBe(4);
+    const rebuilt = reconstructRepeatingPattern(cells);
+    expect(rebuilt.applied).toBe(true);
+    expect(rebuilt.cells[9]![4]).toBe(rows[1]![4]);
   });
 });

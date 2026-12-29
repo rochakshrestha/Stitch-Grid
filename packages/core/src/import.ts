@@ -451,6 +451,11 @@ export interface AnalyzeImageOptions {
   sample?: 'majority' | 'center';
   /** Maximum number of colors to detect when no target palette is supplied (default 12). */
   maxColors?: number;
+  /**
+   * Image clarity (0–100, default 0). Higher values merge subtle gradients and near-identical
+   * shades into one color so noisy cells do not split into extra colors.
+   */
+  clarity?: number;
   /** Target palette to quantize into. When omitted, colors are detected from the image. */
   palette?: Array<{ id?: string; name?: string; hex: string; symbol?: string }>;
   /**
@@ -676,7 +681,7 @@ interface Cluster {
   n: number;
 }
 
-function detectColorClusters(hist: Map<number, ColorBucket>, maxColors: number): Cluster[] {
+function detectColorClusters(hist: Map<number, ColorBucket>, maxColors: number, clarity = 0): Cluster[] {
   const buckets = [...hist.values()].sort((a, b) => b.n - a.n);
   if (buckets.length === 0) return [];
   const samples = buckets.slice(0, 384).map((b) => ({ r: b.r / b.n, g: b.g / b.n, b: b.b / b.n, n: b.n }));
@@ -684,7 +689,11 @@ function detectColorClusters(hist: Map<number, ColorBucket>, maxColors: number):
   for (const s of samples) totalWeight += s.n;
 
   // Greedy merge of near-identical colors (absorbs antialiasing / gradient noise around flat fills).
-  const mergeTolSq = 26 * 26;
+  // Clarity widens the merge radius and raises the minimum share so subtle gradients collapse.
+  const clarityNorm = Math.max(0, Math.min(1, clarity / 100));
+  const mergeRadius = 26 + clarityNorm * 66;
+  const mergeTolSq = mergeRadius * mergeRadius;
+  const minShare = 0.002 + clarityNorm * 0.018;
   const clusters: Cluster[] = [];
   for (const s of samples) {
     let target: Cluster | null = null;
@@ -734,7 +743,7 @@ function detectColorClusters(hist: Map<number, ColorBucket>, maxColors: number):
 
   // Drop tiny clusters (antialiasing fringes) and cap to maxColors, keeping the most common colors.
   const kept = clusters
-    .filter((c) => c.n >= totalWeight * 0.002)
+    .filter((c) => c.n >= totalWeight * minShare)
     .sort((a, b) => b.n - a.n)
     .slice(0, maxColors);
   if (kept.length > 0) return kept;
@@ -793,6 +802,7 @@ export function analyzeImage(source: RgbaImage, options: AnalyzeImageOptions = {
   const backgroundMode = options.background ?? 'auto';
   if (backgroundMode !== 'auto' && backgroundMode !== 'none') normalizeHex(backgroundMode);
   const maxColors = Math.max(1, Math.min(LIMITS.maxPalette, Math.round(options.maxColors ?? 12)));
+  const clarity = Math.max(0, Math.min(100, Number.isFinite(options.clarity) ? Number(options.clarity) : 0));
 
   let bg: BgInfo | null = null;
   if (backgroundMode === 'auto') bg = detectBackgroundColor(source);
@@ -818,7 +828,7 @@ export function analyzeImage(source: RgbaImage, options: AnalyzeImageOptions = {
     paletteColors = target;
   } else {
     const hist = collectHistogram(source, grid, alphaThreshold, bg, bgTolSq);
-    const clusters = detectColorClusters(hist, maxColors);
+    const clusters = detectColorClusters(hist, maxColors, clarity);
     if (clusters.length === 0) {
       paletteColors = finalizePalette([{ name: 'Gray', hex: '#9e9e9e' }]);
     } else {

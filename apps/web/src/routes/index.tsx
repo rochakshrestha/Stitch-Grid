@@ -26,7 +26,7 @@ import type { CraftId, GarmentType } from '@stitchgrid/core';
 import { Brand } from '@/components/Brand';
 import { AccountSettingsDialog } from '@/components/AccountSettingsDialog';
 import { PixelBirdArt } from '@/components/PixelBirdArt';
-import { CreateChartPanel } from '@/components/CreateChartPanel';
+import { CreateChartPanel, type CreateChartMode } from '@/components/CreateChartPanel';
 import { McpSetup, ToolChips } from '@/components/McpSetup';
 import { ChartCard } from '@/components/ChartCard';
 import { ProjectCard } from '@/components/ProjectCard';
@@ -48,6 +48,7 @@ function HomePage() {
   const [chartSearch, setChartSearch] = useState('');
   const [chartCraft, setChartCraft] = useState<'all' | CraftId>('all');
   const [chartSort, setChartSort] = useState<'recent' | 'name' | 'stitches' | 'size'>('recent');
+  const [createMode, setCreateMode] = useState<CreateChartMode>('blank');
   const [newGarmentOpen, setNewGarmentOpen] = useState(false);
   const [confirmDeleteGarmentId, setConfirmDeleteGarmentId] = useState<string | null>(null);
   const closeMobileNav = () => setMobileNavOpen(false);
@@ -356,7 +357,13 @@ function HomePage() {
         </section>
 
         {/* Create */}
-        <section id="new" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-14 sm:scroll-mt-20 sm:px-5 sm:pb-16">
+        <section
+          id="new"
+          className={cn(
+            'mx-auto w-full scroll-mt-24 px-4 pb-14 sm:scroll-mt-20 sm:px-5 sm:pb-16',
+            createMode === 'image' ? 'max-w-[1800px]' : 'max-w-6xl',
+          )}
+        >
           <div className="mb-5 flex flex-wrap items-end justify-between gap-3 sm:mb-6">
             <div>
               <div className="text-[11px] font-semibold tracking-[0.12em] text-coral uppercase">Start creating</div>
@@ -368,7 +375,7 @@ function HomePage() {
             </p>
           </div>
           {craftsQuery.data ? (
-            <CreateChartPanel crafts={craftsQuery.data.crafts} />
+            <CreateChartPanel crafts={craftsQuery.data.crafts} onModeChange={setCreateMode} />
           ) : craftsQuery.isError ? (
             <div className="card p-6 text-sm text-coral-dark">
               Could not reach the StitchGrid API. Start it with <code className="font-mono">bun run dev</code> and reload.

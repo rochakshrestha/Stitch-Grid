@@ -23,7 +23,7 @@ export function ImportImageDialog({ open, onClose, craft, palette, gauge = null,
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5">
       <div className="absolute inset-0 bg-ink/45 backdrop-blur-sm" onClick={onClose} />
       <div
-        className="animate-pop relative flex max-h-[95vh] w-full max-w-6xl flex-col overflow-hidden rounded-3xl border border-line bg-cream shadow-pop"
+        className="animate-pop relative flex max-h-[96vh] w-full max-w-none flex-col overflow-hidden rounded-3xl border border-line bg-cream shadow-pop"
         role="dialog"
         aria-label="Import from image"
       >

@@ -283,6 +283,24 @@ export function ProjectImportStudio({ crafts }: { crafts: CraftDef[] }) {
     | { mode: 'resize'; partKey: string; startX: number; startY: number; handle: CropHandle; original: ImageCrop };
   const dragRef = useRef<DragState | null>(null);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+        target.blur();
+      }
+      dragRef.current = null;
+      dragRectRef.current = null;
+      setDragRect(null);
+      dragTargetKeyRef.current = null;
+      setDragTargetKey(null);
+      setSelectedKey(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const [pending, setPending] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [detecting, setDetecting] = useState(false);
@@ -797,7 +815,7 @@ export function ProjectImportStudio({ crafts }: { crafts: CraftDef[] }) {
                 Drag a box to move · handles resize
               </span>
               <span className="text-ink-soft/50">·</span>
-              <span>Drag empty image to draw a new part (Shift-drag over a box) · click a card to tune crop, label and grid cells.</span>
+              <span>Drag empty image to draw a new part (Shift-drag over a box) · click a card to tune crop, label and grid cells · Esc clears selection.</span>
             </p>
 
             <div className="rounded-2xl border border-line bg-paper/50 p-3.5">

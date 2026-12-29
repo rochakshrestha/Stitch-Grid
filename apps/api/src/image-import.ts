@@ -325,6 +325,8 @@ export function parseImportPayload(rawBody: unknown): ParsedImportPayload {
   const crop = parseCrop(get('crop'));
   const mapping = parseMapping(get('mapping'));
   const maxColors = asInt(get('maxColors') ?? get('max_colors')) ?? 12;
+  const clarityRaw = asNumber(get('clarity') ?? get('image_clarity'));
+  const clarity = clarityRaw === undefined ? 0 : Math.max(0, Math.min(100, clarityRaw));
   const backgroundTolerance = asNumber(get('backgroundTolerance') ?? get('background_tolerance')) ?? 36;
   const alphaThreshold = asNumber(get('alphaThreshold') ?? get('alpha_threshold')) ?? 16;
   const includePreview = asBool(get('includePreview') ?? get('include_preview') ?? get('preview'), false);
@@ -338,6 +340,7 @@ export function parseImportPayload(rawBody: unknown): ParsedImportPayload {
     grid: gridInput,
     sample,
     maxColors,
+    clarity,
     palette,
     background,
     backgroundTolerance,
@@ -470,6 +473,7 @@ export async function analyzeImportRequest(rawBody: unknown): Promise<{
       targetWidth: parsed.width ?? parsed.analyze.grid?.cols,
       targetHeight: parsed.height ?? parsed.analyze.grid?.rows,
       maxColors: parsed.analyze.maxColors,
+      clarity: parsed.analyze.clarity,
       palette: parsed.analyze.palette,
       background: parsed.analyze.background,
       backgroundTolerance: parsed.analyze.backgroundTolerance,
@@ -577,7 +581,7 @@ export async function analyzeImportRequest(rawBody: unknown): Promise<{
       applied: recon.applied,
       changedCells: recon.changedCells,
     };
-  } else if (diagnostics.matchedKind !== 'none') {
+  } else {
     const detectedTile = detectRepeatingTile(analysis.cells);
     if (detectedTile) {
       diagnostics.tile = {
@@ -610,7 +614,7 @@ export const IMPORT_FIELDS_DOC = [
   'Grid controls: `offsetX`, `offsetY`, `cellWidth`, `cellHeight`, `cols`/`width`, `rows`/`height` (pixels unless noted; also accepted nested under `grid`). Omit them to auto-detect. In `generic` mode, `width`/`height` set the target chart dimensions.',
   'Pattern reconstruction: `excludeGridLines` (default true for matched graph grids), `bandAware` (default true, snaps shifted bands/cuffs), `snapToTile` (default false, reconstructs repeating motif via consensus vote), `cleanSpecks` (default false, removes 1-cell specks).',
   'Sampling & dithering: `sample: "majority"` (area, default) or `"center"` (nearest pixel at the cell centre); `dither: "none"` (default), `"floyd-steinberg"`, or `"bayer"` in `generic` mode.',
-  'Colors: `maxColors` (default 12), or `palette: [{name, hex}]` to quantize into a fixed palette.',
+  'Colors: `maxColors` (default 12), `clarity` (0–100, default 0 — merges subtle gradients and near-identical shades so noisy cells do not split into extra colors), or `palette: [{name, hex}]` to quantize into a fixed palette.',
   'Background: `background: "auto"` (default, border color → empty), `"none"`, or a hex color like `"#ffffff"`; `backgroundTolerance` (0–442, default 36). Transparent pixels are always empty.',
   'Region crop: `crop: {x, y, width, height}` in source pixels.',
   'Swatch / gauge: `gauge: { swatchWidthCm, swatchHeightCm, stitches, rows, yarn? }` (e.g. `{ "swatchWidthCm": 10, "swatchHeightCm": 10, "stitches": 21, "rows": 30 }` for a 10×10 cm swatch) converts the grid into finished cm sizes.',

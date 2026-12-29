@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowRight,
   Check,
@@ -6,8 +7,13 @@ import {
   Grid3x3,
   Image as ImageIcon,
   Loader2,
+  Maximize2,
+  Minimize2,
+  Move,
   RefreshCw,
+  Repeat2,
   ScanSearch,
+  SlidersHorizontal,
   Sparkles,
   Upload,
   Wand2,
@@ -97,6 +103,14 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
+/** Layout metrics for the quantized preview canvas (cells + label gutter + border). */
+function previewGridMetrics(width: number, height: number): { cell: number; gutter: number; canvasWidth: number; canvasHeight: number } {
+  const maxDim = Math.max(1, width, height);
+  const cell = Math.max(8, Math.min(48, Math.floor(1200 / maxDim)));
+  const gutter = Math.max(16, Math.min(42, Math.round(cell * 1.15)));
+  return { cell, gutter, canvasWidth: width * cell + gutter, canvasHeight: height * cell + gutter };
+}
+
 function recomputeStats(analysis: ImportAnalysis, nextCells: number[][]): ImportAnalysis {
   const colorCounts = new Array<number>(analysis.palette.length).fill(0);
   let filledCells = 0;
@@ -124,6 +138,55 @@ function recomputeStats(analysis: ImportAnalysis, nextCells: number[][]): Import
       colorCounts,
     },
   };
+}
+
+/**
+ * Apply user palette edits (merges/deletes) on top of an analyzed grid while
+ * preserving cell indices, preview rendering, stats and the submitted payload.
+ */
+function applyPaletteEdits(
+  base: ImportAnalysis,
+  merges: Record<string, string>,
+  deleted: string[],
+): ImportAnalysis {
+  const hasMerges = Object.keys(merges).length > 0;
+  if (!hasMerges && deleted.length === 0) return base;
+
+  const deletedSet = new Set(deleted.map((h) => h.toLowerCase()));
+  const normalizedMerges: Record<string, string> = {};
+  for (const [from, to] of Object.entries(merges)) {
+    normalizedMerges[from.toLowerCase()] = to.toLowerCase();
+  }
+  const resolveHex = (hex: string): string | null => {
+    let cur = hex.toLowerCase();
+    const seen = new Set<string>();
+    while (normalizedMerges[cur] && !seen.has(cur)) {
+      seen.add(cur);
+      cur = normalizedMerges[cur]!;
+    }
+    return deletedSet.has(cur) ? null : cur;
+  };
+
+  const baseByHex = new Map(base.palette.map((c) => [c.hex.toLowerCase(), c]));
+  const nextPalette: PaletteColor[] = [];
+  const hexToNewIndex = new Map<string, number>();
+  for (const color of base.palette) {
+    const target = resolveHex(color.hex);
+    if (!target || !baseByHex.has(target) || hexToNewIndex.has(target)) continue;
+    hexToNewIndex.set(target, nextPalette.length);
+    nextPalette.push({ ...baseByHex.get(target)! });
+  }
+
+  const oldToNew = base.palette.map((color) => {
+    const target = resolveHex(color.hex);
+    if (!target) return -1;
+    return hexToNewIndex.get(target) ?? -1;
+  });
+  const nextCells = base.cells.map((row) =>
+    row.map((v) => (v >= 0 && v < oldToNew.length ? oldToNew[v]! : -1)),
+  );
+  const remapped: ImportAnalysis = { ...base, palette: nextPalette, cells: nextCells };
+  return recomputeStats(remapped, nextCells);
 }
 
 /** Build a clean per-cell raster so an imported SVG grid can reuse the live preview + palette controls. */
@@ -295,6 +358,7 @@ export function ImageImportStudio({
   onCancel,
 }: ImageImportStudioProps) {
   const [source, setSource] = useState<RgbaImage | null>(null);
+  const [showFields, setShowFields] = useState(false);
   const [fileName, setFileName] = useState('');
   const [fileError, setFileError] = useState<string | null>(null);
   const [loadingFile, setLoadingFile] = useState(false);
@@ -305,6 +369,7 @@ export function ImageImportStudio({
   const [grid, setGrid] = useState<GridSpec>({ offsetX: 0, offsetY: 0, cellWidth: 10, cellHeight: 10, cols: 10, rows: 10 });
   const [sample, setSample] = useState<'majority' | 'center'>('majority');
   const [maxColors, setMaxColors] = useState(12);
+  const [clarity, setClarity] = useState(35);
   const [paletteMode, setPaletteMode] = useState<'detect' | 'existing'>('detect');
   const [backgroundMode, setBackgroundMode] = useState<'auto' | 'keep' | 'custom'>('auto');
   const [bgColor, setBgColor] = useState('#ffffff');
@@ -313,10 +378,20 @@ export function ImageImportStudio({
 
   const [boxMode, setBoxMode] = useState(false);
   const [calibratedBox, setCalibratedBox] = useState<ImageCrop | null>(null);
+  const [boxCols, setBoxCols] = useState(1);
+  const [boxRows, setBoxRows] = useState(1);
   const [snapMeasuredBox, setSnapMeasuredBox] = useState(true);
   const [boxWasSnapped, setBoxWasSnapped] = useState(false);
   const [sourceZoom, setSourceZoom] = useState(1);
+  const [sourceViewport, setSourceViewport] = useState({ width: 0, height: 0 });
+  const [soloView, setSoloView] = useState<'source' | 'result' | null>(null);
   const [hoverPoint, setHoverPoint] = useState<{ x: number; y: number } | null>(null);
+  const [loupePos, setLoupePos] = useState<{ x: number; y: number } | null>(null);
+  const [loupeHidden, setLoupeHidden] = useState(false);
+  const loupeDragRef = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null);
+  const [colorMerges, setColorMerges] = useState<Record<string, string>>({});
+  const [deletedColors, setDeletedColors] = useState<string[]>([]);
+  const [mergeTargets, setMergeTargets] = useState<Record<string, string>>({});
   const [graphGridMatch, setGraphGridMatch] = useState<GraphGridDetection | null>(null);
   const [excludeGridLines, setExcludeGridLines] = useState(false);
 
@@ -331,20 +406,31 @@ export function ImageImportStudio({
   const [ditherMode, setDitherMode] = useState<DitherMode>('none');
 
   const sourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sourceViewportRef = useRef<HTMLDivElement | null>(null);
+  const sourceStageRef = useRef<HTMLDivElement | null>(null);
   const loupeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const loupeWindowRef = useRef<HTMLDivElement | null>(null);
   const resultCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const cacheRef = useRef<CachedSource | null>(null);
   type DragState =
     | { mode: 'draw'; startX: number; startY: number }
     | { mode: 'box'; startX: number; startY: number }
     | { mode: 'move'; startX: number; startY: number; original: ImageCrop }
-    | { mode: 'resize'; startX: number; startY: number; handle: CropHandle; original: ImageCrop };
+    | { mode: 'resize'; startX: number; startY: number; handle: CropHandle; original: ImageCrop }
+    | { mode: 'box-move'; startX: number; startY: number; original: ImageCrop }
+    | { mode: 'box-resize'; startX: number; startY: number; handle: CropHandle; original: ImageCrop };
   const dragRef = useRef<DragState | null>(null);
   const dragRectRef = useRef<ImageCrop | null>(null);
   const [dragRect, setDragRect] = useState<ImageCrop | null>(null);
   const updateDragRect = (rect: ImageCrop | null) => {
     dragRectRef.current = rect;
     setDragRect(rect);
+  };
+  const boxDragRectRef = useRef<ImageCrop | null>(null);
+  const [boxDragRect, setBoxDragRect] = useState<ImageCrop | null>(null);
+  const updateBoxDragRect = (rect: ImageCrop | null) => {
+    boxDragRectRef.current = rect;
+    setBoxDragRect(rect);
   };
 
   const hasExisting = Boolean(existingPalette && existingPalette.length > 0);
@@ -425,9 +511,12 @@ export function ImageImportStudio({
           setTargetWidth(svgDims.cols);
           setTargetHeight(svgDims.rows);
           setCalibratedBox(null);
+          setBoxCols(1);
+          setBoxRows(1);
           setBoxWasSnapped(false);
           setSourceZoom(1);
           updateDragRect(null);
+          updateBoxDragRect(null);
           setGrid({ offsetX: 0, offsetY: 0, cellWidth: cellPx, cellHeight: cellPx, cols: parsed.width, rows: parsed.height });
           setSample('center');
           // SVG cells are exact fills; transparent cells stay empty and filled border cells must not be removed.
@@ -451,9 +540,12 @@ export function ImageImportStudio({
         setTargetWidth(photoDims.cols);
         setTargetHeight(photoDims.rows);
         setCalibratedBox(null);
+        setBoxCols(1);
+        setBoxRows(1);
         setBoxWasSnapped(false);
         setSourceZoom(1);
         updateDragRect(null);
+        updateBoxDragRect(null);
         setBackgroundMode('auto');
         // Sensible starting tolerance for dark/light background colors.
         setBgTolerance(36);
@@ -534,21 +626,19 @@ export function ImageImportStudio({
           : undefined;
       const background = backgroundMode === 'auto' ? 'auto' : backgroundMode === 'keep' ? 'none' : bgColor;
 
+      let baseAnalysis: ImportAnalysis;
       if (isGenericMode) {
-        const analysis = convertGenericImage(cropped, {
+        baseAnalysis = convertGenericImage(cropped, {
           targetWidth,
           targetHeight: lockAspect ? undefined : targetHeight,
           maxColors,
+          clarity,
           background,
           backgroundTolerance: bgTolerance,
           dither: ditherMode,
           ...(targetPalette ? { palette: targetPalette } : {}),
         });
-        return { ok: true, analysis, tileInfo: null, cleanedCells: 0 };
-      }
-
-      let baseAnalysis: ImportAnalysis;
-      if (excludeGridLines) {
+      } else if (excludeGridLines) {
         // Sample each cell's clean inset interior color (and align shifted bands when detected).
         const cellRaster =
           bandAware && shiftedBandCount > 0
@@ -558,6 +648,7 @@ export function ImageImportStudio({
           grid: { offsetX: 0, offsetY: 0, cellWidth: 1, cellHeight: 1, cols: cellRaster.width, rows: cellRaster.height },
           sample: 'center',
           maxColors,
+          clarity,
           background,
           backgroundTolerance: bgTolerance,
           ...(targetPalette ? { palette: targetPalette } : {}),
@@ -569,6 +660,7 @@ export function ImageImportStudio({
           grid,
           sample,
           maxColors,
+          clarity,
           background,
           backgroundTolerance: bgTolerance,
           ...(targetPalette ? { palette: targetPalette } : {}),
@@ -589,7 +681,7 @@ export function ImageImportStudio({
             changedCells: recon.changedCells,
           };
         }
-      } else if (graphGridMatch?.isGraphGrid || excludeGridLines) {
+      } else {
         const detected = detectRepeatingTile(baseAnalysis.cells);
         if (detected) {
           tileInfo = {
@@ -625,6 +717,7 @@ export function ImageImportStudio({
     grid,
     sample,
     maxColors,
+    clarity,
     backgroundMode,
     bgColor,
     bgTolerance,
@@ -636,14 +729,36 @@ export function ImageImportStudio({
     detectedBands,
     snapToTile,
     cleanSpecks,
-    graphGridMatch,
   ]);
 
-  const analysis = analysisState && analysisState.ok ? analysisState.analysis : null;
+  const rawAnalysis = analysisState && analysisState.ok ? analysisState.analysis : null;
+  const basePaletteKey = rawAnalysis ? rawAnalysis.palette.map((c) => c.hex.toLowerCase()).join(',') : '';
+  useEffect(() => {
+    setColorMerges({});
+    setDeletedColors([]);
+    setMergeTargets({});
+  }, [source, basePaletteKey]);
+  const analysis = useMemo(
+    () => (rawAnalysis ? applyPaletteEdits(rawAnalysis, colorMerges, deletedColors) : null),
+    [rawAnalysis, colorMerges, deletedColors],
+  );
+  const paletteEditsActive = Object.keys(colorMerges).length > 0 || deletedColors.length > 0;
+  const previewMetrics = useMemo(() => (analysis ? previewGridMetrics(analysis.width, analysis.height) : null), [analysis]);
   const tileInfo = analysisState && analysisState.ok ? analysisState.tileInfo : null;
   const cleanedCells = analysisState && analysisState.ok ? analysisState.cleanedCells : 0;
 
   /* ------------------------------ Source canvas ------------------------------ */
+
+  useEffect(() => {
+    const el = sourceViewportRef.current;
+    if (!el || !source) return;
+    const update = () => setSourceViewport({ width: el.clientWidth, height: el.clientHeight });
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [source]);
 
   // Draw the source image + crop dimming + adjustable grid overlay.
   useEffect(() => {
@@ -660,8 +775,14 @@ export function ImageImportStudio({
       cacheRef.current = { source, canvas: base };
     }
     const base = cacheRef.current.canvas;
-    const maxBacking = 1400;
-    const scale = Math.min(1, maxBacking / Math.max(source.width, source.height));
+    // Keep the canvas backing store at least as large as its on-screen size (including
+    // zoom and device pixel ratio) so the image, grid overlay and handles stay crisp.
+    const maxBacking = 4096;
+    const maxSourceDim = Math.max(source.width, source.height);
+    const cssWidth = canvas.clientWidth || sourceViewport.width || source.width;
+    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    const desiredScale = Math.max(1, (cssWidth * dpr) / source.width);
+    const scale = Math.min(maxBacking / maxSourceDim, desiredScale);
     canvas.width = Math.max(1, Math.round(source.width * scale));
     canvas.height = Math.max(1, Math.round(source.height * scale));
     const ctx = canvas.getContext('2d');
@@ -737,8 +858,8 @@ export function ImageImportStudio({
       ctx.restore();
     }
 
-    // Highlight the single-cell calibration box when measuring or after measuring.
-    const shownBox = !isGenericMode && (boxMode && dragRect ? dragRect : calibratedBox);
+    // Highlight the calibration box while measuring, dragging/resizing, or after selection.
+    const shownBox = !isGenericMode ? (boxMode && dragRect ? dragRect : boxDragRect ?? calibratedBox) : null;
     if (shownBox && shownBox.width >= 2 && shownBox.height >= 2) {
       const bx = shownBox.x * sx;
       const by = shownBox.y * sy;
@@ -750,6 +871,9 @@ export function ImageImportStudio({
       ctx.lineWidth = Math.max(1.5, cssScale * 2);
       ctx.strokeStyle = '#f59e0b';
       ctx.strokeRect(bx, by, bw, bh);
+      if (!boxMode) {
+        drawCropHandles(ctx, bx, by, bw, bh, Math.max(7, cssScale * 8), '#f59e0b');
+      }
       ctx.restore();
     }
 
@@ -761,69 +885,110 @@ export function ImageImportStudio({
     ctx.strokeStyle = '#e0603c';
     ctx.strokeRect(cx0 + 0.75, cy0 + 0.75, Math.max(0, cw - 1.5), Math.max(0, ch - 1.5));
     drawCropHandles(ctx, cx0, cy0, cw, ch, Math.max(6, cssScale * 8), '#e0603c');
-  }, [source, crop, grid, dragRect, boxMode, calibratedBox, sourceZoom, isGenericMode, showConfidence, confidenceInfo]);
+  }, [source, sourceViewport, crop, grid, dragRect, boxDragRect, boxMode, calibratedBox, sourceZoom, isGenericMode, showConfidence, confidenceInfo]);
 
-  // Draw the zoomed pixel loupe while hovering or dragging in Measure 1 box mode.
+  // Draw the zoomed loupe while measuring or after a measure box is selected.
+  // Once a box exists it stays visible and frames the whole box plus surrounding context.
   useEffect(() => {
     const loupe = loupeCanvasRef.current;
-    if (!loupe || !source || !boxMode || !hoverPoint || !cacheRef.current) return;
+    if (!loupe || !source || (!boxMode && !calibratedBox) || !cacheRef.current) return;
     const ctx = loupe.getContext('2d');
     if (!ctx) return;
-    const size = 136;
+    const size = 272;
     loupe.width = size;
     loupe.height = size;
-    const span = Math.max(22, Math.min(48, Math.round(Math.max(grid.cellWidth, grid.cellHeight) * 2.6)));
-    const half = span / 2;
-    const sx = clamp(Math.floor(hoverPoint.x - half), 0, Math.max(0, source.width - span));
-    const sy = clamp(Math.floor(hoverPoint.y - half), 0, Math.max(0, source.height - span));
-    const sw = Math.min(span, source.width - sx);
-    const sh = Math.min(span, source.height - sy);
+
+    const liveBox = boxMode && dragRect && dragRect.width >= 1 && dragRect.height >= 1 ? dragRect : null;
+    const shown = liveBox ?? boxDragRect ?? calibratedBox;
+    const focus = shown
+      ? { x: shown.x + shown.width / 2, y: shown.y + shown.height / 2 }
+      : hoverPoint;
 
     ctx.fillStyle = '#141d1f';
     ctx.fillRect(0, 0, size, size);
-    ctx.imageSmoothingEnabled = false;
+    if (!focus) {
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.font = '600 12px ui-sans-serif, system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Hover over the image to zoom', size / 2, size / 2);
+      return;
+    }
+
+    const minPixelSpan = Math.max(22, Math.min(64, Math.round(Math.max(grid.cellWidth, grid.cellHeight) * 2.6)));
+    let span = minPixelSpan;
+    if (shown) {
+      // Include generous surrounding pattern so the user can see where the selected box sits.
+      const pad = Math.max(8, Math.max(shown.width, shown.height) * 0.45);
+      span = Math.max(minPixelSpan, Math.max(shown.width, shown.height) + pad * 2);
+    }
+    const view = Math.max(1, Math.min(span, source.width, source.height));
+    const sx = clamp(Math.floor(focus.x - view / 2), 0, Math.max(0, source.width - view));
+    const sy = clamp(Math.floor(focus.y - view / 2), 0, Math.max(0, source.height - view));
+    const sw = Math.min(view, source.width - sx);
+    const sh = Math.min(view, source.height - sy);
+
+    ctx.imageSmoothingEnabled = view > size * 1.25;
     ctx.drawImage(cacheRef.current.canvas, sx, sy, sw, sh, 0, 0, size, size);
 
     const zx = size / sw;
     const zy = size / sh;
 
-    // Show live amber calibration box inside the loupe.
-    const shown = dragRect && dragRect.width >= 1 && dragRect.height >= 1 ? dragRect : null;
+    // Show the live or selected amber calibration box inside the loupe.
     if (shown) {
       const bx = (shown.x - sx) * zx;
       const by = (shown.y - sy) * zy;
       const bw = shown.width * zx;
       const bh = shown.height * zy;
-      ctx.fillStyle = 'rgba(251, 191, 36, 0.22)';
+      ctx.save();
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.2)';
       ctx.fillRect(bx, by, bw, bh);
       ctx.lineWidth = 2;
       ctx.strokeStyle = '#f59e0b';
       ctx.strokeRect(bx, by, bw, bh);
+      const tick = Math.min(12, Math.max(4, Math.min(bw, bh) * 0.28));
+      ctx.strokeStyle = '#fff7d6';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      // Corner ticks make the selected area easy to locate in the wider context view.
+      ctx.moveTo(bx, by + tick); ctx.lineTo(bx, by); ctx.lineTo(bx + tick, by);
+      ctx.moveTo(bx + bw - tick, by); ctx.lineTo(bx + bw, by); ctx.lineTo(bx + bw, by + tick);
+      ctx.moveTo(bx + bw, by + bh - tick); ctx.lineTo(bx + bw, by + bh); ctx.lineTo(bx + bw - tick, by + bh);
+      ctx.moveTo(bx + tick, by + bh); ctx.lineTo(bx, by + bh); ctx.lineTo(bx, by + bh - tick);
+      ctx.stroke();
+      ctx.restore();
     }
 
-    // Crisp crosshair at cursor position.
-    const px = (hoverPoint.x - sx) * zx;
-    const py = (hoverPoint.y - sy) * zy;
-    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(px, 0);
-    ctx.lineTo(px, size);
-    ctx.moveTo(0, py);
-    ctx.lineTo(size, py);
-    ctx.stroke();
-  }, [source, boxMode, hoverPoint, dragRect, grid.cellWidth, grid.cellHeight]);
+    // Crisp crosshair at cursor position when the pointer is over the loupe view.
+    if (hoverPoint) {
+      const px = (hoverPoint.x - sx) * zx;
+      const py = (hoverPoint.y - sy) * zy;
+      if (px >= 0 && px <= size && py >= 0 && py <= size) {
+        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(px, 0);
+        ctx.lineTo(px, size);
+        ctx.moveTo(0, py);
+        ctx.lineTo(size, py);
+        ctx.stroke();
+      }
+    }
+  }, [source, boxMode, calibratedBox, boxDragRect, hoverPoint, dragRect, grid.cellWidth, grid.cellHeight, soloView, loupePos !== null]);
 
   /* ------------------------------ Result canvas ------------------------------ */
 
   useEffect(() => {
     const canvas = resultCanvasRef.current;
-    if (!canvas || !analysis) return;
-    canvas.width = analysis.width;
-    canvas.height = analysis.height;
+    if (!canvas || !analysis || !previewMetrics) return;
+    const { cell, gutter, canvasWidth, canvasHeight } = previewMetrics;
+    canvas.width = canvasWidth;
+    canvas.height = canvasHeight;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.clearRect(0, 0, canvasWidth, canvasHeight);
+    ctx.fillStyle = '#fffdf7';
+    ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+
     for (let r = 0; r < analysis.height; r++) {
       for (let c = 0; c < analysis.width; c++) {
         const idx = analysis.cells[r]?.[c] ?? -1;
@@ -832,10 +997,48 @@ export function ImageImportStudio({
         } else {
           ctx.fillStyle = (r + c) % 2 === 0 ? '#f4efe4' : '#e7dfcf';
         }
-        ctx.fillRect(c, r, 1, 1);
+        ctx.fillRect(gutter + c * cell, gutter + r * cell, cell, cell);
       }
     }
-  }, [analysis]);
+
+    // Inner grid lines.
+    ctx.save();
+    ctx.strokeStyle = 'rgba(29, 43, 47, 0.24)';
+    ctx.lineWidth = Math.max(1, Math.round(cell * 0.06));
+    ctx.beginPath();
+    for (let c = 0; c <= analysis.width; c++) {
+      const x = Math.round(gutter + c * cell) + 0.5;
+      ctx.moveTo(x, gutter);
+      ctx.lineTo(x, gutter + analysis.height * cell);
+    }
+    for (let r = 0; r <= analysis.height; r++) {
+      const y = Math.round(gutter + r * cell) + 0.5;
+      ctx.moveTo(gutter, y);
+      ctx.lineTo(gutter + analysis.width * cell, y);
+    }
+    ctx.stroke();
+
+    // Outer grid border.
+    ctx.strokeStyle = '#1d2b2f';
+    ctx.lineWidth = Math.max(2, Math.round(cell * 0.12));
+    ctx.strokeRect(gutter + ctx.lineWidth / 2, gutter + ctx.lineWidth / 2, analysis.width * cell - ctx.lineWidth, analysis.height * cell - ctx.lineWidth);
+    ctx.restore();
+
+    // Row and column numbers in the label gutter.
+    const fontSize = Math.max(8, Math.min(15, Math.round(cell * 0.42)));
+    ctx.save();
+    ctx.fillStyle = '#3c4b4e';
+    ctx.font = `600 ${fontSize}px "DM Sans", system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let c = 0; c < analysis.width; c++) {
+      ctx.fillText(String(c + 1), gutter + (c + 0.5) * cell, gutter / 2);
+    }
+    for (let r = 0; r < analysis.height; r++) {
+      ctx.fillText(String(r + 1), gutter / 2, gutter + (r + 0.5) * cell);
+    }
+    ctx.restore();
+  }, [analysis, previewMetrics]);
 
   /* ------------------------------ Source interactions ------------------------------ */
 
@@ -863,6 +1066,16 @@ export function ImageImportStudio({
     return { x, y, width, height };
   };
 
+  const clampBoxToCrop = (rect: ImageCrop): ImageCrop => {
+    const minW = Math.min(2, crop.width);
+    const minH = Math.min(2, crop.height);
+    const width = clamp(Math.round(rect.width), minW, crop.width);
+    const height = clamp(Math.round(rect.height), minH, crop.height);
+    const x = clamp(Math.round(rect.x), crop.x, crop.x + crop.width - width);
+    const y = clamp(Math.round(rect.y), crop.y, crop.y + crop.height - height);
+    return { x, y, width, height };
+  };
+
   const onSourcePointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (!source) return;
     const p = pointFromEvent(e);
@@ -870,13 +1083,29 @@ export function ImageImportStudio({
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
     if (boxMode) {
+      setLoupeHidden(false);
       dragRef.current = { mode: 'box', startX: p.x, startY: p.y };
       updateDragRect({ x: p.x, y: p.y, width: 0, height: 0 });
       e.currentTarget.style.cursor = 'crosshair';
       return;
     }
+    const tolerance = cropTolerance(e.currentTarget, source);
+    // The selected measurement box can be moved or resized with its handles before crop controls.
+    if (!e.shiftKey && !e.altKey && calibratedBox) {
+      const boxHit = cropHandleAt(calibratedBox, p.x, p.y, tolerance);
+      if (boxHit) {
+        setLoupeHidden(false);
+        dragRef.current =
+          boxHit === 'move'
+            ? { mode: 'box-move', startX: p.x, startY: p.y, original: calibratedBox }
+            : { mode: 'box-resize', startX: p.x, startY: p.y, handle: boxHit, original: calibratedBox };
+        updateBoxDragRect(calibratedBox);
+        e.currentTarget.style.cursor = cursorForCropHit(boxHit);
+        return;
+      }
+    }
     const fullImage = crop.x === 0 && crop.y === 0 && crop.width === source.width && crop.height === source.height;
-    const hit = e.shiftKey || e.altKey ? null : cropHandleAt(crop, p.x, p.y, cropTolerance(e.currentTarget, source));
+    const hit = e.shiftKey || e.altKey ? null : cropHandleAt(crop, p.x, p.y, tolerance);
     // With the default full-image crop there is nothing to move — dragging inside draws a fresh crop.
     if (hit === 'move') {
       if (!fullImage) {
@@ -900,12 +1129,16 @@ export function ImageImportStudio({
     if (!source) return;
     const p = pointFromEvent(e);
     if (!p) return;
-    if (boxMode) setHoverPoint(p);
+    if (boxMode || calibratedBox) setHoverPoint(p);
     const state = dragRef.current;
+    const tolerance = cropTolerance(e.currentTarget, source);
     if (!state) {
-      e.currentTarget.style.cursor = boxMode
-        ? 'crosshair'
-        : cursorForCropHit(cropHandleAt(crop, p.x, p.y, cropTolerance(e.currentTarget, source)));
+      if (boxMode) {
+        e.currentTarget.style.cursor = 'crosshair';
+        return;
+      }
+      const boxHit = !e.shiftKey && !e.altKey && calibratedBox ? cropHandleAt(calibratedBox, p.x, p.y, tolerance) : null;
+      e.currentTarget.style.cursor = cursorForCropHit(boxHit ?? cropHandleAt(crop, p.x, p.y, tolerance));
       return;
     }
     const bounds = { width: source.width, height: source.height };
@@ -915,6 +1148,16 @@ export function ImageImportStudio({
       const width = Math.max(1, Math.ceil(Math.abs(p.x - state.startX)));
       const height = Math.max(1, Math.ceil(Math.abs(p.y - state.startY)));
       updateDragRect({ x, y, width, height });
+      return;
+    }
+    if (state.mode === 'box-move') {
+      updateBoxDragRect(clampBoxToCrop(moveCrop(state.original, p.x - state.startX, p.y - state.startY, bounds)));
+      e.currentTarget.style.cursor = 'move';
+      return;
+    }
+    if (state.mode === 'box-resize') {
+      updateBoxDragRect(clampBoxToCrop(resizeCrop(state.original, state.handle, p.x, p.y, bounds, 4)));
+      e.currentTarget.style.cursor = cursorForCropHit(state.handle);
       return;
     }
     if (state.mode === 'move') {
@@ -929,22 +1172,33 @@ export function ImageImportStudio({
   };
 
   const applySampleBox = useCallback(
-    (box: ImageCrop, snap: boolean) => {
+    (box: ImageCrop, snap: boolean, colsInBox: number, rowsInBox: number) => {
       if (!source || !cropped) return;
-      const cellW = Math.max(2, box.width);
-      const cellH = Math.max(2, box.height);
+      setLoupeHidden(false);
+      const width = Math.max(2, box.width);
+      const height = Math.max(2, box.height);
+      const cols = Math.max(1, Math.min(200, Math.round(colsInBox)));
+      const rows = Math.max(1, Math.min(200, Math.round(rowsInBox)));
       const refined = refineGridFromSampleBox(
         cropped,
-        { x: box.x - crop.x, y: box.y - crop.y, width: cellW, height: cellH },
-        { snap },
+        { x: box.x - crop.x, y: box.y - crop.y, width, height },
+        { snap, cols, rows },
       );
-      setCalibratedBox({ x: box.x, y: box.y, width: cellW, height: cellH });
+      setCalibratedBox({ x: box.x, y: box.y, width, height });
       setBoxWasSnapped(refined.snapped);
       setGrid(refined.grid);
       setExcludeGridLines(true);
     },
     [source, cropped, crop.x, crop.y],
   );
+
+  const updateBoxCounts = (patch: { cols?: number; rows?: number }) => {
+    const cols = patch.cols !== undefined ? clamp(Math.round(patch.cols), 1, 200) : boxCols;
+    const rows = patch.rows !== undefined ? clamp(Math.round(patch.rows), 1, 200) : boxRows;
+    setBoxCols(cols);
+    setBoxRows(rows);
+    if (calibratedBox && !boxMode) applySampleBox(calibratedBox, snapMeasuredBox, cols, rows);
+  };
 
   const onSourcePointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const state = dragRef.current;
@@ -955,8 +1209,14 @@ export function ImageImportStudio({
       const rect = dragRectRef.current;
       updateDragRect(null);
       if (!rect || rect.width < 3 || rect.height < 3) return;
-      applySampleBox(rect, snapMeasuredBox);
+      applySampleBox(rect, snapMeasuredBox, boxCols, boxRows);
       setBoxMode(false);
+      return;
+    }
+    if (state.mode === 'box-move' || state.mode === 'box-resize') {
+      const rect = boxDragRectRef.current ?? state.original;
+      updateBoxDragRect(null);
+      applySampleBox(clampBoxToCrop(rect), snapMeasuredBox, boxCols, boxRows);
       return;
     }
     if (state.mode === 'draw') {
@@ -1091,24 +1351,153 @@ export function ImageImportStudio({
   const zeroStitches = Boolean(analysis && analysis.stats.filledCells === 0);
   const analysisError = analysisState && !analysisState.ok ? analysisState.error : null;
   const shownError = fileError ?? analysisError ?? submitError;
+  const sourceFitWidth =
+    source && sourceViewport.width > 0 && sourceViewport.height > 0
+      ? Math.min(sourceViewport.width, sourceViewport.height * (source.width / source.height))
+      : null;
+  const loupeBox =
+    boxMode && dragRect && dragRect.width >= 1 && dragRect.height >= 1
+      ? dragRect
+      : boxDragRect ?? calibratedBox;
+  const loupeAnchorX = loupeBox ? loupeBox.x + loupeBox.width / 2 : hoverPoint?.x ?? (source ? source.width : 0);
+  const tileLoops =
+    tileInfo && analysis
+      ? {
+          x: Math.max(1, Math.floor(analysis.width / Math.max(1, tileInfo.periodX))),
+          y: Math.max(1, Math.floor(analysis.height / Math.max(1, tileInfo.periodY))),
+        }
+      : null;
+  const loupeVisible = Boolean(source) && (boxMode || Boolean(calibratedBox)) && soloView !== 'result' && !loupeHidden;
+
+  useEffect(() => {
+    if (!loupeVisible) {
+      loupeDragRef.current = null;
+      return;
+    }
+    setLoupePos((prev) => {
+      if (prev) return prev;
+      const rect = sourceStageRef.current?.getBoundingClientRect();
+      const lw = 278;
+      const lh = 334;
+      const gap = 12;
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+      let x = vw - lw - 16;
+      let y = rect ? rect.top + gap : 80;
+      if (rect) {
+        const boxOnRight = loupeAnchorX > (source?.width ?? 1) * 0.55;
+        x = boxOnRight ? rect.left - lw - gap : rect.right + gap;
+        if (x < 8 || x + lw > vw - 8) {
+          x = boxOnRight ? rect.left + gap : rect.right - lw - gap;
+        }
+      }
+      x = clamp(x, 8, Math.max(8, vw - lw - 8));
+      y = clamp(y, 8, Math.max(8, vh - lh - 8));
+      return { x, y };
+    });
+  }, [loupeVisible, loupeAnchorX, source]);
+
+  const onLoupePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const rect = e.currentTarget.getBoundingClientRect();
+    loupeDragRef.current = { pointerId: e.pointerId, offsetX: e.clientX - rect.left, offsetY: e.clientY - rect.top };
+    e.currentTarget.style.cursor = 'grabbing';
+  };
+
+  const onLoupePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = loupeDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const width = e.currentTarget.offsetWidth || 278;
+    const height = e.currentTarget.offsetHeight || 334;
+    const maxX = Math.max(8, window.innerWidth - width - 8);
+    const maxY = Math.max(8, window.innerHeight - height - 8);
+    setLoupePos({
+      x: clamp(e.clientX - drag.offsetX, 8, maxX),
+      y: clamp(e.clientY - drag.offsetY, 8, maxY),
+    });
+  };
+
+  const onLoupePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = loupeDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    loupeDragRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    e.currentTarget.style.cursor = 'grab';
+  };
+
+  const mergePaletteColor = (fromHexRaw: string, toHexRaw: string) => {
+    const from = fromHexRaw.toLowerCase();
+    const to = toHexRaw.toLowerCase();
+    if (!from || !to || from === to) return;
+    setDeletedColors((prev) => prev.filter((h) => h.toLowerCase() !== from));
+    setColorMerges((prev) => {
+      const next = { ...prev };
+      for (const [key, value] of Object.entries(next)) {
+        if (value.toLowerCase() === from) next[key] = to;
+      }
+      next[from] = to;
+      return next;
+    });
+    setMergeTargets((prev) => {
+      const next = { ...prev };
+      delete next[from];
+      return next;
+    });
+  };
+
+  const deletePaletteColor = (hexRaw: string) => {
+    const hex = hexRaw.toLowerCase();
+    setColorMerges((prev) => {
+      const next = { ...prev };
+      delete next[hex];
+      return next;
+    });
+    setDeletedColors((prev) => (prev.includes(hex) ? prev : [...prev, hex]));
+    setMergeTargets((prev) => {
+      const next = { ...prev };
+      delete next[hex];
+      return next;
+    });
+  };
+
+  const resetPaletteEdits = () => {
+    setColorMerges({});
+    setDeletedColors([]);
+    setMergeTargets({});
+  };
 
   /* --------------------------------- Render --------------------------------- */
 
   return (
-    <div className="grid gap-0 lg:grid-cols-[1.02fr_0.98fr]">
+    <div className={cn('grid gap-0', showFields && 'lg:grid-cols-[minmax(0,1fr)_minmax(360px,0.72fr)]')}>
       {/* Left: source + quantized preview */}
-      <div className="border-b border-line p-5 sm:p-7 lg:border-r lg:border-b-0">
+      <div className={cn('border-b border-line p-5 sm:p-7 lg:border-b-0', showFields && 'lg:border-r')}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="label mb-0 flex items-center gap-2">
             <span className="flex h-5 w-5 items-center justify-center rounded-full bg-ink text-[10px] font-bold text-cream">1</span>
             Upload &amp; frame the artwork
           </div>
-          {source && (
-            <button type="button" onClick={() => fileInputRef.current?.click()} className="btn btn-outline px-3 py-1.5 text-[12px]">
-              <RefreshCw className="h-3.5 w-3.5" />
-              Replace image
+          <div className="flex flex-wrap items-center gap-2">
+            {source && (
+              <button type="button" onClick={() => fileInputRef.current?.click()} className="btn btn-outline px-3 py-1.5 text-[12px]">
+                <RefreshCw className="h-3.5 w-3.5" />
+                Replace image
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowFields((v) => !v)}
+              aria-pressed={showFields}
+              className="btn btn-outline px-3 py-1.5 text-[12px]"
+              title={showFields ? 'Hide tuning fields and expand the previews' : 'Show tuning fields'}
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              {showFields ? 'Hide fields' : 'Show fields'}
             </button>
-          )}
+          </div>
         </div>
         <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/tiff,image/svg+xml,.svg" className="hidden" onChange={handleFileInput} />
 
@@ -1192,48 +1581,109 @@ export function ImageImportStudio({
               </div>
             </div>
 
-            <div className="relative overflow-hidden rounded-2xl border border-line bg-[#1a2426] p-1.5 shadow-soft">
-              <div className={cn('thin-scroll overflow-auto rounded-xl', sourceZoom > 1 && 'max-h-[540px]')}>
-                <canvas
-                  ref={sourceCanvasRef}
-                  onPointerDown={onSourcePointerDown}
-                  onPointerMove={onSourcePointerMove}
-                  onPointerUp={onSourcePointerUp}
-                  onPointerCancel={onSourcePointerUp}
-                  onPointerLeave={(e) => {
-                    setHoverPoint(null);
-                    if (!dragRef.current) e.currentTarget.style.cursor = 'crosshair';
-                  }}
-                  style={{
-                    width: `${sourceZoom * 100}%`,
-                    imageRendering: sourceZoom >= 2 ? 'pixelated' : 'auto',
-                  }}
-                  className="block h-auto max-w-none cursor-crosshair touch-none rounded-xl select-none"
-                  aria-label="Source image with grid overlay — drag outside the crop to draw a new region, drag inside to move it, or drag handles to resize"
-                />
-              </div>
-              {boxMode && hoverPoint && (
-                <div
-                  className={cn(
-                    'pointer-events-none absolute top-3 z-10 overflow-hidden rounded-xl border-2 border-amber-400 bg-[#141d1f] shadow-lg',
-                    hoverPoint.x > source.width * 0.55 ? 'left-3' : 'right-3',
-                  )}
-                >
-                  <canvas
-                    ref={loupeCanvasRef}
-                    width={136}
-                    height={136}
-                    className="block h-[136px] w-[136px]"
-                    style={{ imageRendering: 'pixelated' }}
-                  />
-                  <div className="border-t border-white/10 bg-[#141d1f]/95 px-2 py-1 text-center font-mono text-[10px] font-semibold text-amber-300 tabular-nums">
-                    {dragRect && dragRect.width >= 2 && dragRect.height >= 2
-                      ? `${dragRect.width}×${dragRect.height} px`
-                      : `(${Math.round(hoverPoint.x)}, ${Math.round(hoverPoint.y)})`}
+            <div className={cn('grid gap-4', soloView ? 'grid-cols-1' : 'lg:grid-cols-2')}>
+              {soloView !== 'result' && (
+              <div className="flex min-w-0 flex-col">
+                <div className="mb-2 flex min-h-[22px] items-center justify-between gap-2">
+                  <div className="label mb-0">Source image</div>
+                  <div className="flex items-center gap-2">
+                    <span className="hidden text-[10.5px] font-medium text-ink-soft sm:inline">Drag edges &amp; crop handles to fine-tune</span>
+                    <button
+                      type="button"
+                      onClick={() => setSoloView((v) => (v === 'source' ? null : 'source'))}
+                      className="inline-flex items-center gap-1 rounded-lg border border-line bg-white/85 px-2 py-1 text-[10.5px] font-semibold text-ink-soft transition hover:border-teal/50 hover:text-teal-dark cursor-pointer"
+                      title={soloView === 'source' ? 'Show source and quantized preview together' : 'Show only the source image'}
+                    >
+                      {soloView === 'source' ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
+                      {soloView === 'source' ? 'Show both' : 'Source only'}
+                    </button>
                   </div>
                 </div>
+                <div ref={sourceStageRef} className="relative flex h-[min(68vh,760px)] min-h-[360px] flex-col overflow-hidden rounded-2xl border border-line bg-[#1a2426] p-1.5 shadow-soft">
+                  <div
+                    ref={sourceViewportRef}
+                    className={cn('thin-scroll flex-1 rounded-xl', sourceZoom === 1 ? 'flex items-center justify-center overflow-hidden' : 'overflow-auto')}
+                  >
+                    <canvas
+                      ref={sourceCanvasRef}
+                      onPointerDown={onSourcePointerDown}
+                      onPointerMove={onSourcePointerMove}
+                      onPointerUp={onSourcePointerUp}
+                      onPointerCancel={onSourcePointerUp}
+                      onPointerLeave={(e) => {
+                        setHoverPoint(null);
+                        if (!dragRef.current) e.currentTarget.style.cursor = 'crosshair';
+                      }}
+                      style={{
+                        width:
+                          sourceZoom === 1 && sourceFitWidth
+                            ? `${sourceFitWidth}px`
+                            : sourceFitWidth
+                              ? `${sourceFitWidth * sourceZoom}px`
+                              : `${sourceZoom * 100}%`,
+                        imageRendering: sourceZoom >= 2 ? 'pixelated' : 'auto',
+                      }}
+                      className="block h-auto max-w-none cursor-crosshair touch-none rounded-xl select-none"
+                      aria-label="Source image with grid overlay — drag outside the crop to draw a new region, drag inside to move it, or drag handles to resize"
+                    />
+                  </div>
+                </div>
+              </div>
+              )}
+
+              {soloView !== 'source' && (
+              <div className="flex min-w-0 flex-col">
+                <div className="mb-2 flex min-h-[22px] flex-wrap items-center justify-between gap-2">
+                  <div className="label mb-0 flex items-center gap-2">
+                    <Sparkles className="h-3.5 w-3.5 text-coral" />
+                    Quantized preview
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {analysis && (
+                      <span className="rounded-full bg-ink/6 px-2.5 py-1 text-[11px] font-semibold text-ink-soft tabular-nums">
+                        {analysis.width}×{analysis.height} · {analysis.stats.filledCells} stitches · {analysis.palette.length} colors
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setSoloView((v) => (v === 'result' ? null : 'result'))}
+                      className="inline-flex items-center gap-1 rounded-lg border border-line bg-white/85 px-2 py-1 text-[10.5px] font-semibold text-ink-soft transition hover:border-teal/50 hover:text-teal-dark cursor-pointer"
+                      title={soloView === 'result' ? 'Show source and quantized preview together' : 'Show only the quantized preview'}
+                    >
+                      {soloView === 'result' ? <Minimize2 className="h-3 w-3" /> : <Maximize2 className="h-3 w-3" />}
+                      {soloView === 'result' ? 'Show both' : 'Quantized only'}
+                    </button>
+                  </div>
+                </div>
+                <div className={cn('editor-bg flex min-h-[360px] items-center justify-center overflow-hidden rounded-2xl border border-line p-4', soloView === 'result' ? 'h-[min(78vh,900px)]' : 'h-[min(68vh,760px)]')}>
+                  {analysis ? (
+                    <canvas
+                      ref={resultCanvasRef}
+                      className="block h-auto max-w-full rounded-md shadow-[0_8px_24px_-10px_rgba(29,43,47,0.45)]"
+                      style={
+                        previewMetrics
+                          ? {
+                              width: `min(100%, calc((${soloView === 'result' ? 'min(78vh, 900px)' : 'min(68vh, 760px)'} - 40px) * ${previewMetrics.canvasWidth / previewMetrics.canvasHeight}))`,
+                            }
+                          : undefined
+                      }
+                      aria-label="Quantized grid preview with grid lines and row/column numbers"
+                    />
+                  ) : (
+                    <p className="max-w-xs px-4 py-6 text-center text-[12px] leading-relaxed text-ink-soft">
+                      {analysisError ?? 'Adjust the grid so the preview can be computed.'}
+                    </p>
+                  )}
+                </div>
+              </div>
               )}
             </div>
+            {zeroStitches && (
+              <p className="rounded-xl border border-butter bg-butter-soft/70 px-3 py-2 text-[11.5px] font-medium text-ink">
+                Every cell came out empty. If the background removal swallowed the artwork, try a tighter tolerance, a different background color, or
+                “Keep background”.
+              </p>
+            )}
             <div className="flex flex-wrap items-center gap-2">
               <button type="button" onClick={handleAutoDetect} className="btn btn-dark px-3 py-1.5 text-[12px]" title="Automatically detect grid lines and stitch count">
                 <ScanSearch className="h-3.5 w-3.5" />
@@ -1242,18 +1692,20 @@ export function ImageImportStudio({
               <button
                 type="button"
                 onClick={() => {
-                  setBoxMode((v) => !v);
+                  const next = !boxMode;
+                  setBoxMode(next);
                   setHoverPoint(null);
+                  if (next) setLoupeHidden(false);
                 }}
                 aria-pressed={boxMode}
                 className={cn(
                   'btn px-3 py-1.5 text-[12px]',
                   boxMode ? 'border-amber-500 bg-amber-500 text-white hover:bg-amber-600' : 'btn-outline',
                 )}
-                title="Zoom into one square and drag its border to apply that cell ratio to the whole image"
+                title="Drag a box spanning several cells, then enter how many columns and rows it covers to calibrate the grid"
               >
                 <Grid3x3 className="h-3.5 w-3.5" />
-                {boxMode ? 'Cancel box' : 'Measure 1 box'}
+                {boxMode ? 'Cancel box' : 'Measure area'}
               </button>
               <button type="button" onClick={handleFitToCrop} className="btn btn-outline px-3 py-1.5 text-[12px]" title="Stretch current columns & rows evenly across the crop">
                 <Grid3x3 className="h-3.5 w-3.5" />
@@ -1263,30 +1715,72 @@ export function ImageImportStudio({
                 <Crop className="h-3.5 w-3.5" />
                 Reset crop
               </button>
-              {calibratedBox && !boxMode && (
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-900 select-none">
+              <span className="ml-auto hidden items-center gap-1.5 text-[11px] text-ink-soft sm:inline-flex">
+                <Wand2 className="h-3.5 w-3.5 text-teal" />
+                {boxMode
+                  ? `Drag a box over ${boxCols}×${boxRows} cells — or measure a larger area and enter its grid count below`
+                  : calibratedBox
+                    ? `Ref ${Math.round(calibratedBox.width)}×${Math.round(calibratedBox.height)} px = ${boxCols}×${boxRows} cells${boxWasSnapped ? ` → snapped ${round2(grid.cellWidth)}×${round2(grid.cellHeight)} px/cell` : ''} → ${grid.cols}×${grid.rows} grid · drag amber box/handles to adjust`
+                    : 'Drag to crop · drag inside to move · handles resize · Shift-drag redraws'}
+              </span>
+            </div>
+            {boxMode && (
+              <div className="flex flex-wrap items-end gap-3 rounded-xl border border-amber-400/60 bg-amber-50/90 px-3 py-2.5">
+                <div className="min-w-[170px] flex-1">
+                  <div className="text-[11px] font-semibold text-amber-950">Measure a grid area</div>
+                  <div className="mt-0.5 text-[10.5px] text-amber-900/85">
+                    Drag a box across a large block of cells, then enter how many columns and rows it spans.
+                  </div>
+                </div>
+                <div className="w-28">
+                  <NumericField label="Cols in box" value={boxCols} min={1} max={200} integer onCommit={(v) => updateBoxCounts({ cols: v })} />
+                </div>
+                <div className="w-28">
+                  <NumericField label="Rows in box" value={boxRows} min={1} max={200} integer onCommit={(v) => updateBoxCounts({ rows: v })} />
+                </div>
+                <label className="inline-flex h-[34px] cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-amber-900 select-none">
+                  <input
+                    type="checkbox"
+                    checked={snapMeasuredBox}
+                    onChange={(e) => setSnapMeasuredBox(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-amber-600"
+                  />
+                  Snap edges
+                </label>
+              </div>
+            )}
+            {calibratedBox && !boxMode && (
+              <div className="flex flex-wrap items-end gap-3 rounded-xl border border-amber-400/50 bg-amber-50/80 px-3 py-2.5">
+                <div className="min-w-[170px] flex-1">
+                  <div className="text-[11px] font-semibold text-amber-950">
+                    Selected reference box <span className="font-normal text-amber-800/80">· drag inside to move, drag handles to resize</span>
+                  </div>
+                  <div className="mt-0.5 font-mono text-[10.5px] text-amber-900/80 tabular-nums">
+                    {Math.round(calibratedBox.width)}×{Math.round(calibratedBox.height)} px · {boxCols}×{boxRows} cells ·{' '}
+                    {round2(grid.cellWidth)}×{round2(grid.cellHeight)} px/cell · grid {grid.cols}×{grid.rows}
+                  </div>
+                </div>
+                <div className="w-28">
+                  <NumericField label="Cols in box" value={boxCols} min={1} max={200} integer onCommit={(v) => updateBoxCounts({ cols: v })} />
+                </div>
+                <div className="w-28">
+                  <NumericField label="Rows in box" value={boxRows} min={1} max={200} integer onCommit={(v) => updateBoxCounts({ rows: v })} />
+                </div>
+                <label className="inline-flex h-[34px] cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-amber-900 select-none">
                   <input
                     type="checkbox"
                     checked={snapMeasuredBox}
                     onChange={(e) => {
                       const next = e.target.checked;
                       setSnapMeasuredBox(next);
-                      applySampleBox(calibratedBox, next);
+                      applySampleBox(calibratedBox, next, boxCols, boxRows);
                     }}
                     className="h-3.5 w-3.5 accent-amber-600"
                   />
                   Snap edges
                 </label>
-              )}
-              <span className="ml-auto hidden items-center gap-1.5 text-[11px] text-ink-soft sm:inline-flex">
-                <Wand2 className="h-3.5 w-3.5 text-teal" />
-                {boxMode
-                  ? 'Use the loupe or Zoom + to trace 1 square precisely'
-                  : calibratedBox
-                    ? `Ref ${Math.round(calibratedBox.width)}×${Math.round(calibratedBox.height)} px${boxWasSnapped ? ` → snapped ${round2(grid.cellWidth)}×${round2(grid.cellHeight)}` : ''} → ${grid.cols}×${grid.rows}`
-                    : 'Drag to crop · drag inside to move · handles resize · Shift-drag redraws'}
-              </span>
-            </div>
+              </div>
+            )}
             {!isGenericMode && graphGridMatch && graphGridMatch.isGraphGrid && (() => {
               const marginsAlreadyTrimmed =
                 crop.x === graphGridMatch.crop.x &&
@@ -1350,21 +1844,6 @@ export function ImageImportStudio({
                     <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-white/75 px-2 py-1 text-[10.5px] font-semibold text-ink select-none hover:bg-white">
                       <input
                         type="checkbox"
-                        checked={snapToTile}
-                        onChange={(e) => setSnapToTile(e.target.checked)}
-                        className="h-3 w-3 accent-[#0f766e]"
-                      />
-                      Snap repeating tile
-                      {tileInfo && (
-                        <span className="rounded bg-teal/15 px-1 font-mono text-[10px] text-teal tabular-nums">
-                          {tileInfo.periodX}×{tileInfo.periodY}
-                          {tileInfo.applied && tileInfo.changedCells > 0 ? ` (${tileInfo.changedCells})` : ''}
-                        </span>
-                      )}
-                    </label>
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-white/75 px-2 py-1 text-[10.5px] font-semibold text-ink select-none hover:bg-white">
-                      <input
-                        type="checkbox"
                         checked={cleanSpecks}
                         onChange={(e) => setCleanSpecks(e.target.checked)}
                         className="h-3 w-3 accent-[#0f766e]"
@@ -1388,6 +1867,68 @@ export function ImageImportStudio({
                 </div>
               );
             })()}
+            <div className={cn('flex flex-wrap items-center gap-3 rounded-xl border border-line bg-paper/60 px-3 py-2', effectivePaletteMode === 'existing' && 'opacity-50')}>
+              <div className="flex min-w-[220px] flex-1 items-center gap-2.5">
+                <label htmlFor="import-image-clarity" className="shrink-0 text-[11px] font-semibold tracking-wide text-ink-soft uppercase">
+                  Image clarity
+                </label>
+                <input
+                  id="import-image-clarity"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={clarity}
+                  disabled={effectivePaletteMode === 'existing'}
+                  onChange={(e) => setClarity(Number(e.target.value))}
+                  className="h-4 flex-1 accent-[#0f766e] disabled:cursor-not-allowed"
+                />
+                <span className="w-10 shrink-0 rounded-full bg-white px-1.5 py-0.5 text-center font-mono text-[10.5px] font-semibold text-ink tabular-nums">
+                  {clarity}%
+                </span>
+              </div>
+              <span className="text-[10.5px] leading-snug text-ink-soft">
+                Merges small gradients &amp; near-identical shades so noisy cells don’t split into extra colors.
+              </span>
+            </div>
+            {analysis && (
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-teal/25 bg-teal-soft/35 px-3 py-2">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-ink select-none">
+                  <input
+                    type="checkbox"
+                    checked={snapToTile}
+                    onChange={(e) => setSnapToTile(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[#0f766e]"
+                  />
+                  <Repeat2 className="h-3.5 w-3.5 text-teal" />
+                  Loop repeating pattern
+                </label>
+                {tileInfo && tileLoops ? (
+                  <>
+                    <span className="rounded-full bg-white/75 px-2 py-0.5 font-mono text-[10px] font-semibold text-teal tabular-nums ring-1 ring-teal/20">
+                      {tileLoops.x > 1 && tileLoops.y > 1
+                        ? `${tileInfo.periodX}×${tileInfo.periodY} cell loop · ${tileLoops.x}×${tileLoops.y} repeats`
+                        : tileLoops.x > 1
+                          ? `${tileInfo.periodX} cell horizontal loop · ${tileLoops.x} repeats`
+                          : tileLoops.y > 1
+                            ? `${tileInfo.periodY} row vertical loop · ${tileLoops.y} repeats`
+                            : `${tileInfo.periodX}×${tileInfo.periodY} cell repeat`}
+                      {' · '}
+                      {Math.round(tileInfo.confidence * 100)}% match
+                    </span>
+                    <span className="text-[10.5px] leading-snug text-ink-soft">
+                      {tileInfo.applied
+                        ? `Repeats synced across width & height${tileInfo.changedCells > 0 ? ` · ${tileInfo.changedCells} stray cells corrected` : ' · already clean'}.`
+                        : 'Pattern repeat detected. Turn this on to loop the clean tile through the width and height.'}
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-[10.5px] leading-snug text-ink-soft">
+                    No strong horizontal/vertical repeat detected at this grid size. Try “Measure area” or adjust columns &amp; rows.
+                  </span>
+                )}
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               <NumericField label="Crop X" value={crop.x} min={0} max={Math.max(0, source.width - crop.width)} integer suffix="px" onCommit={(v) => updateCropField({ x: v })} />
               <NumericField label="Crop Y" value={crop.y} min={0} max={Math.max(0, source.height - crop.height)} integer suffix="px" onCommit={(v) => updateCropField({ y: v })} />
@@ -1395,44 +1936,12 @@ export function ImageImportStudio({
               <NumericField label="Crop H" value={crop.height} min={1} max={source.height} integer suffix="px" onCommit={(v) => updateCropField({ height: v })} />
             </div>
 
-            <div>
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-                <div className="label mb-0 flex items-center gap-2">
-                  <Sparkles className="h-3.5 w-3.5 text-coral" />
-                  Quantized preview
-                </div>
-                {analysis && (
-                  <span className="rounded-full bg-ink/6 px-2.5 py-1 text-[11px] font-semibold text-ink-soft tabular-nums">
-                    {analysis.width}×{analysis.height} · {analysis.stats.filledCells} stitches · {analysis.palette.length} colors
-                  </span>
-                )}
-              </div>
-              <div className="editor-bg flex min-h-[180px] items-center justify-center overflow-hidden rounded-2xl border border-line p-3">
-                {analysis ? (
-                  <canvas
-                    ref={resultCanvasRef}
-                    className="block h-auto max-h-[360px] w-auto max-w-full rounded-md shadow-[0_8px_24px_-10px_rgba(29,43,47,0.45)]"
-                    style={{ imageRendering: 'pixelated' }}
-                    aria-label="Quantized grid preview"
-                  />
-                ) : (
-                  <p className="max-w-xs px-4 py-6 text-center text-[12px] leading-relaxed text-ink-soft">
-                    {analysisError ?? 'Adjust the grid so the preview can be computed.'}
-                  </p>
-                )}
-              </div>
-              {zeroStitches && (
-                <p className="mt-2 rounded-xl border border-butter bg-butter-soft/70 px-3 py-2 text-[11.5px] font-medium text-ink">
-                  Every cell came out empty. If the background removal swallowed the artwork, try a tighter tolerance, a different background color, or
-                  “Keep background”.
-                </p>
-              )}
-            </div>
           </div>
         )}
       </div>
 
       {/* Right: settings + palette + submit */}
+      {showFields && (
       <div className="flex flex-col p-5 sm:p-7">
         {header}
         {!source ? (
@@ -1689,38 +2198,95 @@ export function ImageImportStudio({
 
             {analysis && (
               <div className="mt-4">
-                <div className="mb-2 flex items-center justify-between">
-                  <div className="label mb-0">Palette preview</div>
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <div className="label mb-0">Palette preview</div>
+                    {paletteEditsActive && (
+                      <button
+                        type="button"
+                        onClick={resetPaletteEdits}
+                        className="rounded-md border border-line bg-white px-1.5 py-0.5 text-[10px] font-semibold text-ink-soft transition hover:border-coral/50 hover:text-coral-dark cursor-pointer"
+                        title="Restore the detected palette and clear merges/deletes"
+                      >
+                        Reset colors
+                      </button>
+                    )}
+                  </div>
                   <span className="text-[11px] font-medium text-ink-soft">
                     {analysis.stats.colorsUsed} of {analysis.palette.length} used
                   </span>
                 </div>
-                <div className="thin-scroll grid max-h-[190px] grid-cols-1 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
+                <p className="mb-2 text-[10.5px] leading-snug text-ink-soft">
+                  Merge a color into another or delete it to clear those cells — the quantized preview updates immediately.
+                </p>
+                <div className="thin-scroll grid max-h-[330px] grid-cols-1 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
                   {analysis.palette.map((color, i) => {
                     const count = analysis.stats.colorCounts[i] ?? 0;
+                    const hexKey = color.hex.toLowerCase();
+                    const otherColors = analysis.palette.filter((c) => c.hex.toLowerCase() !== hexKey);
+                    const mergeTo = mergeTargets[hexKey] ?? '';
                     return (
                       <div
                         key={`${color.id}-${i}`}
                         className={cn(
-                          'flex items-center gap-2 rounded-xl border border-line bg-white/70 px-2 py-1.5',
-                          count === 0 && 'opacity-50',
+                          'flex flex-col gap-1.5 rounded-xl border border-line bg-white/70 px-2 py-1.5',
+                          count === 0 && 'opacity-65',
                         )}
                       >
-                        <span
-                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[10px] font-bold ring-1 ring-black/10"
-                          style={{ background: color.hex, color: '#fff', textShadow: '0 0 2px rgba(0,0,0,0.65)' }}
-                        >
-                          {color.symbol}
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-[12px] font-semibold text-ink">{color.name}</span>
-                          <span className="block font-mono text-[10px] text-ink-soft">{color.hex}</span>
-                        </span>
-                        <span className="shrink-0 rounded-full bg-ink/5 px-1.5 py-0.5 text-[10px] font-semibold text-ink-soft tabular-nums">{count}</span>
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[10px] font-bold ring-1 ring-black/10"
+                            style={{ background: color.hex, color: '#fff', textShadow: '0 0 2px rgba(0,0,0,0.65)' }}
+                          >
+                            {color.symbol}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-[12px] font-semibold text-ink">{color.name}</span>
+                            <span className="block font-mono text-[10px] text-ink-soft">{color.hex}</span>
+                          </span>
+                          <span className="shrink-0 rounded-full bg-ink/5 px-1.5 py-0.5 text-[10px] font-semibold text-ink-soft tabular-nums">{count}</span>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <select
+                            value={mergeTo}
+                            onChange={(e) => setMergeTargets((prev) => ({ ...prev, [hexKey]: e.target.value }))}
+                            disabled={otherColors.length === 0}
+                            className="min-w-0 flex-1 rounded-md border border-line bg-white px-1.5 py-1 text-[10px] font-semibold text-ink-soft outline-none focus:border-teal disabled:opacity-40"
+                            aria-label={`Merge ${color.name} into another color`}
+                          >
+                            <option value="">Merge into…</option>
+                            {otherColors.map((target) => (
+                              <option key={target.id} value={target.hex.toLowerCase()}>
+                                {target.name} ({target.hex})
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={!mergeTo}
+                            onClick={() => mergePaletteColor(hexKey, mergeTo)}
+                            className="rounded-md border border-line bg-white px-1.5 py-1 text-[10px] font-semibold text-ink-soft transition hover:border-teal/50 hover:text-teal-dark disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                          >
+                            Merge
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deletePaletteColor(hexKey)}
+                            className="rounded-md border border-line bg-white px-1.5 py-1 text-[10px] font-semibold text-ink-soft transition hover:border-coral/50 hover:bg-coral-soft hover:text-coral-dark cursor-pointer"
+                            title="Remove this color and clear its cells"
+                          >
+                            Delete
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
                 </div>
+                {analysis.palette.length === 0 && (
+                  <p className="rounded-xl border border-butter bg-butter-soft/60 px-3 py-2 text-[11px] text-ink">
+                    All colors were removed. Reset colors to restore the palette.
+                  </p>
+                )}
               </div>
             )}
           </>
@@ -1755,6 +2321,96 @@ export function ImageImportStudio({
           </p>
         </div>
       </div>
+      )}
+
+      {!showFields && (
+        <div className="border-t border-line p-4 sm:px-7">
+          {shownError && (
+            <p className="mb-3 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">{shownError}</p>
+          )}
+          <div className="flex items-center gap-2">
+            {onCancel && (
+              <button type="button" onClick={onCancel} className="btn btn-outline px-4 py-2.5 text-[13px]">
+                Cancel
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={submit}
+              disabled={!canSubmit || zeroStitches || !source}
+              className="btn btn-primary flex-1 py-3 text-[15px]"
+            >
+              {pending || loadingFile ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" strokeWidth={2.4} />}
+              {submitLabel}
+              <ArrowRight className="h-4 w-4" strokeWidth={2.4} />
+            </button>
+          </div>
+          <p className="mt-2 text-center text-[11px] leading-relaxed text-ink-soft/80">
+            {source
+              ? 'The quantized grid preview above is exactly what gets saved · rows & columns are 1-based in the editor'
+              : 'Adjustable grid overlay · cell sampling · palette detection · background to empty cells'}
+          </p>
+        </div>
+      )}
+
+      {loupeVisible && loupePos && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              ref={loupeWindowRef}
+              onPointerDown={onLoupePointerDown}
+              onPointerMove={onLoupePointerMove}
+              onPointerUp={onLoupePointerUp}
+              onPointerCancel={onLoupePointerUp}
+              style={{ left: loupePos.x, top: loupePos.y }}
+              className="fixed z-[90] w-[278px] touch-none overflow-hidden rounded-xl border-2 border-amber-400 bg-[#141d1f] shadow-2xl select-none cursor-grab active:cursor-grabbing"
+            >
+              <div
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setLoupeHidden(true);
+                }}
+                className="flex items-center justify-between gap-2 border-b border-white/10 bg-[#182326] px-2.5 py-1.5 text-[10px] font-semibold text-amber-200"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Move className="h-3 w-3" />
+                  Measure zoom
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="font-normal text-white/45">Drag · double-click hides</span>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onDoubleClick={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setLoupeHidden(true);
+                    }}
+                    className="flex h-5 w-5 cursor-pointer items-center justify-center rounded-md text-white/55 transition hover:bg-white/10 hover:text-white"
+                    aria-label="Hide measure zoom"
+                    title="Hide measure zoom"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              </div>
+              <canvas
+                ref={loupeCanvasRef}
+                width={272}
+                height={272}
+                className="block h-[272px] w-[272px]"
+                style={{ imageRendering: 'pixelated' }}
+              />
+              <div className="border-t border-white/10 bg-[#141d1f]/95 px-2 py-1 text-center font-mono text-[10px] font-semibold text-amber-300 tabular-nums">
+                {loupeBox && loupeBox.width >= 1 && loupeBox.height >= 1
+                  ? `${Math.round(loupeBox.width)}×${Math.round(loupeBox.height)} px · ${boxCols}×${boxRows} cells`
+                  : hoverPoint
+                    ? `(${Math.round(hoverPoint.x)}, ${Math.round(hoverPoint.y)}) · show area + context`
+                    : 'Move over the image'}
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }
