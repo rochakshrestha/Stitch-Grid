@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -46,13 +46,14 @@ import {
 import {
   BEANIE_CONSTRUCTION_OPTIONS,
   MITTEN_CONSTRUCTION_OPTIONS,
-  MITTEN_FINGER_RATIOS,
   MITTEN_SIZE_PRESETS,
   defaultMittenOptionsForConstruction,
   loadPanelPrefs,
+  resolveMittenFingers,
   savePanelPrefs,
   type BeanieConstruction,
   type MittenConstruction,
+  type MittenTopMode,
   type StoredMittenOptions,
   type StudioGarmentMode,
   type YarnWeightEstimate,
@@ -195,6 +196,35 @@ function NumberInput({
   suffix?: string;
   disabled?: boolean;
 }) {
+  const [draft, setDraft] = useState<string>(() => String(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(String(value));
+    }
+  }, [value, focused]);
+
+  const commit = () => {
+    const raw = draft.trim();
+    if (!raw) {
+      setDraft(String(value));
+      return;
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) {
+      setDraft(String(value));
+      return;
+    }
+    let next = parsed;
+    if (typeof min === 'number') next = Math.max(min, next);
+    if (typeof max === 'number') next = Math.min(max, next);
+    setDraft(String(next));
+    if (next !== value) {
+      onChange(next);
+    }
+  };
+
   return (
     <label className="block">
       <span className="mb-1 block text-[10.5px] font-medium text-[#667085]">{label}</span>
@@ -202,14 +232,28 @@ function NumberInput({
         <input
           type="number"
           inputMode="decimal"
-          value={value}
+          value={draft}
           min={min}
           max={max}
           step={step}
           disabled={disabled}
-          onChange={(e) => {
-            const parsed = Number(e.target.value);
-            if (Number.isFinite(parsed)) onChange(parsed);
+          onFocus={() => {
+            setFocused(true);
+            setDraft(String(value));
+          }}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => {
+            setFocused(false);
+            commit();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              commit();
+              (e.currentTarget as HTMLInputElement).blur();
+            } else if (e.key === 'Escape') {
+              setDraft(String(value));
+              (e.currentTarget as HTMLInputElement).blur();
+            }
           }}
           className={cn(INPUT_CLASS, 'tabular-nums disabled:opacity-50', suffix ? 'pr-8' : 'pr-2.5')}
         />
@@ -594,9 +638,27 @@ export function GarmentLeftRail({
     () => mittenOptions ?? defaultMittenOptionsForConstruction(mittenConstruction),
     [mittenOptions, mittenConstruction],
   );
+  const effectiveTopMode: MittenTopMode =
+    effectiveMittenOpts.topMode ??
+    (effectiveMittenOpts.hasFingers ? 'fingers' : mittenConstruction === 'classic' ? 'none' : 'trim');
   const autoThumbStartRow = Math.max(1, Math.round(grid.rows * 0.44));
   const resolvedThumbStartRow = effectiveMittenOpts.thumbStartRow ?? autoThumbStartRow;
   const resolvedThumbEndRow = Math.min(grid.rows, resolvedThumbStartRow + effectiveMittenOpts.thumbLengthRows - 1);
+  const stWidthCm = grid.stitchWidthCm > 0 ? grid.stitchWidthCm : grid.actualWidthCm / Math.max(1, grid.cols);
+  const rowHeightCm = grid.rowHeightCm > 0 ? grid.rowHeightCm : grid.actualHeightCm / Math.max(1, grid.rows);
+  const thumbStartCm = Math.round(((resolvedThumbStartRow - 1) * rowHeightCm) * 10) / 10;
+  const thumbLenCm = Math.round((effectiveMittenOpts.thumbLengthRows * rowHeightCm) * 10) / 10;
+  const thumbWidthCm = Math.round((effectiveMittenOpts.thumbWidthSt * stWidthCm) * 10) / 10;
+  const topTrimCm = Math.round((effectiveMittenOpts.fingerLengthRows * rowHeightCm) * 10) / 10;
+  const resolvedFingers = useMemo(
+    () => resolveMittenFingers(effectiveMittenOpts, grid.cols, grid.rows, stWidthCm, rowHeightCm),
+    [effectiveMittenOpts, grid.cols, grid.rows, stWidthCm, rowHeightCm],
+  );
+  const totalFingerSt = resolvedFingers.reduce((sum, f) => sum + f.stitches, 0);
+  const hasFingerOverrides = Boolean(
+    (effectiveMittenOpts.fingerRows && Object.keys(effectiveMittenOpts.fingerRows).length > 0) ||
+      (effectiveMittenOpts.fingerStitches && Object.keys(effectiveMittenOpts.fingerStitches).length > 0),
+  );
   const thumbConflictsWithCuff =
     garmentMode === 'mittens' &&
     effectiveMittenOpts.hasThumb &&
@@ -1509,8 +1571,21 @@ export function GarmentLeftRail({
                         </label>
 
                         {effectiveMittenOpts.hasThumb && (
-                          <div className="space-y-2 pl-0.5">
+                          <div className="space-y-2.5 pl-0.5">
+                            {/* Start position (cm from bottom ↔ row) */}
                             <div className="grid grid-cols-2 gap-2">
+                              <NumberInput
+                                label={mittenConstruction === 'wrist-warmer' ? 'Slit start (cm)' : 'Start from bottom'}
+                                value={thumbStartCm}
+                                min={0}
+                                max={Math.max(1, Math.round(grid.actualHeightCm * 10) / 10)}
+                                step={0.5}
+                                suffix="cm"
+                                onChange={(cm) => {
+                                  const nextRow = Math.max(1, Math.min(grid.rows, Math.round(cm / Math.max(0.05, rowHeightCm)) + 1));
+                                  onChangeMittenOptions?.({ thumbStartRow: nextRow });
+                                }}
+                              />
                               <NumberInput
                                 label={mittenConstruction === 'wrist-warmer' ? 'Slit starts row' : 'Starts at row'}
                                 value={resolvedThumbStartRow}
@@ -1522,6 +1597,22 @@ export function GarmentLeftRail({
                                     thumbStartRow: Math.max(1, Math.min(grid.rows, Math.round(v))),
                                   })
                                 }
+                              />
+                            </div>
+
+                            {/* Length (cm ↔ rnd) */}
+                            <div className="grid grid-cols-2 gap-2">
+                              <NumberInput
+                                label={mittenConstruction === 'wrist-warmer' ? 'Slit length (cm)' : 'Thumb length (cm)'}
+                                value={thumbLenCm}
+                                min={0.5}
+                                max={25}
+                                step={0.5}
+                                suffix="cm"
+                                onChange={(cm) => {
+                                  const nextLen = Math.max(2, Math.min(40, Math.round(cm / Math.max(0.05, rowHeightCm))));
+                                  onChangeMittenOptions?.({ thumbLengthRows: nextLen });
+                                }}
                               />
                               <NumberInput
                                 label={mittenConstruction === 'wrist-warmer' ? 'Slit length' : 'Thumb length'}
@@ -1536,7 +1627,21 @@ export function GarmentLeftRail({
                                 }
                               />
                             </div>
-                            <div className="grid grid-cols-2 items-end gap-2">
+
+                            {/* Width / thickness (cm ↔ st) */}
+                            <div className="grid grid-cols-2 gap-2">
+                              <NumberInput
+                                label={mittenConstruction === 'wrist-warmer' ? 'Slit thick. (cm)' : 'Thumb width (cm)'}
+                                value={thumbWidthCm}
+                                min={0.5}
+                                max={20}
+                                step={0.5}
+                                suffix="cm"
+                                onChange={(cm) => {
+                                  const nextSt = Math.max(2, Math.min(32, Math.round(cm / Math.max(0.05, stWidthCm))));
+                                  onChangeMittenOptions?.({ thumbWidthSt: nextSt });
+                                }}
+                              />
                               <NumberInput
                                 label={mittenConstruction === 'wrist-warmer' ? 'Slit thickness' : 'Thumb width'}
                                 value={effectiveMittenOpts.thumbWidthSt}
@@ -1549,21 +1654,24 @@ export function GarmentLeftRail({
                                   })
                                 }
                               />
-                              <p className="pb-1.5 text-[10px] leading-snug text-[#667085]">
-                                Color is in <strong className="font-semibold text-[#161e24]">Colors</strong>.
-                              </p>
                             </div>
-                            <div className="text-[10px] text-[#667085] tabular-nums">
-                              Spans rows {resolvedThumbStartRow}–{resolvedThumbEndRow} from bottom cast-on edge
-                              {effectiveMittenOpts.thumbStartRow !== null && (
-                                <button
-                                  type="button"
-                                  onClick={() => onChangeMittenOptions?.({ thumbStartRow: null })}
-                                  className="ml-1.5 font-semibold text-[#22736c] hover:underline"
-                                >
-                                  Auto
-                                </button>
-                              )}
+
+                            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[#667085] tabular-nums">
+                              <span>
+                                Rows {resolvedThumbStartRow}–{resolvedThumbEndRow}
+                                {effectiveMittenOpts.thumbStartRow !== null && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onChangeMittenOptions?.({ thumbStartRow: null })}
+                                    className="ml-1.5 font-semibold text-[#22736c] hover:underline"
+                                  >
+                                    Auto
+                                  </button>
+                                )}
+                              </span>
+                              <span>
+                                Color in <strong className="font-semibold text-[#161e24]">Colors</strong>
+                              </span>
                             </div>
                             {thumbConflictsWithCuff && (
                               <div className="flex items-start justify-between gap-2 rounded-md border border-[#f0d3a8] bg-[#fff8ec] px-2 py-1.5 text-[10px] leading-snug text-[#7c3f0c]">
@@ -1586,23 +1694,66 @@ export function GarmentLeftRail({
                         )}
                       </div>
 
-                      {/* Fingers / flap toggle & controls */}
+                      {/* Mutually exclusive Top edge: Top trim (default) | 4 fingers | None */}
                       <div className="space-y-2 border-t border-[#e4e7ec] pt-2">
-                        <label className="flex cursor-pointer items-center justify-between gap-2 text-[11px] font-semibold text-[#161e24]">
-                          <span>{mittenConstruction === 'convertible' ? 'Has finger flap' : 'Has fingers / top trim'}</span>
-                          <input
-                            type="checkbox"
-                            checked={effectiveMittenOpts.hasFingers}
-                            onChange={(e) => onChangeMittenOptions?.({ hasFingers: e.target.checked })}
-                            className="accent-[#22736c]"
-                          />
-                        </label>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-[#161e24]">Top edge style</span>
+                          <span className="text-[10px] text-[#667085]">Choose one</span>
+                        </div>
+                        <div
+                          className="grid grid-cols-3 gap-0.5 rounded-lg border border-[#dce1e8] bg-[#eef0f3] p-0.5"
+                          role="group"
+                          aria-label="Mitten top edge style"
+                        >
+                          {(
+                            [
+                              { id: 'trim' as const, label: mittenConstruction === 'convertible' ? 'Flap trim' : 'Top trim' },
+                              { id: 'fingers' as const, label: '4 fingers' },
+                              { id: 'none' as const, label: mittenConstruction === 'classic' ? 'Closed' : 'None' },
+                            ]
+                          ).map((opt) => {
+                            const active = effectiveTopMode === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() =>
+                                  onChangeMittenOptions?.({
+                                    topMode: opt.id,
+                                    hasFingers: opt.id === 'fingers',
+                                  })
+                                }
+                                aria-pressed={active}
+                                className={cn(
+                                  'rounded-md px-1.5 py-1 text-[10.5px] font-semibold transition whitespace-nowrap',
+                                  active
+                                    ? 'bg-white text-[#143733] shadow-[0_1px_2px_rgba(16,24,40,0.08)]'
+                                    : 'text-[#667085] hover:text-[#161e24]',
+                                )}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
 
-                        {effectiveMittenOpts.hasFingers && (
-                          <div className="space-y-2 pl-0.5">
-                            <div className="grid grid-cols-2 items-end gap-2">
+                        {effectiveTopMode === 'trim' && (
+                          <div className="space-y-1.5 pl-0.5">
+                            <div className="grid grid-cols-2 gap-2">
                               <NumberInput
-                                label={mittenConstruction === 'convertible' ? 'Flap / finger size' : 'Finger trim size'}
+                                label={mittenConstruction === 'convertible' ? 'Flap height (cm)' : 'Trim height (cm)'}
+                                value={topTrimCm}
+                                min={0.5}
+                                max={20}
+                                step={0.5}
+                                suffix="cm"
+                                onChange={(cm) => {
+                                  const nextRows = Math.max(2, Math.min(40, Math.round(cm / Math.max(0.05, rowHeightCm))));
+                                  onChangeMittenOptions?.({ fingerLengthRows: nextRows });
+                                }}
+                              />
+                              <NumberInput
+                                label={mittenConstruction === 'convertible' ? 'Flap rows' : 'Trim rows'}
                                 value={effectiveMittenOpts.fingerLengthRows}
                                 min={2}
                                 max={40}
@@ -1613,32 +1764,152 @@ export function GarmentLeftRail({
                                   })
                                 }
                               />
-                              <p className="pb-1.5 text-[10px] leading-snug text-[#667085]">
-                                Color is in <strong className="font-semibold text-[#161e24]">Colors</strong>.
-                              </p>
+                            </div>
+                            <p className="text-[10px] text-[#667085]">
+                              Color is in <strong className="font-semibold text-[#161e24]">Colors</strong>.
+                            </p>
+                          </div>
+                        )}
+
+                        {effectiveTopMode === 'fingers' && (
+                          <div className="space-y-2 pl-0.5">
+                            <div className="grid grid-cols-2 gap-2">
+                              <NumberInput
+                                label="Base length (cm)"
+                                value={topTrimCm}
+                                min={1}
+                                max={20}
+                                step={0.5}
+                                suffix="cm"
+                                onChange={(cm) => {
+                                  const nextRows = Math.max(2, Math.min(40, Math.round(cm / Math.max(0.05, rowHeightCm))));
+                                  onChangeMittenOptions?.({ fingerLengthRows: nextRows });
+                                }}
+                              />
+                              <NumberInput
+                                label="Base length"
+                                value={effectiveMittenOpts.fingerLengthRows}
+                                min={2}
+                                max={40}
+                                suffix="rnd"
+                                onChange={(v) =>
+                                  onChangeMittenOptions?.({
+                                    fingerLengthRows: Math.max(2, Math.min(40, Math.round(v))),
+                                  })
+                                }
+                              />
                             </div>
 
-                            {mittenConstruction === 'convertible' && (
-                              <div className="space-y-1 rounded-md border border-[#e4e7ec] bg-[#f6f7f9] px-2 py-1.5">
-                                <div className="text-[10px] font-semibold text-[#475467]">All finger sizes (estimated)</div>
-                                <div className="grid grid-cols-4 gap-1 text-center tabular-nums">
-                                  {MITTEN_FINGER_RATIOS.map((f) => {
-                                    const fRows = Math.max(1, Math.round(effectiveMittenOpts.fingerLengthRows * f.ratio));
-                                    const fCm =
-                                      grid.rows > 0 && grid.actualHeightCm > 0
-                                        ? Math.round(((fRows / grid.rows) * grid.actualHeightCm) * 10) / 10
-                                        : 0;
-                                    return (
-                                      <div key={f.id} className="rounded border border-[#e4e7ec] bg-white px-1 py-1">
-                                        <div className="text-[9.5px] font-medium text-[#667085]">{f.label}</div>
-                                        <div className="text-[10.5px] font-semibold text-[#161e24]">{fRows}r</div>
-                                        {fCm > 0 && <div className="text-[9px] text-[#8c95a3]">{fCm}cm</div>}
-                                      </div>
-                                    );
-                                  })}
-                                </div>
+                            <div className="space-y-1.5 rounded-md border border-[#e4e7ec] bg-[#f6f7f9] p-2">
+                              <div className="flex items-center justify-between gap-2 text-[10px]">
+                                <span className="font-semibold text-[#475467]">All 4 fingers (paired cm ↔ grid)</span>
+                                {hasFingerOverrides && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onChangeMittenOptions?.({
+                                        fingerRows: undefined,
+                                        fingerStitches: undefined,
+                                      })
+                                    }
+                                    className="font-semibold text-[#22736c] hover:underline"
+                                  >
+                                    Reset
+                                  </button>
+                                )}
                               </div>
-                            )}
+
+                              <div className="space-y-1.5">
+                                {resolvedFingers.map((f) => (
+                                  <div key={f.id} className="rounded border border-[#e4e7ec] bg-white p-1.5 space-y-1.5">
+                                    <div className="flex items-baseline justify-between gap-2 text-[10px] tabular-nums">
+                                      <span className="font-semibold text-[#161e24]">{f.label}</span>
+                                      <span className="text-[#667085]">
+                                        {f.lengthCm} cm × {f.widthCm} cm · {f.rows}r × {f.stitches}st
+                                      </span>
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-1.5">
+                                      <NumberInput
+                                        label="Length (cm)"
+                                        value={f.lengthCm}
+                                        min={0.5}
+                                        max={20}
+                                        step={0.5}
+                                        suffix="cm"
+                                        onChange={(cm) =>
+                                          onChangeMittenOptions?.({
+                                            fingerRows: {
+                                              ...(effectiveMittenOpts.fingerRows ?? {}),
+                                              [f.id]: Math.max(2, Math.min(40, Math.round(cm / Math.max(0.05, rowHeightCm)))),
+                                            },
+                                          })
+                                        }
+                                      />
+                                      <NumberInput
+                                        label="Length"
+                                        value={f.rows}
+                                        min={2}
+                                        max={40}
+                                        suffix="rnd"
+                                        onChange={(v) =>
+                                          onChangeMittenOptions?.({
+                                            fingerRows: {
+                                              ...(effectiveMittenOpts.fingerRows ?? {}),
+                                              [f.id]: Math.max(2, Math.min(40, Math.round(v))),
+                                            },
+                                          })
+                                        }
+                                      />
+                                      <NumberInput
+                                        label="Width (cm)"
+                                        value={f.widthCm}
+                                        min={0.5}
+                                        max={20}
+                                        step={0.5}
+                                        suffix="cm"
+                                        onChange={(cm) =>
+                                          onChangeMittenOptions?.({
+                                            fingerStitches: {
+                                              ...(effectiveMittenOpts.fingerStitches ?? {}),
+                                              [f.id]: Math.max(2, Math.min(60, Math.round(cm / Math.max(0.05, stWidthCm)))),
+                                            },
+                                          })
+                                        }
+                                      />
+                                      <NumberInput
+                                        label="Width"
+                                        value={f.stitches}
+                                        min={2}
+                                        max={60}
+                                        suffix="st"
+                                        onChange={(v) =>
+                                          onChangeMittenOptions?.({
+                                            fingerStitches: {
+                                              ...(effectiveMittenOpts.fingerStitches ?? {}),
+                                              [f.id]: Math.max(2, Math.min(60, Math.round(v))),
+                                            },
+                                          })
+                                        }
+                                      />
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+
+                              <div className="flex items-center justify-between pt-0.5 text-[10px] tabular-nums">
+                                <span
+                                  className={cn(
+                                    'font-medium',
+                                    totalFingerSt === grid.cols ? 'text-[#22736c]' : 'text-[#b45309]',
+                                  )}
+                                >
+                                  Total: {totalFingerSt} / {grid.cols} st
+                                </span>
+                                <span className="text-[#667085]">
+                                  Color in <strong className="font-semibold text-[#161e24]">Colors</strong>
+                                </span>
+                              </div>
+                            </div>
                           </div>
                         )}
                       </div>
@@ -2345,8 +2616,8 @@ export function GarmentLeftRail({
               </div>
             )}
 
-            {/* Mitten thumb / finger part colors (auto-shown when enabled) */}
-            {garmentMode === 'mittens' && (effectiveMittenOpts.hasThumb || effectiveMittenOpts.hasFingers) && (
+            {/* Mitten thumb / finger / top trim colors (auto-shown when enabled) */}
+            {garmentMode === 'mittens' && (effectiveMittenOpts.hasThumb || effectiveTopMode !== 'none') && (
               <div className={cn('space-y-2', onSwapGarmentColor && 'border-t border-[#e4e7ec] pt-3')}>
                 <div className="text-[11px] font-semibold text-[#161e24]">Mitten part colors</div>
                 <div className="divide-y divide-[#e4e7ec] rounded-lg border border-[#e4e7ec] bg-white">
@@ -2390,18 +2661,24 @@ export function GarmentLeftRail({
                     </div>
                   )}
 
-                  {effectiveMittenOpts.hasFingers && (
+                  {effectiveTopMode !== 'none' && (
                     <div className="flex items-center gap-2 px-2.5 py-2">
                       <label
                         className="relative flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded border border-black/15"
-                        title="Pick contrast color for fingers or flap"
+                        title="Pick contrast color for top trim, fingers, or flap"
                       >
                         <input
                           type="color"
                           value={(effectiveMittenOpts.fingerColor || effectiveBrimColor).toLowerCase()}
                           onChange={(e) => onChangeMittenOptions?.({ fingerColor: e.target.value.toLowerCase() })}
                           className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                          aria-label={mittenConstruction === 'convertible' ? 'Flap color' : 'Finger color'}
+                          aria-label={
+                            effectiveTopMode === 'fingers'
+                              ? 'Finger color'
+                              : mittenConstruction === 'convertible'
+                                ? 'Flap color'
+                                : 'Top trim color'
+                          }
                         />
                         <span
                           className="h-full w-full"
@@ -2410,7 +2687,11 @@ export function GarmentLeftRail({
                       </label>
                       <div className="min-w-0 flex-1">
                         <div className="text-[11.5px] font-semibold text-[#161e24]">
-                          {mittenConstruction === 'convertible' ? 'Finger flap' : 'Fingers / top trim'}
+                          {effectiveTopMode === 'fingers'
+                            ? '4 fingers'
+                            : mittenConstruction === 'convertible'
+                              ? 'Flap trim'
+                              : 'Top trim'}
                         </div>
                         <div className="text-[10px] text-[#667085] tabular-nums">
                           {effectiveMittenOpts.fingerColor
@@ -2434,7 +2715,7 @@ export function GarmentLeftRail({
             )}
 
             {/* Add stripe / row fill band */}
-            <div className={cn('space-y-2', (onSwapGarmentColor || (garmentMode === 'mittens' && (effectiveMittenOpts.hasThumb || effectiveMittenOpts.hasFingers))) && 'border-t border-[#e4e7ec] pt-3')}>
+            <div className={cn('space-y-2', (onSwapGarmentColor || (garmentMode === 'mittens' && (effectiveMittenOpts.hasThumb || effectiveTopMode !== 'none'))) && 'border-t border-[#e4e7ec] pt-3')}>
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-[11px] font-semibold text-[#161e24]">Row fill / stripe band</span>
                 <span className="text-[10px] text-[#667085] tabular-nums">

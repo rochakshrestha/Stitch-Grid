@@ -199,6 +199,9 @@ export interface StoredGarmentTrim {
   needleSizeMm: number | null;
 }
 
+export type MittenTopMode = 'trim' | 'fingers' | 'none';
+export type MittenFingerId = 'index' | 'middle' | 'ring' | 'pinky';
+
 export interface StoredMittenOptions {
   /** Whether the mitten includes a thumb / thumb gusset / thumb slit. */
   hasThumb: boolean;
@@ -210,21 +213,84 @@ export interface StoredMittenOptions {
   thumbWidthSt: number;
   /** Optional contrast color for the thumb / thumb slit trim, or null to match base yarn. */
   thumbColor: string | null;
-  /** Whether the mitten includes open fingers / fold-over finger flap. */
+  /** Mutually exclusive top edge style: ribbed top trim (default), 4 individual fingers, or none/closed. */
+  topMode: MittenTopMode;
+  /** Legacy boolean kept in sync with topMode === 'fingers'. */
   hasFingers: boolean;
-  /** Height of the finger trim or fold-over flap zone in rounds/rows. */
+  /** Height of the top trim or baseline finger zone (middle finger length) in rounds/rows. */
   fingerLengthRows: number;
-  /** Optional contrast color for finger trim / flap, or null to match cuff/base yarn. */
+  /** Optional per-finger length overrides (rounds/rows) when topMode === 'fingers'. */
+  fingerRows?: Partial<Record<MittenFingerId, number>>;
+  /** Optional per-finger stitch count overrides when topMode === 'fingers'. */
+  fingerStitches?: Partial<Record<MittenFingerId, number>>;
+  /** Optional contrast color for top trim / fingers / flap, or null to match cuff/base yarn. */
   fingerColor: string | null;
 }
 
-/** Proportional lengths for individual fingers relative to the full flap/finger height. */
-export const MITTEN_FINGER_RATIOS: Array<{ id: 'index' | 'middle' | 'ring' | 'pinky'; label: string; ratio: number }> = [
-  { id: 'index', label: 'Index', ratio: 0.92 },
-  { id: 'middle', label: 'Middle', ratio: 1.0 },
-  { id: 'ring', label: 'Ring', ratio: 0.94 },
-  { id: 'pinky', label: 'Pinky', ratio: 0.74 },
+/** Proportional lengths & width shares for individual fingers. */
+export const MITTEN_FINGER_RATIOS: Array<{
+  id: MittenFingerId;
+  label: string;
+  ratio: number;
+  widthShare: number;
+}> = [
+  { id: 'index', label: 'Index', ratio: 0.92, widthShare: 0.26 },
+  { id: 'middle', label: 'Middle', ratio: 1.0, widthShare: 0.27 },
+  { id: 'ring', label: 'Ring', ratio: 0.94, widthShare: 0.25 },
+  { id: 'pinky', label: 'Pinky', ratio: 0.74, widthShare: 0.22 },
 ];
+
+export interface ResolvedMittenFinger {
+  id: MittenFingerId;
+  label: string;
+  rows: number;
+  stitches: number;
+  lengthCm: number;
+  widthCm: number;
+}
+
+/** Single source of truth for all 4 finger dimensions across LeftRail, Canvas, and Live Knit Preview. */
+export function resolveMittenFingers(
+  opts: StoredMittenOptions,
+  gridCols: number,
+  gridRows: number,
+  stitchWidthCm: number,
+  rowHeightCm: number,
+): ResolvedMittenFinger[] {
+  const safeCols = Math.max(8, gridCols);
+  const safeRows = Math.max(8, gridRows);
+  const baseRows = Math.max(2, Math.min(safeRows, Math.round(opts.fingerLengthRows)));
+  const stPerCm = stitchWidthCm > 0 ? stitchWidthCm : 0.5;
+  const rPerCm = rowHeightCm > 0 ? rowHeightCm : 0.36;
+
+  // Allocate default stitches summing cleanly to safeCols across all 4 fingers
+  const rawCounts = MITTEN_FINGER_RATIOS.map((f) => Math.max(2, Math.round(safeCols * f.widthShare)));
+  const diff = safeCols - rawCounts.reduce((a, b) => a + b, 0);
+  rawCounts[1] = Math.max(2, (rawCounts[1] ?? 2) + diff);
+
+  return MITTEN_FINGER_RATIOS.map((f, idx) => {
+    const customR = opts.fingerRows?.[f.id];
+    const rows =
+      typeof customR === 'number' && Number.isFinite(customR)
+        ? Math.max(2, Math.min(40, Math.round(customR)))
+        : Math.max(2, Math.round(baseRows * f.ratio));
+
+    const customS = opts.fingerStitches?.[f.id];
+    const stitches =
+      typeof customS === 'number' && Number.isFinite(customS)
+        ? Math.max(2, Math.min(60, Math.round(customS)))
+        : (rawCounts[idx] ?? 4);
+
+    return {
+      id: f.id,
+      label: f.label,
+      rows,
+      stitches,
+      lengthCm: Math.round(rows * rPerCm * 10) / 10,
+      widthCm: Math.round(stitches * stPerCm * 10) / 10,
+    };
+  });
+}
 
 export function defaultMittenOptionsForConstruction(
   construction: MittenConstruction,
@@ -236,8 +302,9 @@ export function defaultMittenOptionsForConstruction(
       thumbLengthRows: 12,
       thumbWidthSt: 10,
       thumbColor: null,
+      topMode: 'none',
       hasFingers: false,
-      fingerLengthRows: 8,
+      fingerLengthRows: 12,
       fingerColor: null,
     };
   }
@@ -248,7 +315,8 @@ export function defaultMittenOptionsForConstruction(
       thumbLengthRows: 10,
       thumbWidthSt: 9,
       thumbColor: null,
-      hasFingers: true,
+      topMode: 'trim',
+      hasFingers: false,
       fingerLengthRows: 14,
       fingerColor: null,
     };
@@ -260,19 +328,21 @@ export function defaultMittenOptionsForConstruction(
       thumbLengthRows: 10,
       thumbWidthSt: 4,
       thumbColor: null,
+      topMode: 'trim',
       hasFingers: false,
       fingerLengthRows: 5,
       fingerColor: null,
     };
   }
-  // fingerless
+  // fingerless — defaults to Top trim (mutually exclusive with 4 fingers)
   return {
     hasThumb: true,
     thumbStartRow: null,
     thumbLengthRows: 10,
     thumbWidthSt: 9,
     thumbColor: null,
-    hasFingers: true,
+    topMode: 'trim',
+    hasFingers: false,
     fingerLengthRows: 6,
     fingerColor: null,
   };
@@ -433,14 +503,34 @@ export function loadMittenOptions(
         : typeof startRaw === 'number' && Number.isFinite(startRaw)
           ? Math.max(1, Math.min(200, Math.round(startRaw)))
           : fallback.thumbStartRow;
+    const validTopModes: MittenTopMode[] = ['trim', 'fingers', 'none'];
+    const topMode: MittenTopMode = validTopModes.includes(p.topMode as MittenTopMode)
+      ? (p.topMode as MittenTopMode)
+      : p.hasFingers === true
+        ? 'fingers'
+        : fallback.topMode;
+    const sanitizeFingerMap = (rawMap: unknown, min: number, max: number): Partial<Record<MittenFingerId, number>> | undefined => {
+      if (!rawMap || typeof rawMap !== 'object') return undefined;
+      const out: Partial<Record<MittenFingerId, number>> = {};
+      for (const id of ['index', 'middle', 'ring', 'pinky'] as const) {
+        const val = (rawMap as Record<string, unknown>)[id];
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          out[id] = Math.max(min, Math.min(max, Math.round(val)));
+        }
+      }
+      return Object.keys(out).length > 0 ? out : undefined;
+    };
     return {
       hasThumb: typeof p.hasThumb === 'boolean' ? p.hasThumb : fallback.hasThumb,
       thumbStartRow,
       thumbLengthRows: clampInt(p.thumbLengthRows, 2, 40, fallback.thumbLengthRows),
       thumbWidthSt: clampInt(p.thumbWidthSt, 2, 32, fallback.thumbWidthSt),
       thumbColor: p.thumbColor === null ? null : isHex(p.thumbColor) ? p.thumbColor.toLowerCase() : fallback.thumbColor,
-      hasFingers: typeof p.hasFingers === 'boolean' ? p.hasFingers : fallback.hasFingers,
+      topMode,
+      hasFingers: topMode === 'fingers',
       fingerLengthRows: clampInt(p.fingerLengthRows, 2, 40, fallback.fingerLengthRows),
+      fingerRows: sanitizeFingerMap(p.fingerRows, 2, 40),
+      fingerStitches: sanitizeFingerMap(p.fingerStitches, 2, 60),
       fingerColor: p.fingerColor === null ? null : isHex(p.fingerColor) ? p.fingerColor.toLowerCase() : fallback.fingerColor,
     };
   } catch {

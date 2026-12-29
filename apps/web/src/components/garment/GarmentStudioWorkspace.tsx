@@ -203,7 +203,22 @@ export function GarmentStudioWorkspace({
   const handleChangeMittenOptions = useCallback(
     (patch: Partial<StoredMittenOptions>) => {
       setMittenOptions((prev) => {
-        const updated = { ...prev, ...patch };
+        const nextTopMode =
+          patch.topMode !== undefined
+            ? patch.topMode
+            : patch.hasFingers !== undefined
+              ? patch.hasFingers
+                ? 'fingers'
+                : prev.topMode === 'fingers'
+                  ? 'trim'
+                  : prev.topMode
+              : prev.topMode;
+        const updated: StoredMittenOptions = {
+          ...prev,
+          ...patch,
+          topMode: nextTopMode,
+          hasFingers: nextTopMode === 'fingers',
+        };
         saveMittenOptions(studioKey, updated);
         return updated;
       });

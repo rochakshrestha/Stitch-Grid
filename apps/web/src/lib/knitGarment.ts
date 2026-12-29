@@ -13,7 +13,13 @@ import {
   type KnitPlacement,
   type YarnStyle,
 } from './knitTile';
-import type { BeanieConstruction, MittenConstruction, StoredMittenOptions } from './garmentPrefs';
+import {
+  defaultMittenOptionsForConstruction,
+  resolveMittenFingers,
+  type BeanieConstruction,
+  type MittenConstruction,
+  type StoredMittenOptions,
+} from './garmentPrefs';
 import type { Garment } from '@/components/editor/KnitwearSvg';
 
 export const GARMENT_W = 640;
@@ -1503,22 +1509,26 @@ function drawMittens(
   brimColor?: string | null,
   borShiftCols?: number,
   mittenOptions?: StoredMittenOptions,
+  widthCm?: number,
+  heightCm?: number,
 ) {
   const trimColor = brimColor || baseYarn;
-  const hasThumb = mittenOptions ? mittenOptions.hasThumb : true;
-  const hasFingers = mittenOptions ? mittenOptions.hasFingers : mittenConstruction !== 'classic';
-  const thumbHex = mittenOptions?.thumbColor || null;
-  const fingerHex = mittenOptions?.fingerColor || trimColor;
+  const effOpts = mittenOptions ?? defaultMittenOptionsForConstruction(mittenConstruction);
+  const hasThumb = effOpts.hasThumb;
+  const topMode = effOpts.topMode ?? (effOpts.hasFingers ? 'fingers' : mittenConstruction === 'classic' ? 'none' : 'trim');
+  const thumbHex = effOpts.thumbColor || null;
+  const fingerHex = effOpts.fingerColor || trimColor;
+  const hasFingerColorOverride = Boolean(effOpts.fingerColor);
   const effectiveRibRows = Math.max(0, Math.min(doc.height - 1, Math.round(ribRows)));
   const stockinetteRows = placement === 'exact' ? Math.max(1, doc.height - effectiveRibRows) : doc.height;
   const hasRibCuff = effectiveRibRows > 0 || placement !== 'exact';
   const cuffTopY = hasRibCuff ? Math.max(76, Math.min(152, 198 - Math.round(42 + Math.max(4, Math.min(24, ribRows || 10)) * 2.8))) : 196;
   const rawTopRows =
-    mittenOptions && hasFingers
-      ? mittenOptions.fingerLengthRows
+    topMode !== 'none'
+      ? effOpts.fingerLengthRows
       : Math.max(2, Math.round(doc.height * 0.08));
   const topTrimRows =
-    placement === 'exact' && hasFingers && mittenConstruction !== 'classic'
+    placement === 'exact' && topMode === 'trim'
       ? Math.min(Math.max(1, stockinetteRows - 1), Math.max(2, Math.round(rawTopRows)))
       : 0;
 
@@ -1600,21 +1610,34 @@ function drawMittens(
   const thumbMidY = (thumbBaseY + thumbTopY) * 0.5;
   const thumbOutX = 70 + 54 * thumbWidthScale;
 
-  // Finger / flap geometry
-  const flapRows = mittenOptions?.fingerLengthRows ?? Math.round(totalRows * 0.24);
+  // Finger / flap / top trim geometry
+  const stWidthCm = (widthCm ?? 21) / Math.max(1, doc.width);
+  const rHeightCm = (heightCm ?? 21) / Math.max(1, doc.height);
+  const resolvedFingers = resolveMittenFingers(effOpts, doc.width, doc.height, stWidthCm, rHeightCm);
+  // Pinky on outer edge (-64) -> Ring -> Middle -> Index on thumb side (+64); mirrored cleanly for right hand
+  const fingerOrder = [...resolvedFingers].reverse();
+  const totalFingerSt = Math.max(1, fingerOrder.reduce((sum, f) => sum + f.stitches, 0));
+  const handTopY = topMode === 'fingers' ? -98 : -148;
+  const flapRows = effOpts.fingerLengthRows ?? Math.round(totalRows * 0.24);
   const flapFrac = Math.max(0.14, Math.min(0.46, flapRows / totalRows));
-  const flapSeamY = topLimitY + (bottomLimitY - topLimitY) * flapFrac;
-  const trimHeightPx = Math.max(18, Math.min(72, 24 + (mittenOptions?.fingerLengthRows ?? 6) * (mittenConstruction === 'convertible' ? 2.6 : 1.6)));
+  const flapSeamY = topMode === 'fingers' ? handTopY + 10 : topLimitY + (bottomLimitY - topLimitY) * flapFrac;
+  const trimHeightPx = Math.max(18, Math.min(72, 24 + (effOpts.fingerLengthRows ?? 6) * (mittenConstruction === 'convertible' ? 2.6 : 1.6)));
+  const fingerBaseYarn = hasFingerColorOverride ? fingerHex : baseYarn;
+  const fingerFabric =
+    topMode === 'fingers'
+      ? getCachedPlainFabric(12, 16, Math.max(12, Math.round(pw * 0.85)), Math.max(14, Math.round(ph * 0.85)), fingerBaseYarn, style)
+      : null;
+  const fingerUnitPx = 5.4;
 
   const drawOne = (cx: number, mirror: 1 | -1, tilt: number) => {
     ctx.save();
-    ctx.translate(cx, 286);
+    ctx.translate(cx, topMode === 'fingers' ? 304 : 286);
     ctx.rotate(tilt);
     ctx.scale(mirror, 1);
 
     const bodyPath = (c: CanvasRenderingContext2D) => {
       const bottomY = hasRibCuff ? cuffTopY + 4 : 196;
-      const isClosed = mittenConstruction === 'classic' && !hasFingers;
+      const isClosed = topMode === 'none' && mittenConstruction === 'classic';
       const hasThumbBump = hasThumb && mittenConstruction !== 'wrist-warmer';
       c.beginPath();
       c.moveTo(-66, bottomY);
@@ -1623,9 +1646,9 @@ function drawMittens(
         c.bezierCurveTo(-50, -168, 50, -168, 62, -112);
         c.bezierCurveTo(72, -74, 72, Math.min(-34, thumbTopY - 12), 70, thumbTopY);
       } else {
-        c.bezierCurveTo(-72, 42, -74, -44, -64, -148);
-        c.quadraticCurveTo(0, -162, 64, -148);
-        c.bezierCurveTo(72, -104, 72, Math.min(-40, thumbTopY - 12), 70, thumbTopY);
+        c.bezierCurveTo(-72, 42, -74, topMode === 'fingers' ? -30 : -44, -64, handTopY);
+        c.quadraticCurveTo(0, handTopY - 10, 64, handTopY);
+        c.bezierCurveTo(72, handTopY + 42, 72, Math.min(handTopY + 60, thumbTopY - 12), 70, thumbTopY);
       }
       if (hasThumbBump) {
         // Curved thumb gusset silhouette scaled by user thumb size & start row
@@ -1687,12 +1710,12 @@ function drawMittens(
     ctx.fill();
     ctx.restore();
 
-    // Hand body with cylindrical knit wrap (stockinette mapped strictly between top trim and top of wrist cuff!)
+    // Hand body with cylindrical knit wrap (stockinette mapped strictly between top trim/fingers and wrist cuff)
     ctx.save();
     bodyPath(ctx);
     ctx.clip();
-    const bodyDrawTop = -125;
-    const bodyDrawH = hasRibCuff ? Math.max(160, cuffTopY + 125) : 322;
+    const bodyDrawTop = topMode === 'fingers' ? handTopY - 6 : -125;
+    const bodyDrawH = hasRibCuff ? Math.max(150, cuffTopY - bodyDrawTop + 2) : Math.max(240, 198 - bodyDrawTop);
     drawCylindricalFabric(ctx, fabric, -76, bodyDrawTop, 204, bodyDrawH, 0.28, 3, 0.8);
 
     // Optional contrast thumb overlay tint
@@ -1751,15 +1774,83 @@ function drawMittens(
       ctx.restore();
     }
 
-    // Ribbed finger opening trim / flap hood (shown when hasFingers is enabled)
-    if (hasFingers) {
+    // Mutually exclusive top edge: 4 distinct knitted finger tubes OR ribbed top trim band
+    if (topMode === 'fingers' && fingerFabric) {
+      let curX = -64;
+      const totalSpan = 128;
+      fingerOrder.forEach((f, idx) => {
+        const fw = (f.stitches / totalFingerSt) * totalSpan;
+        const fh = Math.max(28, Math.min(118, f.rows * fingerUnitPx));
+        // Slight anatomical arch across knuckles (pinky sits slightly lower than middle)
+        const baseY = handTopY + (f.id === 'pinky' ? 8 : f.id === 'ring' ? 2 : f.id === 'middle' ? 0 : 4);
+        const topY = baseY - fh;
+        const r = Math.min(fw * 0.48, fh * 0.42);
+        const gap = 1.4;
+        const fx0 = curX + gap * 0.5;
+        const fxW = Math.max(10, fw - gap);
+
+        const fingerPath = (c: CanvasRenderingContext2D) => {
+          c.beginPath();
+          c.moveTo(fx0, baseY + 8);
+          c.lineTo(fx0, topY + r);
+          c.arcTo(fx0, topY, fx0 + fxW / 2, topY, r);
+          c.arcTo(fx0 + fxW, topY, fx0 + fxW, topY + r, r);
+          c.lineTo(fx0 + fxW, baseY + 8);
+          c.closePath();
+        };
+
+        // Soft studio shadow behind each finger tube
+        ctx.save();
+        ctx.shadowColor = rgba(SHADOW_INK, 0.14);
+        ctx.shadowBlur = 10;
+        ctx.shadowOffsetX = 2 * mirror;
+        ctx.shadowOffsetY = 4;
+        ctx.fillStyle = mixHex(fingerBaseYarn, SHADOW_INK, 0.18);
+        fingerPath(ctx);
+        ctx.fill();
+        ctx.restore();
+
+        ctx.save();
+        fingerPath(ctx);
+        ctx.clip();
+        drawCylindricalFabric(ctx, fingerFabric, fx0 - 2, topY - 2, fxW + 4, fh + 14, 0.34, 1, 0.3);
+        const fShade = ctx.createLinearGradient(fx0, 0, fx0 + fxW, 0);
+        fShade.addColorStop(0, rgba(SHADOW_INK, 0.28));
+        fShade.addColorStop(0.28, rgba(WARM_KEY, 0.16));
+        fShade.addColorStop(0.68, 'rgba(0,0,0,0)');
+        fShade.addColorStop(1, rgba(SHADOW_INK, 0.34));
+        ctx.fillStyle = fShade;
+        ctx.fillRect(fx0 - 2, topY - 2, fxW + 4, fh + 14);
+        // Subtle knit tip darkening
+        const tipShade = ctx.createLinearGradient(0, topY, 0, baseY + 8);
+        tipShade.addColorStop(0, rgba(WARM_KEY, 0.08));
+        tipShade.addColorStop(0.75, 'rgba(0,0,0,0)');
+        tipShade.addColorStop(1, rgba(SHADOW_INK, 0.26));
+        ctx.fillStyle = tipShade;
+        ctx.fillRect(fx0 - 2, topY - 2, fxW + 4, fh + 14);
+        ctx.restore();
+
+        // Crisp subtle separation welt between fingers
+        if (idx > 0) {
+          ctx.save();
+          ctx.strokeStyle = rgba(SHADOW_INK, 0.24);
+          ctx.lineWidth = 1.25;
+          ctx.beginPath();
+          ctx.moveTo(curX, baseY + 6);
+          ctx.lineTo(curX, Math.max(topY + r * 0.8, baseY - 18));
+          ctx.stroke();
+          ctx.restore();
+        }
+        curX += fw;
+      });
+    } else if (topMode === 'trim') {
       ctx.save();
       trimPath(ctx);
       ctx.clip();
       drawCylindricalFabric(ctx, topRib, -66, -158, 132, trimHeightPx + 18, 0.3, 2, 0.5);
-      if (mittenOptions?.fingerColor) {
+      if (hasFingerColorOverride && effOpts.fingerColor) {
         ctx.globalAlpha = 0.25;
-        ctx.fillStyle = mittenOptions.fingerColor;
+        ctx.fillStyle = effOpts.fingerColor;
         ctx.fillRect(-70, -166, 140, trimHeightPx + 30);
         ctx.globalAlpha = 1;
       }
@@ -1772,21 +1863,8 @@ function drawMittens(
       ctx.restore();
     }
 
-    if (mittenConstruction === 'convertible' && hasFingers) {
-      // Fold-over mitten cap seam line across upper hand + subtle finger dividers
-      drawSeamWelt(ctx, -68, flapSeamY, 0, flapSeamY + 8, 68, flapSeamY, mittenOptions?.fingerColor || baseYarn, 2.4);
-      ctx.save();
-      ctx.strokeStyle = rgba(SHADOW_INK, 0.18);
-      ctx.lineWidth = 1.4;
-      ctx.setLineDash([3, 3]);
-      for (const fx of [-30, 0, 30]) {
-        ctx.beginPath();
-        ctx.moveTo(fx, -148);
-        ctx.lineTo(fx, flapSeamY);
-        ctx.stroke();
-      }
-      ctx.setLineDash([]);
-      ctx.restore();
+    if (mittenConstruction === 'convertible' && topMode !== 'none') {
+      drawSeamWelt(ctx, -66, flapSeamY, 0, flapSeamY + 7, 66, flapSeamY, effOpts.fingerColor || baseYarn, 2.4);
     } else if (mittenConstruction === 'wrist-warmer' && hasThumb) {
       // Configurable vertical thumb slot slit
       ctx.save();
@@ -2016,7 +2094,7 @@ export function renderGarmentDataUrl(
   if (garment === 'sweater') {
     drawSweater(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.construction, opts.ribType, opts.ribRows, opts.viewSide, opts.brimColor, opts.borShiftCols);
   } else if (garment === 'mittens') {
-    drawMittens(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.ribType, opts.ribRows, opts.viewSide, opts.mittenConstruction, opts.brimColor, opts.borShiftCols, opts.mittenOptions);
+    drawMittens(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.ribType, opts.ribRows, opts.viewSide, opts.mittenConstruction, opts.brimColor, opts.borShiftCols, opts.mittenOptions, opts.widthCm, opts.heightCm);
   } else if (garment === 'free') {
     drawFreePanel(ctx, doc, baseYarn, yarnStyle, quality, opts.ribType, opts.ribRows, opts.widthCm, opts.heightCm, opts.brimColor);
   } else {

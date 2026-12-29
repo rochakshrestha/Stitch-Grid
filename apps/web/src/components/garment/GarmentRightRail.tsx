@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -124,6 +124,15 @@ function AccordionHeading({
   );
 }
 
+function useDebouncedValue<T>(value: T, delayMs = 180): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebounced(value), delayMs);
+    return () => window.clearTimeout(id);
+  }, [value, delayMs]);
+  return debounced;
+}
+
 export function GarmentRightRail({
   layout,
   previewLayout,
@@ -155,6 +164,18 @@ export function GarmentRightRail({
   const [openYarn, setOpenYarn] = useState(() => loadPanelPrefs().rightYarn);
 
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
+
+  // Debounce heavy live PNG knitwear rendering so size/stitch/finger edits stay instant
+  const activeLayout = previewLayout ?? layout;
+  const debouncedDoc = useDebouncedValue(displayComposed.doc, 180);
+  const debouncedRibRows = useDebouncedValue(activeLayout.rib.rows, 180);
+  const debouncedRibType = useDebouncedValue(activeLayout.rib.type, 180);
+  const debouncedBaseYarn = useDebouncedValue(activeLayout.baseYarnHex, 180);
+  const debouncedBrimColor = useDebouncedValue(brimColor, 180);
+  const debouncedMittenOptions = useDebouncedValue(mittenOptions, 180);
+  const debouncedWidthCm = useDebouncedValue(displayComposed.grid.actualWidthCm, 180);
+  const debouncedHeightCm = useDebouncedValue(displayComposed.grid.actualHeightCm, 180);
+  const debouncedBorShiftCols = useDebouncedValue(activeLayout.wrapX ? activeLayout.borShiftCols : 0, 180);
 
   const { warnings, grid, maxFloat } = composed;
   const warnCount = warnings.filter((w) => w.severity === 'warn').length;
@@ -209,23 +230,23 @@ export function GarmentRightRail({
         {openPreview && (
           <div className="space-y-3 bg-[#f3f9f8] px-4 pb-4 pt-2">
             <KnitwearStage
-              doc={displayComposed.doc}
+              doc={debouncedDoc}
               garment={garmentMode}
               quality="live"
-              baseYarn={previewLayout?.baseYarnHex ?? layout.baseYarnHex}
+              baseYarn={debouncedBaseYarn}
               placement="exact"
-              construction={(previewLayout ?? layout).sweater.construction}
+              construction={activeLayout.sweater.construction}
               beanieConstruction={beanieConstruction}
               mittenConstruction={mittenConstruction}
-              mittenOptions={mittenOptions}
-              ribType={(previewLayout ?? layout).rib.type}
-              ribRows={(previewLayout ?? layout).rib.rows}
-              brimColor={brimColor}
+              mittenOptions={debouncedMittenOptions}
+              ribType={debouncedRibType}
+              ribRows={debouncedRibRows}
+              brimColor={debouncedBrimColor}
               showPom={beaniePom}
-              borShiftCols={(previewLayout ?? layout).wrapX ? (previewLayout ?? layout).borShiftCols : 0}
+              borShiftCols={debouncedBorShiftCols}
               viewSide={isBackFocused ? 'back' : 'front'}
-              widthCm={displayComposed.grid.actualWidthCm}
-              heightCm={displayComposed.grid.actualHeightCm}
+              widthCm={debouncedWidthCm}
+              heightCm={debouncedHeightCm}
               neutralBackdrop={true}
               initialZoom={1}
             />

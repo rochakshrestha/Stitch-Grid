@@ -19,7 +19,8 @@ import {
 import {
   BEANIE_CONSTRUCTION_OPTIONS,
   MITTEN_CONSTRUCTION_OPTIONS,
-  MITTEN_FINGER_RATIOS,
+  defaultMittenOptionsForConstruction,
+  resolveMittenFingers,
   type BeanieConstruction,
   type MittenConstruction,
   type StoredMittenOptions,
@@ -509,108 +510,136 @@ export function GarmentGridCanvas({
 
       // Mittens / Handwarmer construction-specific shaping guides
       if (garmentMode === 'mittens') {
-        const hasThumb = mittenOptions ? mittenOptions.hasThumb : true;
-        const hasFingers = mittenOptions ? mittenOptions.hasFingers : mittenConstruction !== 'classic';
-        const thumbHex = mittenOptions?.thumbColor || '#c24c2b';
-        const fingerHex = mittenOptions?.fingerColor || null;
-        const fingerRowsRaw = mittenOptions ? mittenOptions.fingerLengthRows : Math.max(2, Math.round(grid.rows * 0.08));
+        const effMitten = mittenOptions ?? defaultMittenOptionsForConstruction(mittenConstruction);
+        const hasThumb = effMitten.hasThumb;
+        const topMode = effMitten.topMode ?? (effMitten.hasFingers ? 'fingers' : mittenConstruction === 'classic' ? 'none' : 'trim');
+        const thumbHex = effMitten.thumbColor || '#c24c2b';
+        const fingerHex = effMitten.fingerColor || null;
+        const fingerRowsRaw = effMitten.fingerLengthRows;
         const trimRowsClamped = Math.max(2, Math.min(grid.rows - 1, Math.round(fingerRowsRaw)));
         const trimH = trimRowsClamped * cellH;
+        const trimCm = Math.round(trimRowsClamped * grid.rowHeightCm * 10) / 10;
 
         ctx.save();
-        if (mittenConstruction === 'classic' && !hasFingers) {
-          const tipH = Math.max(3, Math.round(grid.rows * 0.14)) * cellH;
-          ctx.fillStyle = coralHatch ?? 'rgba(224, 96, 60, 0.12)';
-          ctx.fillRect(ox, oy, gridW, tipH);
-          ctx.strokeStyle = '#c24c2b';
-          ctx.setLineDash([5, 3]);
-          ctx.lineWidth = 1.75;
-          ctx.beginPath();
-          ctx.moveTo(ox, oy + tipH + 0.5);
-          ctx.lineTo(ox + gridW, oy + tipH + 0.5);
-          ctx.stroke();
-          ctx.setLineDash([]);
-          if (tipH >= 14) {
-            drawBadge(ctx, 'Top decreases', ox + 6, oy + 3, 'left', 'rgba(194,76,43,0.9)', '#ffffff');
+        if (topMode === 'none') {
+          if (mittenConstruction === 'classic') {
+            const tipH = Math.max(3, Math.round(grid.rows * 0.14)) * cellH;
+            ctx.fillStyle = coralHatch ?? 'rgba(224, 96, 60, 0.12)';
+            ctx.fillRect(ox, oy, gridW, tipH);
+            ctx.strokeStyle = '#c24c2b';
+            ctx.setLineDash([5, 3]);
+            ctx.lineWidth = 1.75;
+            ctx.beginPath();
+            ctx.moveTo(ox, oy + tipH + 0.5);
+            ctx.lineTo(ox + gridW, oy + tipH + 0.5);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            if (tipH >= 14) {
+              drawBadge(ctx, 'Top decreases', ox + 6, oy + 3, 'left', 'rgba(194,76,43,0.9)', '#ffffff');
+            }
           }
-        } else if (hasFingers) {
-          if (mittenConstruction === 'convertible') {
-            // Flap mitten: show full flap zone + all 4 proportional fingers
-            const flapH = trimH;
+        } else if (topMode === 'fingers') {
+          // Draw all 4 individual fingers (Pinky -> Ring -> Middle -> Index) sized by stitches & rows
+          const resolvedFingers = resolveMittenFingers(
+            effMitten,
+            grid.cols,
+            grid.rows,
+            grid.stitchWidthCm,
+            grid.rowHeightCm,
+          );
+          const fingerOrder = [...resolvedFingers].reverse();
+          const totalFingerSt = Math.max(1, fingerOrder.reduce((sum, f) => sum + f.stitches, 0));
+          const maxFingerRows = Math.max(...fingerOrder.map((f) => f.rows));
+          const zoneRows = Math.min(grid.rows - 1, Math.max(2, maxFingerRows));
+          const zoneH = zoneRows * cellH;
+
+          let curX = ox;
+          fingerOrder.forEach((f, idx) => {
+            const fw = (f.stitches / totalFingerSt) * gridW;
+            const fRowsClamped = Math.max(1, Math.min(zoneRows, f.rows));
+            const fH = fRowsClamped * cellH;
+            const fTopY = oy + (zoneRows - fRowsClamped) * cellH;
+
             if (fingerHex) {
               ctx.globalAlpha = 0.24;
               ctx.fillStyle = fingerHex;
-              ctx.fillRect(ox, oy, gridW, flapH);
+              ctx.fillRect(curX, fTopY, fw, fH);
               ctx.globalAlpha = 1;
             }
             ctx.fillStyle = tealHatch ?? 'rgba(34, 115, 108, 0.08)';
-            ctx.fillRect(ox, oy, gridW, flapH);
+            ctx.fillRect(curX, fTopY, fw, fH);
 
-            // Proportional finger columns (Pinky -> Ring -> Middle -> Index)
-            const fingerOrder = [...MITTEN_FINGER_RATIOS].reverse();
-            const colW = gridW / fingerOrder.length;
-            fingerOrder.forEach((f, idx) => {
-              const fx = ox + idx * colW;
-              const fRows = Math.max(1, Math.round(trimRowsClamped * f.ratio));
-              const fTopY = oy + (trimRowsClamped - fRows) * cellH;
-              if (idx > 0) {
-                ctx.strokeStyle = fingerHex || 'rgba(24, 88, 83, 0.45)';
-                ctx.setLineDash([3, 3]);
-                ctx.lineWidth = 1.25;
-                ctx.beginPath();
-                ctx.moveTo(fx, oy);
-                ctx.lineTo(fx, oy + flapH);
-                ctx.stroke();
-              }
-              if (flapH >= 28 && colW >= 34) {
-                ctx.strokeStyle = fingerHex || 'rgba(24, 88, 83, 0.55)';
-                ctx.setLineDash([2, 2]);
-                ctx.lineWidth = 1;
-                ctx.beginPath();
-                ctx.moveTo(fx + 2, fTopY);
-                ctx.lineTo(fx + colW - 2, fTopY);
-                ctx.stroke();
-                ctx.setLineDash([]);
-                const badgeBg = fingerHex || 'rgba(24,88,83,0.88)';
-                const badgeFg = fingerHex ? contrastText(fingerHex) : '#ffffff';
-                drawBadge(ctx, `${f.label[0]} ${fRows}r`, fx + colW / 2, Math.max(oy + 2, fTopY + 3), 'center', badgeBg, badgeFg);
-              }
-            });
-
-            // Flap fold seam line at bottom of finger zone
-            ctx.strokeStyle = fingerHex || '#c24c2b';
-            ctx.setLineDash([6, 3]);
-            ctx.lineWidth = 2;
+            // Top cap line of each individual finger
+            ctx.strokeStyle = fingerHex || 'rgba(24, 88, 83, 0.72)';
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([3, 2]);
             ctx.beginPath();
-            ctx.moveTo(ox, oy + flapH + 0.5);
-            ctx.lineTo(ox + gridW, oy + flapH + 0.5);
+            ctx.moveTo(curX + 1, fTopY + 0.5);
+            ctx.lineTo(curX + fw - 1, fTopY + 0.5);
             ctx.stroke();
             ctx.setLineDash([]);
+
+            if (idx > 0) {
+              ctx.strokeStyle = fingerHex || 'rgba(24, 88, 83, 0.55)';
+              ctx.setLineDash([3, 3]);
+              ctx.lineWidth = 1.25;
+              ctx.beginPath();
+              ctx.moveTo(curX, oy);
+              ctx.lineTo(curX, oy + zoneH);
+              ctx.stroke();
+              ctx.setLineDash([]);
+            }
+
+            if (fH >= 18 && fw >= 26) {
+              const badgeBg = fingerHex || 'rgba(24,88,83,0.9)';
+              const badgeFg = fingerHex ? contrastText(fingerHex) : '#ffffff';
+              const label =
+                fw >= 76
+                  ? `${f.label} · ${f.rows}r · ${f.stitches}st`
+                  : fw >= 44
+                    ? `${f.label[0]} ${f.rows}r·${f.stitches}st`
+                    : `${f.label[0]} ${f.rows}r`;
+              drawBadge(ctx, label, curX + fw / 2, fTopY + 3, 'center', badgeBg, badgeFg);
+            }
+            curX += fw;
+          });
+
+          ctx.strokeStyle = fingerHex || (mittenConstruction === 'convertible' ? '#c24c2b' : 'rgba(24, 88, 83, 0.75)');
+          ctx.setLineDash([6, 3]);
+          ctx.lineWidth = mittenConstruction === 'convertible' ? 2 : 1.5;
+          ctx.beginPath();
+          ctx.moveTo(ox, oy + zoneH + 0.5);
+          ctx.lineTo(ox + gridW, oy + zoneH + 0.5);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          if (mittenConstruction === 'convertible') {
             const seamBg = fingerHex || 'rgba(194,76,43,0.9)';
             const seamFg = fingerHex ? contrastText(fingerHex) : '#ffffff';
-            drawBadge(ctx, `Flap seam · ${trimRowsClamped}r`, ox + gridW - 6, oy + flapH + 4, 'right', seamBg, seamFg);
-          } else {
-            if (fingerHex) {
-              ctx.globalAlpha = 0.25;
-              ctx.fillStyle = fingerHex;
-              ctx.fillRect(ox, oy, gridW, trimH);
-              ctx.globalAlpha = 1;
-            }
-            ctx.fillStyle = tealHatch ?? 'rgba(34, 115, 108, 0.08)';
+            drawBadge(ctx, `Flap seam · ${zoneRows}r`, ox + gridW - 6, oy + zoneH + 4, 'right', seamBg, seamFg);
+          }
+        } else {
+          // topMode === 'trim' (default ribbed top trim band)
+          if (fingerHex) {
+            ctx.globalAlpha = 0.25;
+            ctx.fillStyle = fingerHex;
             ctx.fillRect(ox, oy, gridW, trimH);
-            ctx.strokeStyle = fingerHex || 'rgba(24, 88, 83, 0.65)';
-            ctx.setLineDash([4, 3]);
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.moveTo(ox, oy + trimH + 0.5);
-            ctx.lineTo(ox + gridW, oy + trimH + 0.5);
-            ctx.stroke();
-            ctx.setLineDash([]);
-            if (trimH >= 14) {
-              const badgeBg = fingerHex || 'rgba(24,88,83,0.88)';
-              const badgeFg = fingerHex ? contrastText(fingerHex) : '#ffffff';
-              drawBadge(ctx, `Fingers / trim · ${trimRowsClamped}r`, ox + 6, oy + 3, 'left', badgeBg, badgeFg);
-            }
+            ctx.globalAlpha = 1;
+          }
+          ctx.fillStyle = tealHatch ?? 'rgba(34, 115, 108, 0.08)';
+          ctx.fillRect(ox, oy, gridW, trimH);
+          ctx.strokeStyle = fingerHex || 'rgba(24, 88, 83, 0.65)';
+          ctx.setLineDash([4, 3]);
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(ox, oy + trimH + 0.5);
+          ctx.lineTo(ox + gridW, oy + trimH + 0.5);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          if (trimH >= 14) {
+            const badgeBg = fingerHex || 'rgba(24,88,83,0.88)';
+            const badgeFg = fingerHex ? contrastText(fingerHex) : '#ffffff';
+            const trimTitle = mittenConstruction === 'convertible' ? 'Flap trim' : 'Top trim';
+            drawBadge(ctx, `${trimTitle} · ${trimRowsClamped}r${trimCm > 0 ? ` (~${trimCm} cm)` : ''}`, ox + 6, oy + 3, 'left', badgeBg, badgeFg);
           }
         }
 
