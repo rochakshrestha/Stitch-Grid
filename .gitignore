@@ -114,3 +114,15 @@ dist
 
 # TernJS port file
 .tern-port
+
+# SQLite WAL/SHM runtime artifacts
+*-wal
+*-shm
+
+# Private local agent notes and snapshots
+AGENTS.md
+AGENTS.local.md
+*.snapshot
+
+# Local reference assets (not for publication)
+public/assets/
