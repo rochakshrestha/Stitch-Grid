@@ -8,6 +8,12 @@ export interface EditorViewOptions {
   gridContrast: GridContrast;
   showColumnNumbers: boolean;
   showRowNumbers: boolean;
+  showColBottom: boolean;
+  showRowRight: boolean;
+  /** True counts columns right-to-left (knitting default); false counts left-to-right. */
+  colRtl: boolean;
+  /** True counts rows bottom-to-top (knitting default); false counts top-to-bottom. */
+  rowBottomToTop: boolean;
   numberMode: NumberMode;
   /** Number shown above the first chart column / beside the first chart row. */
   startCol: number;
@@ -20,6 +26,10 @@ export const DEFAULT_EDITOR_VIEW_OPTIONS: EditorViewOptions = {
   gridContrast: 'standard',
   showColumnNumbers: true,
   showRowNumbers: true,
+  showColBottom: true,
+  showRowRight: true,
+  colRtl: true,
+  rowBottomToTop: true,
   numberMode: 'auto',
   startCol: 1,
   startRow: 1,
@@ -131,6 +141,10 @@ function sanitizeViewOptions(value: unknown): EditorViewOptions {
     gridContrast,
     showColumnNumbers: raw.showColumnNumbers !== false,
     showRowNumbers: raw.showRowNumbers !== false,
+    showColBottom: raw.showColBottom !== false,
+    showRowRight: raw.showRowRight !== false,
+    colRtl: raw.colRtl !== false,
+    rowBottomToTop: raw.rowBottomToTop !== false,
     numberMode,
     startCol: clampStart(raw.startCol, DEFAULT_EDITOR_VIEW_OPTIONS.startCol),
     startRow: clampStart(raw.startRow, DEFAULT_EDITOR_VIEW_OPTIONS.startRow),
@@ -156,13 +170,18 @@ export function saveEditorViewOptions(options: EditorViewOptions): void {
 }
 
 /** Resolve which internal grid indices should show labels for the chosen numbering mode. */
-export function numberIndexesForMode(count: number, mode: NumberMode, cellSize: number, start = 1): number[] {
+export function numberIndexesForMode(
+  count: number,
+  mode: NumberMode,
+  cellSize: number,
+  start = 1,
+  reverse = true,
+): number[] {
   const resolved = mode === 'auto' ? (cellSize >= 14 ? 'all' : 'every5') : mode;
   if (resolved === 'hidden') return [];
   const out: number[] = [];
   for (let n = 1; n <= count; n++) {
-    // Printed labels run from `start` at the working edge (right/bottom) toward the far edge.
-    const label = start + count - n;
+    const label = reverse ? start + count - n : start + n - 1;
     if (resolved === 'all') out.push(n);
     else if (resolved === 'alternate') {
       if (label % 2 === 1) out.push(n);

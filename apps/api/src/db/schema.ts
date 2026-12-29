@@ -84,6 +84,8 @@ export const chartVersions = sqliteTable('chart_versions', {
     .references(() => charts.id, { onDelete: 'cascade' }),
   version: integer('version').notNull(),
   note: text('note'),
+  actor: text('actor'),
+  source: text('source'),
   snapshot: text('snapshot', { mode: 'json' }).$type<ChartDoc>().notNull(),
   createdAt: text('created_at').notNull(),
 });
@@ -116,6 +118,7 @@ export const garments = sqliteTable('garments', {
   ownerId: text('owner_id').references(() => users.id, { onDelete: 'cascade' }),
   title: text('title').notNull(),
   state: text('state', { mode: 'json' }).$type<GarmentLayoutState>().notNull(),
+  version: integer('version').notNull().default(1),
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 });

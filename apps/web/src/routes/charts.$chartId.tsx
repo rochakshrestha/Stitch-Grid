@@ -96,6 +96,8 @@ import { CanvasContextMenu, type ContextMenuEntry } from '@/components/editor/Ca
 import { CommandPalette, type CommandItem } from '@/components/editor/CommandPalette';
 import { SidebarAccordion } from '@/components/editor/SidebarAccordion';
 import { InspectorPanel } from '@/components/editor/InspectorPanel';
+import { ChartPromptPanel } from '@/components/editor/ChartPromptPanel';
+import { QuickCreateChartPanel } from '@/components/editor/QuickCreateChartPanel';
 import { InstructionsDrawer } from '@/components/editor/InstructionsDrawer';
 import { PatternCheckDrawer } from '@/components/editor/PatternCheckDrawer';
 import { HistoryDrawer } from '@/components/editor/HistoryDrawer';
@@ -3964,6 +3966,17 @@ function EditorPage() {
                 embedded
                 onSave={saveGauge}
               />
+            </SidebarAccordion>
+            <SidebarAccordion storageKey="prompt" title="Edit with prompt" icon={Wand2} defaultOpen>
+              <ChartPromptPanel
+                doc={doc}
+                activeColor={currentColor}
+                onOps={applyOpsAndSave}
+                onNotify={notify}
+              />
+            </SidebarAccordion>
+            <SidebarAccordion storageKey="new-chart" title="New chart" icon={Plus}>
+              <QuickCreateChartPanel crafts={Object.values(CRAFTS)} defaultCraft={doc.craft} />
             </SidebarAccordion>
             <SidebarAccordion storageKey="inspector" title="Stats & agent" icon={Sparkles} badge={`${stats.totalStitches} st`}>
               <InspectorPanel doc={doc} stats={stats} onCopyAgentPrompt={() => void copyAgentPrompt()} embedded />

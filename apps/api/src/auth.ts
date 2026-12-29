@@ -45,6 +45,7 @@ export interface AuthContext {
   user: AuthUser;
   via: 'session' | 'api-key';
   apiKeyId?: string;
+  apiKeyName?: string;
 }
 
 export interface CookieOptions {
@@ -402,7 +403,7 @@ export function resolveRequestAuth(db: AppDb, request: Request): AuthContext | n
         const userRow = db.select().from(users).where(eq(users.id, keyRow.userId)).get();
         if (userRow) {
           db.update(apiKeys).set({ lastUsedAt: new Date().toISOString() }).where(eq(apiKeys.id, keyRow.id)).run();
-          return { user: publicUser(userRow), via: 'api-key', apiKeyId: keyRow.id };
+          return { user: publicUser(userRow), via: 'api-key', apiKeyId: keyRow.id, apiKeyName: keyRow.name };
         }
       }
     }

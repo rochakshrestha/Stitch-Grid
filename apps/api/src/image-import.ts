@@ -2,19 +2,33 @@ import sharp from 'sharp';
 import {
   ChartError,
   analyzeImage,
+  cleanIsolatedCells,
+  computeCellConfidenceMap,
+  convertGenericImage,
+  cropRgba,
   describeColor,
+  detectGraphGrid,
+  detectRepeatingTile,
+  detectShiftedBands,
   gridFromInput,
   looksLikeSvgText,
   normalizeGauge,
   normalizeHex,
   normalizePattern,
   parseSvgGrid,
+  reconstructRepeatingPattern,
   resizeRgba,
+  sampleBandAwareCellRaster,
+  sampleCleanCellRaster,
+  suggestSafeBackgroundMode,
   type AnalyzeImageOptions,
+  type DitherMode,
   type GaugeSpec,
+  type GraphGridKind,
   type ImageCrop,
   type ImportAnalysis,
   type PaletteInputColor,
+  type PatternBand,
   type PatternSettings,
   type RgbaImage,
 } from '@stitchgrid/core';
@@ -168,9 +182,38 @@ function parseMapping(value: unknown): Record<string, string | null> | undefined
   return out;
 }
 
+export type ImportMode = 'auto' | 'grid' | 'generic';
+
+export interface ImportDiagnostics {
+  mode: ImportMode;
+  matchedKind: GraphGridKind | 'svg' | 'generic';
+  confidence?: number;
+  cropApplied?: ImageCrop;
+  bands?: PatternBand[];
+  shiftedBandCount?: number;
+  tile?: {
+    periodX: number;
+    periodY: number;
+    startRow: number;
+    endRow: number;
+    confidence: number;
+    applied: boolean;
+    changedCells: number;
+  } | null;
+  cleanedCells?: number;
+  lowConfidenceCount?: number;
+}
+
 export interface ParsedImportPayload {
   imageBytes?: Uint8Array;
   analyze: AnalyzeImageOptions;
+  mode: ImportMode;
+  dither: DitherMode;
+  bandAware: boolean;
+  snapToTile: boolean;
+  cleanSpecks: boolean;
+  excludeGridLines?: boolean;
+  explicitBackground: boolean;
   title?: string;
   craft?: string;
   note?: string;
@@ -231,14 +274,43 @@ export function parseImportPayload(rawBody: unknown): ParsedImportPayload {
   }
 
   let background: AnalyzeImageOptions['background'] = 'auto';
+  let explicitBackground = false;
   const bgRaw = get('background');
   if (bgRaw !== undefined && bgRaw !== null && bgRaw !== '') {
+    explicitBackground = true;
     const text = String(bgRaw).trim();
     if (text === 'auto' || text === 'none') background = text;
     else background = normalizeHex(text);
   } else if (get('removeBackground') !== undefined || get('remove_background') !== undefined) {
+    explicitBackground = true;
     background = asBool(get('removeBackground') ?? get('remove_background'), true) ? 'auto' : 'none';
   }
+
+  const modeRaw = get('mode');
+  let mode: ImportMode = 'auto';
+  if (modeRaw !== undefined && modeRaw !== null && modeRaw !== '') {
+    const text = String(modeRaw).trim().toLowerCase();
+    if (text === 'auto' || text === 'grid' || text === 'generic') mode = text;
+    else if (text === 'photo') mode = 'generic';
+    else throw new ChartError('mode must be "auto", "grid", or "generic".');
+  }
+
+  const ditherRaw = get('dither');
+  let dither: DitherMode = 'none';
+  if (ditherRaw !== undefined && ditherRaw !== null && ditherRaw !== '') {
+    const text = String(ditherRaw).trim().toLowerCase();
+    if (text === 'none' || text === 'floyd-steinberg' || text === 'bayer') dither = text;
+    else throw new ChartError('dither must be "none", "floyd-steinberg", or "bayer".');
+  }
+
+  const bandAware = asBool(get('bandAware') ?? get('band_aware'), true);
+  const snapToTile = asBool(get('snapToTile') ?? get('snap_to_tile'), false);
+  const cleanSpecks = asBool(get('cleanSpecks') ?? get('clean_specks'), false);
+  const excludeGridLinesRaw = get('excludeGridLines') ?? get('exclude_grid_lines');
+  const excludeGridLines =
+    excludeGridLinesRaw === undefined || excludeGridLinesRaw === null || excludeGridLinesRaw === ''
+      ? undefined
+      : asBool(excludeGridLinesRaw, true);
 
   const sampleRaw = get('sample') ?? get('sampling');
   let sample: AnalyzeImageOptions['sample'] = 'majority';
@@ -297,6 +369,13 @@ export function parseImportPayload(rawBody: unknown): ParsedImportPayload {
     imageBytes,
     pattern,
     analyze,
+    mode,
+    dither,
+    bandAware,
+    snapToTile,
+    cleanSpecks,
+    excludeGridLines,
+    explicitBackground,
     title: typeof titleRaw === 'string' ? titleRaw : undefined,
     craft: typeof craftRaw === 'string' ? craftRaw : undefined,
     note: typeof noteRaw === 'string' ? noteRaw : undefined,
@@ -323,6 +402,33 @@ export async function extractImageBytes(rawBody: unknown): Promise<Uint8Array | 
   return undefined;
 }
 
+function recomputeAnalysisStats(analysis: ImportAnalysis, nextCells: number[][]): ImportAnalysis {
+  const colorCounts = new Array<number>(analysis.palette.length).fill(0);
+  let filledCells = 0;
+  for (const row of nextCells) {
+    for (const v of row) {
+      if (v >= 0 && v < colorCounts.length) {
+        colorCounts[v]! += 1;
+        filledCells += 1;
+      }
+    }
+  }
+  const totalCells = analysis.width * analysis.height;
+  const symbolRows = nextCells.map((row) => row.map((v) => (v >= 0 && analysis.palette[v] ? analysis.palette[v]!.symbol : '.')).join(''));
+  return {
+    ...analysis,
+    cells: nextCells,
+    symbolRows,
+    stats: {
+      totalCells,
+      filledCells,
+      emptyCells: totalCells - filledCells,
+      colorsUsed: colorCounts.filter((n) => n > 0).length,
+      colorCounts,
+    },
+  };
+}
+
 /**
  * Shared route implementation behind `POST /api/import/image` and `POST /api/charts/import`:
  * parses the request, decodes the image (if any) and runs the core analysis pipeline.
@@ -332,6 +438,7 @@ export async function analyzeImportRequest(rawBody: unknown): Promise<{
   bytes?: Uint8Array;
   analysis?: ImportAnalysis;
   image?: RgbaImage;
+  diagnostics?: ImportDiagnostics;
 }> {
   const parsed = parseImportPayload(rawBody);
   const bytes = await extractImageBytes(rawBody);
@@ -352,21 +459,159 @@ export async function analyzeImportRequest(rawBody: unknown): Promise<{
       maxColors: parsed.analyze.maxColors,
       palette: targetPalette,
     });
-    return { parsed, bytes, analysis };
+    return { parsed, bytes, analysis, diagnostics: { mode: 'grid', matchedKind: 'svg', confidence: 1 } };
   }
 
   const image = await decodeImage(bytes);
-  const analysis = analyzeImage(image, parsed.analyze);
-  return { parsed, bytes, analysis, image };
+
+  // Generic photo / illustration mode with perceptual Lab quantization and optional dithering.
+  if (parsed.mode === 'generic') {
+    const analysis = convertGenericImage(image, {
+      targetWidth: parsed.width ?? parsed.analyze.grid?.cols,
+      targetHeight: parsed.height ?? parsed.analyze.grid?.rows,
+      maxColors: parsed.analyze.maxColors,
+      palette: parsed.analyze.palette,
+      background: parsed.analyze.background,
+      backgroundTolerance: parsed.analyze.backgroundTolerance,
+      alphaThreshold: parsed.analyze.alphaThreshold,
+      dither: parsed.dither,
+      crop: parsed.analyze.crop,
+    });
+    return {
+      parsed,
+      bytes,
+      analysis,
+      image,
+      diagnostics: { mode: 'generic', matchedKind: 'generic' },
+    };
+  }
+
+  const hasExplicitGrid = Boolean(parsed.analyze.grid && Object.keys(parsed.analyze.grid).length > 0);
+  let analysis: ImportAnalysis;
+  let diagnostics: ImportDiagnostics;
+
+  if (!hasExplicitGrid) {
+    const sourceRegion = parsed.analyze.crop ? cropRgba(image, parsed.analyze.crop) : image;
+    const match = detectGraphGrid(sourceRegion);
+    if (match && match.isGraphGrid) {
+      const effectiveCrop: ImageCrop = parsed.analyze.crop
+        ? {
+            x: Math.round(parsed.analyze.crop.x ?? 0) + match.crop.x,
+            y: Math.round(parsed.analyze.crop.y ?? 0) + match.crop.y,
+            width: match.crop.width,
+            height: match.crop.height,
+          }
+        : match.crop;
+      const cropped = cropRgba(image, effectiveCrop);
+
+      let bg = parsed.analyze.background;
+      if (!parsed.explicitBackground && match.kind === 'pixel-grid') {
+        const hint = suggestSafeBackgroundMode(sourceRegion);
+        bg = hint.mode === 'keep' ? 'none' : hint.mode === 'custom' ? hint.color : 'auto';
+      }
+
+      const useCleanSampling = parsed.excludeGridLines !== false;
+      const bands = parsed.bandAware ? detectShiftedBands(cropped, match.grid) : [];
+      const shiftedBandCount = bands.filter((b) => b.isShifted).length;
+
+      if (useCleanSampling) {
+        const cellRaster =
+          parsed.bandAware && shiftedBandCount > 0
+            ? sampleBandAwareCellRaster(cropped, match.grid, bands)
+            : sampleCleanCellRaster(cropped, match.grid);
+        const raw = analyzeImage(cellRaster, {
+          ...parsed.analyze,
+          crop: undefined,
+          grid: { offsetX: 0, offsetY: 0, cellWidth: 1, cellHeight: 1, cols: cellRaster.width, rows: cellRaster.height },
+          sample: 'center',
+          background: bg,
+        });
+        analysis = { ...raw, grid: match.grid };
+      } else {
+        analysis = analyzeImage(cropped, {
+          ...parsed.analyze,
+          crop: undefined,
+          grid: match.grid,
+          background: bg,
+        });
+      }
+
+      const confMap = computeCellConfidenceMap(cropped, match.grid);
+      let lowConfidenceCount = 0;
+      for (const row of confMap) {
+        for (const v of row) {
+          if (v < 0.78) lowConfidenceCount += 1;
+        }
+      }
+
+      diagnostics = {
+        mode: parsed.mode,
+        matchedKind: match.kind,
+        confidence: match.confidence,
+        cropApplied: effectiveCrop,
+        bands,
+        shiftedBandCount,
+        lowConfidenceCount,
+      };
+    } else {
+      analysis = analyzeImage(image, parsed.analyze);
+      diagnostics = { mode: parsed.mode, matchedKind: 'none' };
+    }
+  } else {
+    analysis = analyzeImage(image, parsed.analyze);
+    diagnostics = { mode: parsed.mode, matchedKind: 'none' };
+  }
+
+  // Optional pattern reconstruction passes (tile consensus + isolated speck cleanup).
+  if (parsed.snapToTile) {
+    const recon = reconstructRepeatingPattern(analysis.cells);
+    if (recon.applied) {
+      analysis = recomputeAnalysisStats(analysis, recon.cells);
+    }
+    diagnostics.tile = {
+      periodX: recon.periodX,
+      periodY: recon.periodY,
+      startRow: recon.startRow,
+      endRow: recon.endRow,
+      confidence: recon.confidence,
+      applied: recon.applied,
+      changedCells: recon.changedCells,
+    };
+  } else if (diagnostics.matchedKind !== 'none') {
+    const detectedTile = detectRepeatingTile(analysis.cells);
+    if (detectedTile) {
+      diagnostics.tile = {
+        periodX: detectedTile.periodX,
+        periodY: detectedTile.periodY,
+        startRow: detectedTile.startRow,
+        endRow: detectedTile.endRow,
+        confidence: detectedTile.confidence,
+        applied: false,
+        changedCells: 0,
+      };
+    }
+  }
+
+  if (parsed.cleanSpecks) {
+    const cleaned = cleanIsolatedCells(analysis.cells);
+    if (cleaned.cleaned > 0) {
+      analysis = recomputeAnalysisStats(analysis, cleaned.cells);
+    }
+    diagnostics.cleanedCells = cleaned.cleaned;
+  }
+
+  return { parsed, bytes, analysis, image, diagnostics };
 }
 
 /** Small helper so API docs / tests can describe which fields are accepted. */
 export const IMPORT_FIELDS_DOC = [
   'Image sources: multipart `file` (PNG/JPG/WebP/GIF/TIFF or Stitch Fiddle SVG with a `<g id="Grid">` cell layer) or JSON `image` (base64 string or data URL). SVG grids are parsed directly for exact cells and colors.',
-  'Grid controls: `offsetX`, `offsetY`, `cellWidth`, `cellHeight`, `cols`/`width`, `rows`/`height` (pixels unless noted; also accepted nested under `grid`). Omit them to auto-detect.',
-  'Sampling: `sample: "majority"` (area, default) or `"center"` (nearest pixel at the cell centre).',
+  'Import mode: `mode: "auto"` (default — detects graph-grid / pixel-grid patterns automatically), `"grid"`, or `"generic"` (photos/illustrations with perceptual CIE Lab quantization).',
+  'Grid controls: `offsetX`, `offsetY`, `cellWidth`, `cellHeight`, `cols`/`width`, `rows`/`height` (pixels unless noted; also accepted nested under `grid`). Omit them to auto-detect. In `generic` mode, `width`/`height` set the target chart dimensions.',
+  'Pattern reconstruction: `excludeGridLines` (default true for matched graph grids), `bandAware` (default true, snaps shifted bands/cuffs), `snapToTile` (default false, reconstructs repeating motif via consensus vote), `cleanSpecks` (default false, removes 1-cell specks).',
+  'Sampling & dithering: `sample: "majority"` (area, default) or `"center"` (nearest pixel at the cell centre); `dither: "none"` (default), `"floyd-steinberg"`, or `"bayer"` in `generic` mode.',
   'Colors: `maxColors` (default 12), or `palette: [{name, hex}]` to quantize into a fixed palette.',
-  'Background: `background: "auto"` (default, border color → empty), `"none"`, or a hex like `"#ffffff"`; `backgroundTolerance` (0–442, default 36). Transparent pixels are always empty.',
+  'Background: `background: "auto"` (default, border color → empty), `"none"`, or a hex color like `"#ffffff"`; `backgroundTolerance` (0–442, default 36). Transparent pixels are always empty.',
   'Region crop: `crop: {x, y, width, height}` in source pixels.',
   'Swatch / gauge: `gauge: { swatchWidthCm, swatchHeightCm, stitches, rows, yarn? }` (e.g. `{ "swatchWidthCm": 10, "swatchHeightCm": 10, "stitches": 21, "rows": 30 }` for a 10×10 cm swatch) converts the grid into finished cm sizes.',
   'Preview: `includePreview: true` on `/api/import/image` adds `previewPng` (a data URL) to the JSON response.',

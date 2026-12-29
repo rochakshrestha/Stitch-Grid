@@ -9,13 +9,30 @@ import {
   CRAFT_LIST,
   CRAFTS,
   ChartError,
+  GARMENT_LAYOUT_EXAMPLES,
+  GARMENT_LAYOUT_JSON_SCHEMA,
+  GARMENT_LAYOUT_SCHEMA_VERSION,
+  GARMENT_SIZE_PRESETS,
   analyzeImage,
+  applyOps,
+  buildGarmentExport,
   chartToAscii,
+  chartToRleRows,
+  chartToSymbolRows,
   checkPattern,
+  composeGarmentCore,
+  computeStats,
+  createChartDoc,
   createQrChartDoc,
   cropRgba,
   detectParts,
+  dryRunChartOps,
   finishedSizeForGrid,
+  fitGarmentDeterministic,
+  garmentExportToCsv,
+  garmentInstructionsToMarkdown,
+  garmentInstructionsToText,
+  generateGarmentInstructions,
   normalizeHex,
   normalizePattern,
   generateInstructions,
@@ -26,13 +43,18 @@ import {
   planPages,
   renderChartOfflineHTML,
   renderChartPDF,
+  renderGarmentOfflineHTML,
+  renderGarmentSVG,
   slugify,
   type ChartDoc,
   type ChartOp,
   type CraftId,
+  type DeterministicFitInput,
+  type GarmentRenderView,
+  type GarmentSourceChart,
   type PaletteInputColor,
 } from '@stitchgrid/core';
-import { renderChartPNG, renderChartSVG, renderProjectPNG, type RenderOptions } from '@stitchgrid/core/render';
+import { renderChartPNG, renderChartSVG, renderGarmentPNG, renderProjectPNG, type RenderOptions } from '@stitchgrid/core/render';
 import { renderChartDOCX, renderChartXLSX } from '@stitchgrid/core/office';
 import { renderProjectSVG } from '@stitchgrid/core';
 import { createDb } from './db/client.ts';
@@ -41,6 +63,7 @@ import * as auth from './auth.ts';
 import * as charts from './charts.ts';
 import * as garments from './garments.ts';
 import * as garmentAiFit from './garmentAiFit.ts';
+import * as chartAiEdit from './chartAiEdit.ts';
 import * as knitCalibration from './knitCalibration.ts';
 import * as projects from './projects.ts';
 import { agentGuide } from './agent-guide.ts';
@@ -165,7 +188,76 @@ function publicBaseUrl(request: Request): string {
   return `${proto}://${host}`;
 }
 
+function parseExpectedVersion(
+  request: Request,
+  bodyVal?: unknown,
+  queryVal?: string,
+): number | undefined {
+  const fromBody = typeof bodyVal === 'number' && Number.isFinite(bodyVal) ? Math.trunc(bodyVal) : undefined;
+  if (fromBody !== undefined) return fromBody;
+  if (queryVal !== undefined && queryVal !== '') {
+    const n = Number.parseInt(queryVal, 10);
+    if (!Number.isInteger(n) || n < 1) throw new ChartError('expectedVersion must be a positive integer.');
+    return n;
+  }
+  const header = request.headers.get('if-match');
+  if (!header) return undefined;
+  const cleaned = header.trim().replace(/^W\//i, '').replace(/^"+|"+$/g, '');
+  if (!cleaned || cleaned === '*') return undefined;
+  const parsed = Number.parseInt(cleaned, 10);
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    throw new ChartError(`Invalid If-Match header "${header}". Send the version integer, e.g. If-Match: "3".`);
+  }
+  return parsed;
+}
+
+function resolveActorMeta(
+  request: Request,
+  authCtx: auth.AuthContext | null,
+  body?: { actor?: string; source?: string; coalesce?: boolean; expectedVersion?: number },
+  query?: { expectedVersion?: string },
+): charts.MutationMeta {
+  const sourceHeader = request.headers.get('x-source');
+  const actorHeader = request.headers.get('x-actor');
+  const defaultSource = authCtx?.via === 'api-key' ? 'api' : 'web';
+  const defaultActor = authCtx?.via === 'api-key'
+    ? (authCtx.apiKeyName || authCtx.user.name || authCtx.user.email)
+    : (authCtx?.user.name || authCtx?.user.email || null);
+  return {
+    expectedVersion: parseExpectedVersion(request, body?.expectedVersion, query?.expectedVersion),
+    actor: body?.actor ?? actorHeader ?? defaultActor,
+    source: body?.source ?? sourceHeader ?? defaultSource,
+    coalesce: body?.coalesce === true,
+  };
+}
+
+function setEtag(set: { headers?: Record<string, string | number> }, version: number | undefined) {
+  if (set.headers && typeof version === 'number') {
+    set.headers['etag'] = `"${version}"`;
+  }
+}
+
 function handleError(set: { status?: number | string }, err: unknown) {
+  if (err instanceof charts.VersionConflictError) {
+    set.status = 409;
+    return {
+      error: err.message,
+      code: 'VERSION_CONFLICT',
+      expectedVersion: err.expectedVersion,
+      currentVersion: err.currentVersion,
+      diff: err.diff,
+      latestMeta: err.latestMeta,
+    };
+  }
+  if (err instanceof garments.GarmentValidationError) {
+    set.status = err.status;
+    const first = err.errors[0];
+    return {
+      error: err.message,
+      ...(first ? { field: first.field, allowed: first.allowed, hint: first.hint } : {}),
+      errors: err.errors,
+    };
+  }
   if (err instanceof garmentAiFit.AiFitError) {
     set.status = err.status;
     return { error: err.message };
@@ -290,7 +382,8 @@ export function createApi(opts: ApiOptions = {}) {
       cors({
         origin: (request) => auth.isAllowedCorsOrigin(request),
         credentials: true,
-        allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+        allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'If-Match', 'X-Actor', 'X-Source', 'Prefer'],
+        exposeHeaders: ['ETag'],
         methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       }),
     )
@@ -315,8 +408,9 @@ export function createApi(opts: ApiOptions = {}) {
             { name: 'Charts', description: 'Create, read, edit, render and export charts' },
             { name: 'Import', description: 'Image → pattern import and one-shot grid import' },
             { name: 'Projects', description: 'Multi-part projects: separate charts with independent grids edited separately or together' },
+            { name: 'Garments', description: 'Garment Studio schemas, deterministic fitting, mockups, schematics, instructions and exports' },
             { name: 'Knit Calibration', description: 'Global stockinette stitch photo ingestion and live preview shader calibration' },
-            { name: 'History', description: 'Version snapshots and restore' },
+            { name: 'History', description: 'Version snapshots, diffs and restore' },
           ],
         },
       }),
@@ -348,6 +442,26 @@ export function createApi(opts: ApiOptions = {}) {
       }
     })
     .onError(({ code, error, set }) => {
+      if (error instanceof charts.VersionConflictError) {
+        set.status = 409;
+        return {
+          error: error.message,
+          code: 'VERSION_CONFLICT',
+          expectedVersion: error.expectedVersion,
+          currentVersion: error.currentVersion,
+          diff: error.diff,
+          latestMeta: error.latestMeta,
+        };
+      }
+      if (error instanceof garments.GarmentValidationError) {
+        set.status = error.status;
+        const first = error.errors[0];
+        return {
+          error: error.message,
+          ...(first ? { field: first.field, allowed: first.allowed, hint: first.hint } : {}),
+          errors: error.errors,
+        };
+      }
       if (error instanceof garmentAiFit.AiFitError) {
         set.status = error.status;
         return { error: error.message };
@@ -665,8 +779,9 @@ export function createApi(opts: ApiOptions = {}) {
     })
     .post(
       '/api/charts',
-      ({ body, set, authCtx }) => {
+      ({ body, request, set, authCtx }) => {
         try {
+          const meta = resolveActorMeta(request, authCtx, body as { actor?: string; source?: string });
           const record = charts.createChart(db, {
             title: body.title,
             craft: body.craft,
@@ -680,8 +795,9 @@ export function createApi(opts: ApiOptions = {}) {
             note: body.note,
             gauge: body.gauge,
             pattern: body.pattern,
-          }, ownerOf(authCtx));
+          }, ownerOf(authCtx), meta);
           set.status = 201;
+          setEtag(set, record.version);
           return record;
         } catch (err) {
           return handleError(set, err);
@@ -875,7 +991,7 @@ export function createApi(opts: ApiOptions = {}) {
       async ({ body, set, authCtx }) => {
         try {
           requireAuthCtx(authCtx);
-          const { parsed, analysis, bytes, image } = await analyzeImportRequest(body);
+          const { parsed, analysis, bytes, image, diagnostics } = await analyzeImportRequest(body);
           if (!analysis || !bytes) {
             throw new ChartError('No image found. Send a multipart form field named "file" (PNG/JPG/WebP) or JSON "image" with a base64 string or data URL.');
           }
@@ -892,6 +1008,7 @@ export function createApi(opts: ApiOptions = {}) {
             stats: analysis.stats,
             gauge: parsed.gauge ?? null,
             finishedSize: parsed.gauge ? finishedSizeForGrid(analysis.width, analysis.height, parsed.gauge) : null,
+            ...(diagnostics ? { diagnostics } : {}),
           };
           if (parsed.proposeParts && image) {
             const baseImage = parsed.analyze.crop ? cropRgba(image, parsed.analyze.crop) : image;
@@ -966,33 +1083,176 @@ export function createApi(opts: ApiOptions = {}) {
         },
       },
     )
-    .get(
-      '/api/charts/:id',
-      ({ params, set, authCtx }) => {
+    .post(
+      '/api/preview/render',
+      ({ body, set, authCtx }) => {
         try {
-          return charts.getChart(db, params.id, ownerOf(authCtx));
+          requireAuthCtx(authCtx);
+          let doc: ChartDoc = createChartDoc({
+            title: body.title ?? 'Preview',
+            craft: body.craft ?? 'pixel',
+            width: body.width,
+            height: body.height,
+            palette: body.palette as PaletteInputColor[] | undefined,
+            cells: body.cells as number[][] | undefined,
+            rows: body.rows as string[] | undefined,
+            symbolRows: body.symbolRows as string[] | undefined,
+            mapping: body.mapping as Record<string, string | null> | undefined,
+          });
+          if (Array.isArray(body.ops) && body.ops.length > 0) {
+            doc = applyOps(doc, body.ops as ChartOp[]);
+          }
+          const format = (body.format ?? 'png').toLowerCase();
+          if (!['png', 'svg', 'ascii', 'json'].includes(format)) {
+            set.status = 400;
+            return { error: 'format must be "png", "svg", "ascii" or "json".' };
+          }
+          const renderOpts: RenderOptions = {
+            cellSize: body.cellSize !== undefined ? Math.max(8, Math.min(80, Math.round(body.cellSize))) : 24,
+            showGrid: body.grid !== false,
+            showSymbols: body.symbols,
+            showNumbers: body.numbers !== false,
+            showLegend: body.legend !== false,
+            showTitle: body.showTitle === true,
+          };
+          const stats = computeStats(doc);
+          if (format === 'ascii') {
+            return new Response(chartToAscii(doc, { numbers: renderOpts.showNumbers, legend: renderOpts.showLegend }), {
+              headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-cache' },
+            });
+          }
+          if (format === 'svg') {
+            const svg = renderChartSVG(doc, renderOpts);
+            if (body.includeMetrics) {
+              return { width: doc.width, height: doc.height, stats, svg };
+            }
+            return new Response(svg, { headers: { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'no-cache' } });
+          }
+          if (format === 'json') {
+            return {
+              width: doc.width,
+              height: doc.height,
+              palette: doc.palette,
+              rows: chartToSymbolRows(doc),
+              rleRows: chartToRleRows(doc),
+              stats,
+            };
+          }
+          const png = renderChartPNG(doc, renderOpts);
+          if (body.includeMetrics) {
+            return {
+              width: doc.width,
+              height: doc.height,
+              stats,
+              imagePngDataUrl: `data:image/png;base64,${Buffer.from(png).toString('base64')}`,
+            };
+          }
+          return new Response(Buffer.from(png), {
+            headers: { 'content-type': 'image/png', 'cache-control': 'no-cache' },
+          });
         } catch (err) {
           return handleError(set, err);
         }
       },
-      { params: t.Object({ id: t.String() }), detail: { tags: ['Charts'], summary: 'Get a chart (palette + cells matrix)' } },
+      {
+        body: t.Object({
+          craft: t.Optional(t.String()),
+          title: t.Optional(t.String()),
+          width: t.Optional(t.Integer({ minimum: 1, maximum: 200 })),
+          height: t.Optional(t.Integer({ minimum: 1, maximum: 200 })),
+          palette: t.Optional(paletteInput),
+          cells: t.Optional(t.Array(t.Array(t.Integer()))),
+          rows: t.Optional(t.Array(t.String())),
+          symbolRows: t.Optional(t.Array(t.String())),
+          mapping: t.Optional(t.Record(t.String(), t.Union([t.String(), t.Null()]))),
+          ops: t.Optional(t.Array(t.Any())),
+          format: t.Optional(t.String({ description: '"png" (default), "svg", "ascii" or "json"' })),
+          cellSize: t.Optional(t.Integer({ minimum: 8, maximum: 80 })),
+          symbols: t.Optional(t.Boolean()),
+          grid: t.Optional(t.Boolean()),
+          numbers: t.Optional(t.Boolean()),
+          legend: t.Optional(t.Boolean()),
+          showTitle: t.Optional(t.Boolean()),
+          includeMetrics: t.Optional(t.Boolean()),
+        }),
+        detail: {
+          tags: ['Charts'],
+          summary: 'Stateless preview render without creating or modifying any chart in the library',
+          description: 'Accepts rows/symbolRows/cells + optional palette and ops, and returns PNG, SVG, ASCII or JSON metrics without saving anything to the database.',
+        },
+      },
     )
-    .patch(
+    .get(
       '/api/charts/:id',
-      ({ params, body, set, authCtx }) => {
+      ({ params, query, set, authCtx }) => {
         try {
-          const patch: { title?: string; gauge?: unknown; pattern?: unknown; activeLayerId?: string } = {};
-          if (body.title !== undefined) patch.title = body.title;
-          if (Object.prototype.hasOwnProperty.call(body, 'gauge')) patch.gauge = body.gauge;
-          if (Object.prototype.hasOwnProperty.call(body, 'pattern')) patch.pattern = body.pattern;
-          if (body.activeLayerId !== undefined) patch.activeLayerId = body.activeLayerId;
-          return charts.patchChart(db, params.id, patch, ownerOf(authCtx));
+          const record = charts.getChart(db, params.id, ownerOf(authCtx));
+          setEtag(set, record.version);
+          const format = (query.format ?? 'full').toLowerCase();
+          const fieldsRaw = query.fields?.trim();
+          let payload: Record<string, unknown>;
+          if (format === 'ascii') {
+            return new Response(chartToAscii(docOf(record), { numbers: parseBool(query.numbers, true), legend: parseBool(query.legend, true) }), {
+              headers: { 'content-type': 'text/plain; charset=utf-8' },
+            });
+          } else if (format === 'rows') {
+            const { cells: _cells, layers: _layers, ...rest } = record;
+            payload = { ...rest, rows: chartToSymbolRows(docOf(record)) };
+          } else if (format === 'rle') {
+            const { cells: _cells, layers: _layers, ...rest } = record;
+            payload = { ...rest, rleRows: chartToRleRows(docOf(record)) };
+          } else if (format === 'full') {
+            payload = record as unknown as Record<string, unknown>;
+          } else {
+            set.status = 400;
+            return { error: 'format must be "full", "rows", "rle" or "ascii".', field: 'format', allowed: ['full', 'rows', 'rle', 'ascii'] };
+          }
+          if (fieldsRaw) {
+            const wanted = new Set(fieldsRaw.split(',').map((f) => f.trim()).filter(Boolean));
+            const projected: Record<string, unknown> = {};
+            for (const key of wanted) {
+              if (key in payload) projected[key] = payload[key];
+            }
+            return projected;
+          }
+          return payload;
         } catch (err) {
           return handleError(set, err);
         }
       },
       {
         params: t.Object({ id: t.String() }),
+        query: t.Object({
+          format: t.Optional(t.String({ description: '"full" (default), "rows" (symbol grid), "rle" (run-length encoded) or "ascii"' })),
+          fields: t.Optional(t.String({ description: 'Optional comma-separated field projection, e.g. "id,title,version,palette,rows"' })),
+          numbers: t.Optional(t.String()),
+          legend: t.Optional(t.String()),
+        }),
+        detail: { tags: ['Charts'], summary: 'Get a chart (supports compact ?format=rows|rle|ascii and ?fields= projection)' },
+      },
+    )
+    .patch(
+      '/api/charts/:id',
+      ({ params, body, request, query, set, authCtx }) => {
+        try {
+          const meta = resolveActorMeta(request, authCtx, body as { expectedVersion?: number; actor?: string; source?: string }, query);
+          const patch: { title?: string; gauge?: unknown; pattern?: unknown; activeLayerId?: string } = {};
+          if (body.title !== undefined) patch.title = body.title;
+          if (Object.prototype.hasOwnProperty.call(body, 'gauge')) patch.gauge = body.gauge;
+          if (Object.prototype.hasOwnProperty.call(body, 'pattern')) patch.pattern = body.pattern;
+          if (body.activeLayerId !== undefined) patch.activeLayerId = body.activeLayerId;
+          const record = charts.patchChart(db, params.id, patch, ownerOf(authCtx), meta);
+          setEtag(set, record.version);
+          return record;
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        query: t.Object({
+          expectedVersion: t.Optional(t.String()),
+        }),
         body: t.Object({
           title: t.Optional(t.String()),
           gauge: t.Optional(
@@ -1008,6 +1268,9 @@ export function createApi(opts: ApiOptions = {}) {
             }),
           ),
           activeLayerId: t.Optional(t.String({ description: 'Active layer id for ops that omit layerId.' })),
+          expectedVersion: t.Optional(t.Integer({ minimum: 1, description: 'Optional optimistic concurrency version guard.' })),
+          actor: t.Optional(t.String()),
+          source: t.Optional(t.String()),
         }),
         detail: { tags: ['Charts'], summary: 'Update chart metadata (title, swatch gauge, pattern settings and/or active layer)' },
       },
@@ -1025,21 +1288,39 @@ export function createApi(opts: ApiOptions = {}) {
     )
     .post(
       '/api/charts/:id/ops',
-      ({ params, body, set, authCtx }) => {
+      ({ params, body, query, request, set, authCtx }) => {
         try {
-          return charts.applyChartOps(db, params.id, body.ops as ChartOp[], body.note, ownerOf(authCtx));
+          const owner = ownerOf(authCtx);
+          const dryRun = body.dryRun === true || parseBool(query.dryRun, false);
+          if (dryRun) {
+            const current = charts.getChart(db, params.id, owner);
+            return dryRunChartOps(docOf(current), body.ops as ChartOp[]);
+          }
+          const meta = resolveActorMeta(request, authCtx, body, query);
+          const result = charts.applyChartOps(db, params.id, body.ops as ChartOp[], body.note, owner, meta);
+          setEtag(set, result.chart.version);
+          return result;
         } catch (err) {
           return handleError(set, err);
         }
       },
       {
         params: t.Object({ id: t.String() }),
+        query: t.Object({
+          dryRun: t.Optional(t.String({ description: '1 — simulate ops and return affected bbox + colour counts without saving' })),
+          expectedVersion: t.Optional(t.String({ description: 'Optimistic concurrency version precondition (or use If-Match header)' })),
+        }),
         body: t.Object({
           ops: t.Array(t.Any(), {
             description:
               'Batch of operations applied atomically. Op types: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, tileRegion, resize, paletteAdd, paletteUpdate, paletteRemove, layerAdd, layerDuplicate, layerRename, layerUpdate, layerRemove, layerReorder, layerActivate. Drawing ops default to the active layer (override with layerId or allLayers:true).',
           }),
           note: t.Optional(t.String({ description: 'Optional snapshot label shown in version history' })),
+          expectedVersion: t.Optional(t.Integer({ minimum: 1, description: 'Optimistic concurrency version guard; returns 409 with diff on mismatch.' })),
+          dryRun: t.Optional(t.Boolean({ description: 'When true, returns affected bbox and color counts without modifying the chart.' })),
+          actor: t.Optional(t.String({ description: 'Optional actor label recorded in version history.' })),
+          source: t.Optional(t.String({ description: 'Optional source label (e.g. web, mcp, api).' })),
+          coalesce: t.Optional(t.Boolean({ description: 'When true, reuse the latest version snapshot if actor, source, and note match.' })),
         }),
         detail: {
           tags: ['Charts'],
@@ -1077,10 +1358,41 @@ export function createApi(opts: ApiOptions = {}) {
         },
       },
     )
+    .post(
+      '/api/charts/:id/ai-edit',
+      async ({ params, body, set, authCtx }) => {
+        try {
+          const owner = ownerOf(authCtx);
+          requireAuthCtx(authCtx);
+          const current = charts.getChart(db, params.id, owner);
+          return await chartAiEdit.suggestChartAiEdit({
+            prompt: body.prompt,
+            doc: docOf(current),
+            activeColorId: body.activeColorId,
+          });
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        body: t.Object({
+          prompt: t.String({ minLength: 1, maxLength: 600 }),
+          activeColorId: t.Optional(t.String({ maxLength: 64 })),
+        }),
+        detail: {
+          tags: ['Charts'],
+          summary: 'Generate validated ChartOp edits from a natural-language prompt using Gemini API',
+          description:
+            'Inspects the chart dimensions, palette, and (up to 64×64) symbol rows, returns a validated atomic ChartOp batch plus summary without mutating the chart so the client can apply it through undo/redo history.',
+        },
+      },
+    )
     .put(
       '/api/charts/:id/state',
-      ({ params, body, set, authCtx }) => {
+      ({ params, body, query, request, set, authCtx }) => {
         try {
+          const owner = ownerOf(authCtx);
           const input: charts.ReplaceStateRequest = {
             width: body.width,
             height: body.height,
@@ -1095,13 +1407,25 @@ export function createApi(opts: ApiOptions = {}) {
           };
           if (Object.prototype.hasOwnProperty.call(body, 'gauge')) input.gauge = body.gauge;
           if (Object.prototype.hasOwnProperty.call(body, 'pattern')) input.pattern = body.pattern;
-          return charts.replaceChartState(db, params.id, input, ownerOf(authCtx));
+          const dryRun = body.dryRun === true || parseBool(query.dryRun, false);
+          if (dryRun) {
+            const diff = charts.previewReplaceChartState(db, params.id, input, owner);
+            return { dryRun: true, diff, affectedBbox: diff.bbox, changedCellsCount: diff.changedCellsCount };
+          }
+          const meta = resolveActorMeta(request, authCtx, body, query);
+          const record = charts.replaceChartState(db, params.id, input, owner, meta);
+          setEtag(set, record.version);
+          return record;
         } catch (err) {
           return handleError(set, err);
         }
       },
       {
         params: t.Object({ id: t.String() }),
+        query: t.Object({
+          dryRun: t.Optional(t.String()),
+          expectedVersion: t.Optional(t.String()),
+        }),
         body: t.Object({
           width: t.Optional(t.Integer({ minimum: 1, maximum: 200, description: 'Optional new width (defaults to current width; inferred from rows/cells for grid import)' })),
           height: t.Optional(t.Integer({ minimum: 1, maximum: 200, description: 'Optional new height (defaults to current height; inferred from rows/cells for grid import)' })),
@@ -1115,6 +1439,10 @@ export function createApi(opts: ApiOptions = {}) {
           note: t.Optional(t.String()),
           gauge: t.Optional(t.Any({ description: 'Optional swatch/gauge to set alongside the state, or null to clear; omit to keep the current gauge.' })),
           pattern: t.Optional(t.Any({ description: 'Optional pattern settings to set alongside the state, or null to clear; omit to keep the current settings.' })),
+          expectedVersion: t.Optional(t.Integer({ minimum: 1 })),
+          dryRun: t.Optional(t.Boolean()),
+          actor: t.Optional(t.String()),
+          source: t.Optional(t.String()),
         }),
         detail: {
           tags: ['Charts'],
@@ -1481,9 +1809,24 @@ export function createApi(opts: ApiOptions = {}) {
       },
       { detail: { tags: ['Garments'], summary: 'List standalone saved Garment Studio projects' } },
     )
+    .get(
+      '/api/garments/schema',
+      () => ({
+        schemaVersion: GARMENT_LAYOUT_SCHEMA_VERSION,
+        schema: GARMENT_LAYOUT_JSON_SCHEMA,
+        examples: GARMENT_LAYOUT_EXAMPLES,
+        sizePresets: GARMENT_SIZE_PRESETS,
+      }),
+      {
+        detail: {
+          tags: ['Garments'],
+          summary: 'Published JSON Schema, examples, and size presets for Garment Studio state',
+        },
+      },
+    )
     .post(
       '/api/garments',
-      ({ body, set, authCtx }) => {
+      ({ body, query, set, authCtx }) => {
         try {
           const created = garments.createGarment(
             db,
@@ -1492,21 +1835,27 @@ export function createApi(opts: ApiOptions = {}) {
               garment: body.garment as 'beanie' | 'sweater' | 'mittens' | 'free' | undefined,
               state: body.state,
               fromChartId: body.fromChartId,
+              strict: body.strict === true || parseBool(query.strict, false),
             },
             ownerOf(authCtx),
           );
           set.status = 201;
+          setEtag(set, created.version);
           return created;
         } catch (err) {
           return handleError(set, err);
         }
       },
       {
+        query: t.Object({
+          strict: t.Optional(t.String({ description: '1 — strictly validate state against GarmentLayoutState schema and return field-level errors' })),
+        }),
         body: t.Object({
           title: t.Optional(t.String({ maxLength: 100 })),
           garment: t.Optional(t.Union([t.Literal('beanie'), t.Literal('sweater'), t.Literal('mittens'), t.Literal('free')])),
           state: t.Optional(t.Any()),
           fromChartId: t.Optional(t.String()),
+          strict: t.Optional(t.Boolean()),
         }),
         detail: { tags: ['Garments'], summary: 'Create a standalone Garment Studio project' },
       },
@@ -1515,7 +1864,9 @@ export function createApi(opts: ApiOptions = {}) {
       '/api/garments/:id',
       ({ params, set, authCtx }) => {
         try {
-          return garments.getGarment(db, params.id, ownerOf(authCtx));
+          const record = garments.getGarment(db, params.id, ownerOf(authCtx));
+          setEtag(set, record.version);
+          return record;
         } catch (err) {
           return handleError(set, err);
         }
@@ -1527,48 +1878,206 @@ export function createApi(opts: ApiOptions = {}) {
     )
     .put(
       '/api/garments/:id',
-      ({ params, body, set, authCtx }) => {
+      ({ params, body, query, request, set, authCtx }) => {
         try {
-          return garments.updateGarment(
+          const expectedVersion = parseExpectedVersion(request, body.expectedVersion, query.expectedVersion);
+          const updated = garments.updateGarment(
             db,
             params.id,
-            { title: body.title, state: body.state },
+            {
+              title: body.title,
+              state: body.state,
+              strict: body.strict === true || parseBool(query.strict, false),
+              expectedVersion,
+            },
             ownerOf(authCtx),
           );
+          setEtag(set, updated.version);
+          return updated;
         } catch (err) {
           return handleError(set, err);
         }
       },
       {
         params: t.Object({ id: t.String() }),
+        query: t.Object({
+          strict: t.Optional(t.String()),
+          expectedVersion: t.Optional(t.String()),
+        }),
         body: t.Object({
           title: t.Optional(t.String({ maxLength: 100 })),
           state: t.Optional(t.Any()),
+          strict: t.Optional(t.Boolean()),
+          expectedVersion: t.Optional(t.Integer({ minimum: 1 })),
         }),
-        detail: { tags: ['Garments'], summary: 'Update a standalone Garment Studio project' },
+        detail: { tags: ['Garments'], summary: 'Update a standalone Garment Studio project (supports If-Match / expectedVersion & strict validation)' },
       },
     )
     .patch(
       '/api/garments/:id',
-      ({ params, body, set, authCtx }) => {
+      ({ params, body, query, request, set, authCtx }) => {
         try {
-          return garments.updateGarment(
+          const expectedVersion = parseExpectedVersion(request, body.expectedVersion, query.expectedVersion);
+          const updated = garments.updateGarment(
             db,
             params.id,
-            { title: body.title, state: body.state },
+            {
+              title: body.title,
+              state: body.state,
+              strict: body.strict === true || parseBool(query.strict, false),
+              expectedVersion,
+            },
             ownerOf(authCtx),
           );
+          setEtag(set, updated.version);
+          return updated;
         } catch (err) {
           return handleError(set, err);
         }
       },
       {
         params: t.Object({ id: t.String() }),
+        query: t.Object({
+          strict: t.Optional(t.String()),
+          expectedVersion: t.Optional(t.String()),
+        }),
         body: t.Object({
           title: t.Optional(t.String({ maxLength: 100 })),
           state: t.Optional(t.Any()),
+          strict: t.Optional(t.Boolean()),
+          expectedVersion: t.Optional(t.Integer({ minimum: 1 })),
         }),
         detail: { tags: ['Garments'], summary: 'Patch a standalone Garment Studio project title or state' },
+      },
+    )
+    .get(
+      '/api/garments/:id/render',
+      ({ params, query, set, authCtx }) => {
+        try {
+          const { garment, composed } = garments.composeGarmentRecord(db, params.id, ownerOf(authCtx));
+          const format = (query.format ?? 'png').toLowerCase();
+          if (format !== 'png' && format !== 'svg') {
+            set.status = 400;
+            return { error: 'format must be "png" or "svg".', field: 'format', allowed: ['png', 'svg'] };
+          }
+          const viewRaw = (query.view ?? 'mockup').toLowerCase();
+          if (viewRaw !== 'mockup' && viewRaw !== 'schematic' && viewRaw !== 'flat') {
+            set.status = 400;
+            return { error: 'view must be "mockup", "schematic" or "flat".', field: 'view', allowed: ['mockup', 'schematic', 'flat'] };
+          }
+          const opts = {
+            view: viewRaw as GarmentRenderView,
+            width: parseOptionalInt(query.width, 420, 1200),
+            cellSize: parseOptionalInt(query.cellSize, 4, 28),
+            showGrid: parseBool(query.grid, true),
+            showNumbers: parseBool(query.numbers, true),
+            showLegend: parseBool(query.legend, true),
+            showTitle: parseBool(query.title, true),
+          };
+          const download = parseBool(query.download, false);
+          const base = slugify(garment.title);
+          if (format === 'svg') {
+            const headers: Record<string, string> = { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'no-cache' };
+            if (download) headers['content-disposition'] = `attachment; filename="${base}-${viewRaw}.svg"`;
+            return new Response(renderGarmentSVG(composed, garment.state, opts), { headers });
+          }
+          const png = renderGarmentPNG(composed, garment.state, opts);
+          const headers: Record<string, string> = { 'content-type': 'image/png', 'cache-control': 'no-cache' };
+          if (download) headers['content-disposition'] = `attachment; filename="${base}-${viewRaw}.png"`;
+          return new Response(Buffer.from(png), { headers });
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        query: t.Object({
+          format: t.Optional(t.String({ description: '"png" (default) or "svg"' })),
+          view: t.Optional(t.String({ description: '"mockup" (default), "schematic" or "flat"' })),
+          width: t.Optional(t.String()),
+          cellSize: t.Optional(t.String()),
+          grid: t.Optional(t.String()),
+          numbers: t.Optional(t.String()),
+          legend: t.Optional(t.String()),
+          title: t.Optional(t.String()),
+          download: t.Optional(t.String()),
+        }),
+        detail: { tags: ['Garments'], summary: 'Render a garment as mockup, schematic, or flat stitch chart (PNG or SVG)' },
+      },
+    )
+    .get(
+      '/api/garments/:id/instructions',
+      ({ params, query, set, authCtx }) => {
+        try {
+          const { garment, composed } = garments.composeGarmentRecord(db, params.id, ownerOf(authCtx));
+          const ins = generateGarmentInstructions(composed, garment.state, garment.title);
+          const format = (query.format ?? 'markdown').toLowerCase();
+          if (format === 'json') return ins;
+          if (format === 'text' || format === 'txt') {
+            return new Response(garmentInstructionsToText(ins), { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+          }
+          return new Response(garmentInstructionsToMarkdown(ins), { headers: { 'content-type': 'text/markdown; charset=utf-8' } });
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        query: t.Object({ format: t.Optional(t.String({ description: 'markdown (default), text or json' })) }),
+        detail: { tags: ['Garments'], summary: 'Generate garment assembly instructions, bands, yarn list and fit notes' },
+      },
+    )
+    .get(
+      '/api/garments/:id/export',
+      ({ params, query, set, authCtx }) => {
+        try {
+          const { garment, composed } = garments.composeGarmentRecord(db, params.id, ownerOf(authCtx));
+          const exp = buildGarmentExport(composed, garment.state, garment.title);
+          const format = (query.format ?? 'json').toLowerCase();
+          const download = parseBool(query.download, false);
+          const base = slugify(garment.title);
+          if (format === 'csv') {
+            const headers: Record<string, string> = { 'content-type': 'text/csv; charset=utf-8' };
+            if (download) headers['content-disposition'] = `attachment; filename="${base}-export.csv"`;
+            return new Response(garmentExportToCsv(exp), { headers });
+          }
+          if (format === 'markdown' || format === 'md') {
+            const ins = generateGarmentInstructions(composed, garment.state, garment.title);
+            return new Response(garmentInstructionsToMarkdown(ins), { headers: { 'content-type': 'text/markdown; charset=utf-8' } });
+          }
+          return exp;
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        query: t.Object({
+          format: t.Optional(t.String({ description: '"json" (default), "csv" or "markdown"' })),
+          download: t.Optional(t.String()),
+        }),
+        detail: { tags: ['Garments'], summary: 'Export garment yarn list, per-motif color counts, floats and finished dimensions' },
+      },
+    )
+    .get(
+      '/api/garments/:id/offline',
+      ({ params, query, set, authCtx }) => {
+        try {
+          const { garment, composed } = garments.composeGarmentRecord(db, params.id, ownerOf(authCtx));
+          const html = renderGarmentOfflineHTML(composed, garment.state, garment.title);
+          const headers: Record<string, string> = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' };
+          if (parseBool(query.download, false)) {
+            headers['content-disposition'] = `attachment; filename="${slugify(garment.title)}-offline.html"`;
+          }
+          return new Response(html, { headers });
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        query: t.Object({ download: t.Optional(t.String()) }),
+        detail: { tags: ['Garments'], summary: 'Export a self-contained offline HTML garment sheet (mockup + flat chart + yarn list + instructions)' },
       },
     )
     .post(
@@ -1577,6 +2086,7 @@ export function createApi(opts: ApiOptions = {}) {
         try {
           const copy = garments.duplicateGarment(db, params.id, ownerOf(authCtx));
           set.status = 201;
+          setEtag(set, copy.version);
           return copy;
         } catch (err) {
           return handleError(set, err);
@@ -1599,6 +2109,133 @@ export function createApi(opts: ApiOptions = {}) {
       {
         params: t.Object({ id: t.String() }),
         detail: { tags: ['Garments'], summary: 'Delete a standalone Garment Studio project' },
+      },
+    )
+    .post(
+      '/api/garment-studio/fit',
+      ({ body, set, authCtx }) => {
+        try {
+          const owner = ownerOf(authCtx);
+          const sourcesById: Record<string, GarmentSourceChart> = {};
+          const resolvedMotifs = body.motifs.map((m) => {
+            if (m.sourceChartId && (!m.sourceWidth || !m.sourceHeight)) {
+              const chart = charts.getChart(db, m.sourceChartId, owner);
+              sourcesById[chart.id] = {
+                id: chart.id,
+                title: chart.title,
+                width: chart.width,
+                height: chart.height,
+                palette: chart.palette,
+                cells: chart.cells,
+              };
+              return {
+                ...m,
+                label: m.label ?? chart.title,
+                sourceWidth: m.sourceWidth ?? chart.width,
+                sourceHeight: m.sourceHeight ?? chart.height,
+              };
+            }
+            if (m.sourceChartId) {
+              try {
+                const chart = charts.getChart(db, m.sourceChartId, owner);
+                sourcesById[chart.id] = {
+                  id: chart.id,
+                  title: chart.title,
+                  width: chart.width,
+                  height: chart.height,
+                  palette: chart.palette,
+                  cells: chart.cells,
+                };
+              } catch {
+                // Allow stateless inline width/height fitting without requiring saved charts
+              }
+            }
+            if (!m.sourceWidth || !m.sourceHeight) {
+              throw new ChartError('Each motif needs either a valid sourceChartId or explicit positive sourceWidth and sourceHeight.');
+            }
+            return { ...m, sourceWidth: m.sourceWidth, sourceHeight: m.sourceHeight };
+          });
+
+          const fitResult = fitGarmentDeterministic({
+            ...(body as unknown as Omit<DeterministicFitInput, 'motifs'>),
+            motifs: resolvedMotifs,
+          });
+
+          let previewSvg: string | undefined;
+          let previewPng: string | undefined;
+          if (body.includePreview) {
+            const composed = composeGarmentCore(fitResult.layout, sourcesById, body.title ?? 'Fitted garment');
+            const view = (body.previewView ?? 'mockup') as GarmentRenderView;
+            previewSvg = renderGarmentSVG(composed, fitResult.layout, { view, showTitle: true, showLegend: true });
+            if (body.previewFormat === 'png') {
+              const png = renderGarmentPNG(composed, fitResult.layout, { view, showTitle: true, showLegend: true });
+              previewPng = `data:image/png;base64,${Buffer.from(png).toString('base64')}`;
+            }
+          }
+
+          return {
+            ...fitResult,
+            dryRun: body.dryRun === true,
+            ...(previewSvg ? { previewSvg } : {}),
+            ...(previewPng ? { previewPng } : {}),
+          };
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        body: t.Object({
+          title: t.Optional(t.String()),
+          garment: t.Optional(t.Union([t.Literal('beanie'), t.Literal('sweater'), t.Literal('mittens'), t.Literal('free')])),
+          size: t.Optional(t.Any({ description: 'Preset id (e.g. "adult-m", "m") or { widthCm, heightCm }' })),
+          gauge: t.Optional(t.Any()),
+          layout: t.Optional(t.Any()),
+          strategy: t.Optional(t.Union([t.Literal('auto'), t.Literal('center'), t.Literal('yoke'), t.Literal('hem'), t.Literal('band'), t.Literal('pocket')])),
+          rib: t.Optional(t.Any()),
+          beanie: t.Optional(t.Any()),
+          sweater: t.Optional(t.Any()),
+          baseYarnHex: t.Optional(t.String()),
+          floatThreshold: t.Optional(t.Integer({ minimum: 3, maximum: 15 })),
+          wrapX: t.Optional(t.Boolean()),
+          snapToRibMultiple: t.Optional(t.Boolean()),
+          seed: t.Optional(t.Union([t.String(), t.Number()])),
+          dryRun: t.Optional(t.Boolean()),
+          includePreview: t.Optional(t.Boolean()),
+          previewView: t.Optional(t.Union([t.Literal('mockup'), t.Literal('schematic'), t.Literal('flat')])),
+          previewFormat: t.Optional(t.Union([t.Literal('svg'), t.Literal('png')])),
+          motifs: t.Array(
+            t.Object({
+              id: t.Optional(t.String()),
+              sourceChartId: t.Optional(t.String()),
+              label: t.Optional(t.String()),
+              sourceWidth: t.Optional(t.Integer({ minimum: 1, maximum: 200 })),
+              sourceHeight: t.Optional(t.Integer({ minimum: 1, maximum: 200 })),
+              preferredZone: t.Optional(
+                t.Union([
+                  t.Literal('custom'),
+                  t.Literal('center'),
+                  t.Literal('yoke'),
+                  t.Literal('hem'),
+                  t.Literal('band'),
+                  t.Literal('pocket'),
+                ]),
+              ),
+              repeatX: t.Optional(t.Integer({ minimum: 1, maximum: 24 })),
+              gapCols: t.Optional(t.Integer({ minimum: 0, maximum: 100 })),
+              lockAspect: t.Optional(t.Boolean()),
+              flipX: t.Optional(t.Boolean()),
+              flipY: t.Optional(t.Boolean()),
+              colorMap: t.Optional(t.Record(t.String(), t.String())),
+            }),
+            { minItems: 1, maxItems: 24 },
+          ),
+        }),
+        detail: {
+          tags: ['Garments'],
+          summary: 'Deterministic garment fit engine (pure math, zero LLM calls, reproducible with seed)',
+          description:
+            'Computes motif slot placements, aspect-preserving scales, repeat counts, and rib-multiple snapping from garment type, size, gauge, and motif dimensions. Optionally returns an SVG/PNG preview.',
+        },
       },
     )
     .post(
@@ -2206,25 +2843,54 @@ export function createApi(opts: ApiOptions = {}) {
           return handleError(set, err);
         }
       },
-      { params: t.Object({ id: t.String() }), detail: { tags: ['History'], summary: 'List version snapshots (newest first)' } },
+      { params: t.Object({ id: t.String() }), detail: { tags: ['History'], summary: 'List version snapshots (newest first, with actor/source labels)' } },
     )
-    .post(
-      '/api/charts/:id/restore/:version',
-      ({ params, set, authCtx }) => {
+    .get(
+      '/api/charts/:id/versions/:version/diff',
+      ({ params, query, set, authCtx }) => {
         try {
           const version = Number.parseInt(params.version, 10);
-          if (!Number.isInteger(version)) {
+          if (!Number.isInteger(version) || version < 1) {
             set.status = 400;
-            return { error: 'version must be an integer.' };
+            return { error: 'version must be a positive integer.' };
           }
-          return charts.restoreVersion(db, params.id, version, ownerOf(authCtx));
+          const against = query.against !== undefined && query.against !== '' ? Number.parseInt(query.against, 10) : undefined;
+          if (against !== undefined && (!Number.isInteger(against) || against < 1)) {
+            set.status = 400;
+            return { error: 'against must be a positive integer.' };
+          }
+          return charts.getVersionDiff(db, params.id, version, against, ownerOf(authCtx));
         } catch (err) {
           return handleError(set, err);
         }
       },
       {
         params: t.Object({ id: t.String(), version: t.String() }),
-        detail: { tags: ['History'], summary: 'Restore a previous version (creates a new version on top)' },
+        query: t.Object({ against: t.Optional(t.String({ description: 'Optional version to diff against (defaults to preceding snapshot)' })) }),
+        detail: { tags: ['History'], summary: 'Structured cell/bbox/palette diff for a chart version' },
+      },
+    )
+    .post(
+      '/api/charts/:id/restore/:version',
+      ({ params, query, request, set, authCtx }) => {
+        try {
+          const version = Number.parseInt(params.version, 10);
+          if (!Number.isInteger(version)) {
+            set.status = 400;
+            return { error: 'version must be an integer.' };
+          }
+          const meta = resolveActorMeta(request, authCtx, undefined, query);
+          const record = charts.restoreVersion(db, params.id, version, ownerOf(authCtx), meta);
+          setEtag(set, record.version);
+          return record;
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String(), version: t.String() }),
+        query: t.Object({ expectedVersion: t.Optional(t.String()) }),
+        detail: { tags: ['History'], summary: 'Restore a previous version (creates a new version on top; supports If-Match / expectedVersion)' },
       },
     );
 

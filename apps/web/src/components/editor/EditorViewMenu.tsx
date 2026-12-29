@@ -247,6 +247,30 @@ export function EditorViewMenu({
                   checked={options.showRowNumbers}
                   onChange={(value) => onChange({ showRowNumbers: value })}
                 />
+                <ViewCheck
+                  label="Bottom numbers"
+                  checked={options.showColBottom}
+                  onChange={(value) => onChange({ showColBottom: value })}
+                />
+                <ViewCheck
+                  label="Right numbers"
+                  checked={options.showRowRight}
+                  onChange={(value) => onChange({ showRowRight: value })}
+                />
+              </div>
+              <div className="space-y-0.5">
+                <ViewCheck
+                  label="Right to left columns"
+                  description="Uncheck to number columns left to right"
+                  checked={options.colRtl}
+                  onChange={(value) => onChange({ colRtl: value })}
+                />
+                <ViewCheck
+                  label="Bottom to top rows"
+                  description="Uncheck to number rows top to bottom"
+                  checked={options.rowBottomToTop}
+                  onChange={(value) => onChange({ rowBottomToTop: value })}
+                />
               </div>
               <div className="px-2.5 pt-1">
                 <label className="block">
@@ -269,7 +293,7 @@ export function EditorViewMenu({
                 <NumberInput label="Start row" value={options.startRow} onChange={(value) => onChange({ startRow: value })} />
               </div>
               <p className="px-2.5 pt-1.5 pb-1.5 text-[10px] leading-snug text-ink-soft">
-                Stitch Fiddle numbering: columns count right to left, rows bottom to top. Starting numbers only change the labels — the chart cells stay the same.
+                Default numbering counts right to left and bottom to top (knitting standard). Starting numbers only change labels — cells stay the same.
               </p>
             </div>
 

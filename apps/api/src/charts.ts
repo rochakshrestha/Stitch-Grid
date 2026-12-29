@@ -8,6 +8,7 @@ import {
   createChartDoc,
   defaultGarmentLayout,
   defaultProgress,
+  diffChartDocs,
   finalizePalette,
   finishedSizeForGrid,
   flattenLayers,
@@ -20,6 +21,7 @@ import {
   resolveChartLayers,
   validateCells,
   validateChartLayers,
+  type ChartDiff,
   type ChartDoc,
   type ChartLayer,
   type ChartOp,
@@ -41,6 +43,85 @@ export class NotFoundError extends Error {
     super(message);
     this.name = 'NotFoundError';
   }
+}
+
+export class VersionConflictError extends Error {
+  status = 409;
+  expectedVersion: number;
+  currentVersion: number;
+  diff: ChartDiff | Record<string, unknown> | null;
+  latestMeta: {
+    version: number;
+    updatedAt: string;
+    actor?: string | null;
+    source?: string | null;
+    note?: string | null;
+  };
+
+  constructor(
+    message: string,
+    opts: {
+      expectedVersion: number;
+      currentVersion: number;
+      diff: ChartDiff | Record<string, unknown> | null;
+      latestMeta: VersionConflictError['latestMeta'];
+    },
+  ) {
+    super(message);
+    this.name = 'VersionConflictError';
+    this.expectedVersion = opts.expectedVersion;
+    this.currentVersion = opts.currentVersion;
+    this.diff = opts.diff;
+    this.latestMeta = opts.latestMeta;
+  }
+}
+
+export interface MutationMeta {
+  expectedVersion?: number;
+  actor?: string | null;
+  source?: string | null;
+  /** When true, reuse the latest version snapshot if actor, source, and note match. */
+  coalesce?: boolean;
+}
+
+function sanitizeLabel(value: string | null | undefined, maxLen = 80): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().slice(0, maxLen);
+  return trimmed || null;
+}
+
+function assertChartVersion(db: AppDb, row: ChartRow, expectedVersion?: number) {
+  if (expectedVersion === undefined) return;
+  if (!Number.isInteger(expectedVersion) || expectedVersion < 1) {
+    throw new ChartError('expectedVersion / If-Match must be a positive integer.');
+  }
+  if (row.version === expectedVersion) return;
+
+  const versions = db
+    .select()
+    .from(chartVersions)
+    .where(eq(chartVersions.chartId, row.id))
+    .orderBy(desc(chartVersions.version))
+    .all();
+  const expectedRow = versions.find((v) => v.version === expectedVersion);
+  const latestRow = versions[0];
+  const currentDoc = toDoc(row);
+  const diff = expectedRow ? diffChartDocs(expectedRow.snapshot, currentDoc) : null;
+  throw new VersionConflictError(
+    `Version conflict: expected v${expectedVersion} but chart "${row.id}" is at v${row.version}.`,
+    {
+      expectedVersion,
+      currentVersion: row.version,
+      diff,
+      latestMeta: {
+        version: row.version,
+        updatedAt: row.updatedAt,
+        actor: latestRow?.actor ?? null,
+        source: latestRow?.source ?? null,
+        note: latestRow?.note ?? null,
+      },
+    },
+  );
 }
 
 const DEFAULT_MAX_CHART_VERSIONS = 100;
@@ -89,6 +170,8 @@ export interface ChartSummary {
 export interface VersionSummary {
   version: number;
   note: string | null;
+  actor: string | null;
+  source: string | null;
   createdAt: string;
   stitches: number;
   colorsUsed: number;
@@ -166,11 +249,18 @@ export interface CreateChartRequest {
   pattern?: unknown;
 }
 
-export function createChart(db: AppDb, input: CreateChartRequest, ownerId?: string): ChartRecord {
+export function createChart(
+  db: AppDb,
+  input: CreateChartRequest,
+  ownerId?: string,
+  meta?: MutationMeta,
+): ChartRecord {
   const gauge = normalizeGauge(input.gauge);
   const pattern = normalizePattern(input.pattern);
   const doc = createChartDoc({ ...input, gauge, pattern });
   const now = new Date().toISOString();
+  const actor = sanitizeLabel(meta?.actor);
+  const source = sanitizeLabel(meta?.source, 32);
   const row: ChartRow = {
     id: doc.id,
     ownerId: ownerId ?? null,
@@ -191,7 +281,15 @@ export function createChart(db: AppDb, input: CreateChartRequest, ownerId?: stri
   db.transaction((tx) => {
     tx.insert(charts).values(row).run();
     tx.insert(chartVersions)
-      .values({ chartId: doc.id, version: 1, note: input.note?.slice(0, 200) || 'Created', snapshot: { ...doc, version: 1 }, createdAt: now })
+      .values({
+        chartId: doc.id,
+        version: 1,
+        note: input.note?.slice(0, 200) || 'Created',
+        actor,
+        source,
+        snapshot: { ...doc, version: 1 },
+        createdAt: now,
+      })
       .run();
   });
   return toRecord(row);
@@ -232,8 +330,10 @@ export function patchChart(
   id: string,
   patch: { title?: string; gauge?: unknown; pattern?: unknown; activeLayerId?: string },
   ownerId?: string,
+  meta?: MutationMeta,
 ): ChartRecord {
   const row = requireRow(db, id, ownerId);
+  assertChartVersion(db, row, meta?.expectedVersion);
   const nextTitle = patch.title === undefined ? row.title : String(patch.title).trim().slice(0, 120);
   if (!nextTitle) throw new ChartError('Title cannot be empty.');
   const nextGauge = 'gauge' in patch ? normalizeGauge(patch.gauge) : (row.gauge ?? null);
@@ -267,13 +367,61 @@ export function applyChartOps(
   ops: ChartOp[],
   note?: string,
   ownerId?: string,
-): { chart: ChartRecord; applied: number } {
+  meta?: MutationMeta,
+): { chart: ChartRecord; applied: number; coalesced?: boolean } {
   const row = requireRow(db, id, ownerId);
+  assertChartVersion(db, row, meta?.expectedVersion);
   const next = applyOps(toDoc(row), ops);
-  const version = row.version + 1;
+  const cleanNote = note?.slice(0, 200) || null;
+  const actor = sanitizeLabel(meta?.actor);
+  const source = sanitizeLabel(meta?.source, 32);
   const now = new Date().toISOString();
-  const snapshot: ChartDoc = { ...next, version };
+
+  let coalesced = false;
+  let version = row.version + 1;
+
   db.transaction((tx) => {
+    const latestVersion = meta?.coalesce
+      ? tx
+          .select()
+          .from(chartVersions)
+          .where(eq(chartVersions.chartId, id))
+          .orderBy(desc(chartVersions.version))
+          .get()
+      : undefined;
+
+    if (
+      meta?.coalesce &&
+      latestVersion &&
+      latestVersion.version === row.version &&
+      latestVersion.note === cleanNote &&
+      (latestVersion.actor ?? null) === actor &&
+      (latestVersion.source ?? null) === source &&
+      cleanNote !== null
+    ) {
+      coalesced = true;
+      version = row.version;
+      const snapshot: ChartDoc = { ...next, version };
+      tx.update(charts)
+        .set({
+          width: next.width,
+          height: next.height,
+          palette: next.palette,
+          cells: next.cells,
+          layers: next.layers ?? null,
+          activeLayerId: next.activeLayerId ?? null,
+          updatedAt: now,
+        })
+        .where(eq(charts.id, id))
+        .run();
+      tx.update(chartVersions)
+        .set({ snapshot, createdAt: now })
+        .where(eq(chartVersions.id, latestVersion.id))
+        .run();
+      return;
+    }
+
+    const snapshot: ChartDoc = { ...next, version };
     tx.update(charts)
       .set({
         width: next.width,
@@ -288,7 +436,7 @@ export function applyChartOps(
       .where(eq(charts.id, id))
       .run();
     tx.insert(chartVersions)
-      .values({ chartId: id, version, note: note?.slice(0, 200) || null, snapshot, createdAt: now })
+      .values({ chartId: id, version, note: cleanNote, actor, source, snapshot, createdAt: now })
       .run();
     pruneChartVersions(tx, id);
   });
@@ -305,6 +453,7 @@ export function applyChartOps(
       updatedAt: now,
     }),
     applied: ops.length,
+    ...(coalesced ? { coalesced: true } : {}),
   };
 }
 
@@ -323,8 +472,10 @@ export interface ReplaceStateRequest {
   pattern?: unknown;
 }
 
-export function replaceChartState(db: AppDb, id: string, input: ReplaceStateRequest, ownerId?: string): ChartRecord {
-  const row = requireRow(db, id, ownerId);
+export function buildReplacedChartDoc(
+  row: ChartRow,
+  input: ReplaceStateRequest,
+): { width: number; height: number; palette: PaletteColor[]; cells: number[][]; layers: ChartLayer[]; activeLayerId: string; gauge: GaugeSpec | null; pattern: PatternSettings | null; snapshot: ChartDoc } {
   const nextGauge = 'gauge' in input ? normalizeGauge(input.gauge) : (row.gauge ?? null);
   const nextPattern = 'pattern' in input ? normalizePattern(input.pattern) : (row.pattern ?? null);
   const palette: PaletteColor[] = input.palette ? finalizePalette(input.palette) : row.palette.map((c) => ({ ...c }));
@@ -381,8 +532,6 @@ export function replaceChartState(db: AppDb, id: string, input: ReplaceStateRequ
     activeLayerId = BASE_LAYER_ID;
   }
 
-  const version = row.version + 1;
-  const now = new Date().toISOString();
   const snapshot: ChartDoc = {
     id: row.id,
     title: row.title,
@@ -393,10 +542,34 @@ export function replaceChartState(db: AppDb, id: string, input: ReplaceStateRequ
     cells,
     layers,
     activeLayerId,
-    version,
+    version: row.version + 1,
     gauge: nextGauge,
     pattern: nextPattern,
   };
+  return { width, height, palette, cells, layers, activeLayerId, gauge: nextGauge, pattern: nextPattern, snapshot };
+}
+
+export function previewReplaceChartState(db: AppDb, id: string, input: ReplaceStateRequest, ownerId?: string): ChartDiff {
+  const row = requireRow(db, id, ownerId);
+  const built = buildReplacedChartDoc(row, input);
+  return diffChartDocs(toDoc(row), built.snapshot);
+}
+
+export function replaceChartState(
+  db: AppDb,
+  id: string,
+  input: ReplaceStateRequest,
+  ownerId?: string,
+  meta?: MutationMeta,
+): ChartRecord {
+  const row = requireRow(db, id, ownerId);
+  assertChartVersion(db, row, meta?.expectedVersion);
+  const built = buildReplacedChartDoc(row, input);
+  const { width, height, palette, cells, layers, activeLayerId, gauge: nextGauge, pattern: nextPattern, snapshot } = built;
+  const version = row.version + 1;
+  const now = new Date().toISOString();
+  const actor = sanitizeLabel(meta?.actor);
+  const source = sanitizeLabel(meta?.source, 32);
   db.transaction((tx) => {
     tx.update(charts)
       .set({
@@ -414,7 +587,15 @@ export function replaceChartState(db: AppDb, id: string, input: ReplaceStateRequ
       .where(eq(charts.id, id))
       .run();
     tx.insert(chartVersions)
-      .values({ chartId: id, version, note: input.note?.slice(0, 200) || 'State replaced', snapshot, createdAt: now })
+      .values({
+        chartId: id,
+        version,
+        note: input.note?.slice(0, 200) || 'State replaced',
+        actor,
+        source,
+        snapshot: { ...snapshot, version },
+        createdAt: now,
+      })
       .run();
     pruneChartVersions(tx, id);
   });
@@ -446,6 +627,8 @@ export function listVersions(db: AppDb, id: string, ownerId?: string): VersionSu
       return {
         version: v.version,
         note: v.note,
+        actor: v.actor ?? null,
+        source: v.source ?? null,
         createdAt: v.createdAt,
         stitches: stats.totalStitches,
         colorsUsed: stats.colorsUsed,
@@ -453,8 +636,53 @@ export function listVersions(db: AppDb, id: string, ownerId?: string): VersionSu
     });
 }
 
-export function restoreVersion(db: AppDb, id: string, version: number, ownerId?: string): ChartRecord {
+export function getVersionDiff(
+  db: AppDb,
+  id: string,
+  version: number,
+  againstVersion?: number,
+  ownerId?: string,
+): { diff: ChartDiff; fromVersion: number; toVersion: number; note: string | null; actor: string | null; source: string | null; createdAt: string } {
   const row = requireRow(db, id, ownerId);
+  const all = db
+    .select()
+    .from(chartVersions)
+    .where(eq(chartVersions.chartId, id))
+    .orderBy(desc(chartVersions.version))
+    .all();
+  const target = all.find((v) => v.version === version);
+  if (!target) throw new NotFoundError(`Version ${version} was not found for chart "${id}".`);
+
+  let baseRow = againstVersion !== undefined ? all.find((v) => v.version === againstVersion) : undefined;
+  if (againstVersion !== undefined && !baseRow) {
+    throw new NotFoundError(`Comparison version ${againstVersion} was not found for chart "${id}".`);
+  }
+  if (!baseRow) {
+    // Compare against the immediately preceding saved version when available, otherwise compare with current chart
+    baseRow = all.find((v) => v.version < version);
+  }
+  const beforeDoc = baseRow ? baseRow.snapshot : toDoc(row);
+  const diff = diffChartDocs(beforeDoc, target.snapshot);
+  return {
+    diff,
+    fromVersion: beforeDoc.version,
+    toVersion: target.version,
+    note: target.note,
+    actor: target.actor ?? null,
+    source: target.source ?? null,
+    createdAt: target.createdAt,
+  };
+}
+
+export function restoreVersion(
+  db: AppDb,
+  id: string,
+  version: number,
+  ownerId?: string,
+  meta?: MutationMeta,
+): ChartRecord {
+  const row = requireRow(db, id, ownerId);
+  assertChartVersion(db, row, meta?.expectedVersion);
   const target = db
     .select()
     .from(chartVersions)
@@ -465,6 +693,8 @@ export function restoreVersion(db: AppDb, id: string, version: number, ownerId?:
   const snap = target.snapshot;
   const newVersion = row.version + 1;
   const now = new Date().toISOString();
+  const actor = sanitizeLabel(meta?.actor);
+  const source = sanitizeLabel(meta?.source, 32);
   const restoredGauge = snap.gauge === undefined ? (row.gauge ?? null) : normalizeGauge(snap.gauge);
   const restoredPattern = snap.pattern === undefined ? (row.pattern ?? null) : normalizePattern(snap.pattern);
   const resolved = resolveChartLayers({ cells: snap.cells, layers: snap.layers, activeLayerId: snap.activeLayerId });
@@ -499,7 +729,7 @@ export function restoreVersion(db: AppDb, id: string, version: number, ownerId?:
       .where(eq(charts.id, id))
       .run();
     tx.insert(chartVersions)
-      .values({ chartId: id, version: newVersion, note: `Restored v${version}`, snapshot, createdAt: now })
+      .values({ chartId: id, version: newVersion, note: `Restored v${version}`, actor, source, snapshot, createdAt: now })
       .run();
     pruneChartVersions(tx, id);
   });

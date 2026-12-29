@@ -415,6 +415,12 @@ export const api = {
       layout: GarmentLayoutState;
       skippedLockedIds: string[];
     }>('/garment-studio/ai-fit', withJson('POST', input)),
+  chartAiEdit: (id: string, input: { prompt: string; activeColorId?: string }) =>
+    request<{
+      summary: string;
+      changes: string[];
+      ops: ChartOp[];
+    }>(`/charts/${id}/ai-edit`, withJson('POST', input)),
   getKnitCalibration: () =>
     request<{ profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>('/knit-calibration'),
   uploadKnitSample: (file: File, label?: string) => {

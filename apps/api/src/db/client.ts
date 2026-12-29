@@ -62,6 +62,8 @@ CREATE TABLE IF NOT EXISTS chart_versions (
   chart_id TEXT NOT NULL REFERENCES charts(id) ON DELETE CASCADE,
   version INTEGER NOT NULL,
   note TEXT,
+  actor TEXT,
+  source TEXT,
   snapshot TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
@@ -81,6 +83,7 @@ CREATE TABLE IF NOT EXISTS garments (
   owner_id TEXT REFERENCES users(id) ON DELETE CASCADE,
   title TEXT NOT NULL,
   state TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -157,6 +160,9 @@ export function createDb(path: string) {
   ensureColumn(sqlite, 'charts', 'pattern', 'TEXT');
   ensureColumn(sqlite, 'charts', 'layers', 'TEXT');
   ensureColumn(sqlite, 'charts', 'active_layer_id', 'TEXT');
+  ensureColumn(sqlite, 'chart_versions', 'actor', 'TEXT');
+  ensureColumn(sqlite, 'chart_versions', 'source', 'TEXT');
+  ensureColumn(sqlite, 'garments', 'version', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(sqlite, 'projects', 'gauge', 'TEXT');
   ensureColumn(sqlite, 'charts', 'owner_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE');
   ensureColumn(sqlite, 'projects', 'owner_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE');

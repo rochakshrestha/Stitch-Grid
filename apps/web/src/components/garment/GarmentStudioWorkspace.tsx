@@ -495,6 +495,8 @@ export function GarmentStudioWorkspace({
     },
     [primaryDoc, sourcesById, commitLayout],
   );
+  void garmentColors;
+  void handleSwapGarmentColor;
 
   const handleSwitchGarment = useCallback(
     (nextMode: StudioGarmentMode) => {
@@ -1191,8 +1193,10 @@ export function GarmentStudioWorkspace({
             onReorderMotif={handleReorderMotif}
             onEditMotif={(id) => setEditingMotifId(id)}
             hasPrimaryChart={primaryDoc.id !== EMPTY_PRIMARY_DOC.id}
-            garmentColors={garmentColors}
-            onSwapGarmentColor={handleSwapGarmentColor}
+            baseYarns={layout.baseYarnSwatches}
+            onAddBaseYarn={handleAddBaseYarn}
+            onRemoveBaseYarn={handleRemoveBaseYarn}
+            onResetBaseYarns={handleResetBaseYarns}
             beanieConstruction={constructions.beanie}
             mittenConstruction={constructions.mittens}
             mittenOptions={mittenOptions}

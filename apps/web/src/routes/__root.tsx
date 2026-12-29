@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { AuthContext } from '@/lib/auth';
 import { AuthGate } from '@/components/AuthGate';
+import { InstantTooltipProvider } from '@/components/InstantTooltip';
 import { api, type AuthMe, type AuthUser } from '@/lib/api';
 
 export const Route = createRootRoute({
@@ -116,6 +117,7 @@ function RootLayout() {
   return (
     <AuthContext.Provider value={{ user, authEnabled, logout }}>
       <Outlet />
+      <InstantTooltipProvider />
     </AuthContext.Provider>
   );
 }

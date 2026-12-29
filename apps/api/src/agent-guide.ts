@@ -162,8 +162,10 @@ Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders
 - \`GET /api/charts/{id}/check\` — pattern check: per-row consumed/produced stitch counts, mismatches, warnings and color counts
 - \`GET /api/charts/{id}/progress\` / \`PUT /api/charts/{id}/progress\` — personal make-mode follow-along state (direction, cursor, start edge, dimming, marked cells)
 - \`GET /api/charts/{id}/ascii\` — token-friendly ASCII map + legend
-- \`GET /api/charts/{id}/versions\` — version snapshots
-- \`POST /api/charts/{id}/restore/{version}\` — restore a snapshot as a new version
+- \`GET /api/charts/{id}/versions\` — version snapshots (includes \`actor\` and \`source\` labels)
+- \`GET /api/charts/{id}/versions/{version}/diff\` — structured cell/bbox/palette diff (\`?against=\` optional comparison version)
+- \`POST /api/charts/{id}/restore/{version}\` — restore a snapshot as a new version (supports \`If-Match\` / \`?expectedVersion=\`)
+- \`POST /api/preview/render\` — stateless preview render from \`rows\`/\`cells\`/\`ops\` returning PNG/SVG/ASCII/JSON + metrics without saving anything
 - \`GET /api/projects\` — list multi-part projects (per-part + total stitch counts, gauge and finished sizes)
 - \`POST /api/projects\` — create a project from inline parts and/or attached \`chartId\`s with placement boxes
 - \`GET /api/projects/{id}\` / \`PATCH /api/projects/{id}\` / \`DELETE /api/projects/{id}\` — get, rename, delete (default deletes part charts; \`keepCharts=1\` detaches)
@@ -171,6 +173,24 @@ Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders
 - \`POST /api/projects/{id}/ops\` — atomic multi-part ops (each op has a \`part\` selector: chart id or label)
 - \`GET /api/projects/{id}/render\` — composite PNG/SVG of all parts at true physical scale (\`format\`, \`width\`, \`grid\`, \`labels\`, \`background\`, \`download\`)
 - \`GET /api/projects/{id}/instructions\` — per-part instructions + project totals (\`format=markdown|text|json\`)
+
+## Optimistic concurrency, actors & dry-run
+
+- Mutating chart and garment endpoints (\`POST /api/charts/{id}/ops\`, \`PUT /api/charts/{id}/state\`, \`PATCH /api/charts/{id}\`, \`POST /api/charts/{id}/restore/{v}\`, \`PUT/PATCH /api/garments/{id}\`) return \`ETag: "<version>"\` and accept \`If-Match: "<version>"\` or \`expectedVersion\`. On mismatch they return **\`409 Conflict\`** with \`{ error, code: "VERSION_CONFLICT", expectedVersion, currentVersion, diff, latestMeta }\`.
+- Chart versions record \`actor\` (from \`X-Actor\`, body \`actor\`, or API key name / user name) and \`source\` (\`web\`, \`mcp\`, \`api\`, or \`X-Source\`).
+- Pass \`coalesce: true\` on \`POST /api/charts/{id}/ops\` with a matching \`note\` to group repeated agent edits into one snapshot instead of creating 50 versions.
+- Pass \`?dryRun=1\` (or \`dryRun: true\`) on \`POST /api/charts/{id}/ops\` or \`PUT /api/charts/{id}/state\` to inspect affected \`bbox\`, \`changedCellsCount\`, and color counts without modifying the chart.
+- Read compact views with \`GET /api/charts/{id}?format=rows|rle|ascii&fields=id,title,version,palette,rows\`.
+
+## Garment Studio (Schema, Deterministic Fit & Exports)
+
+- \`GET /api/garments/schema\` — published JSON Schema (\`GarmentLayoutState\`), examples (\`beanie\`, \`sweater\`, \`mittens\`), and size presets.
+- \`GET /api/garments\` / \`POST /api/garments\` / \`GET /api/garments/{id}\` / \`PUT /api/garments/{id}\` / \`PATCH /api/garments/{id}\` / \`DELETE /api/garments/{id}\` — CRUD with \`version\` / \`ETag\` / \`If-Match\`. Add \`?strict=1\` (or \`strict: true\`) to receive structured \`{ field, message, allowed?, hint? }\` validation errors instead of silent clamping.
+- \`POST /api/garment-studio/fit\` — deterministic fit engine (pure math, zero LLM calls, reproducible via \`seed\`). Accepts \`garment\`, \`size\` (preset id or \`{ widthCm, heightCm }\`), \`gauge\`, \`strategy\`, \`motifs\`, \`dryRun\`, and optional \`includePreview\`.
+- \`GET /api/garments/{id}/render\` — \`format=png|svg\`, \`view=mockup|schematic|flat\`.
+- \`GET /api/garments/{id}/instructions\` — assembly order, bands, yarn list, and warnings (\`format=markdown|text|json\`).
+- \`GET /api/garments/{id}/export\` — yarn stitch counts, weight/meterage estimates (when \`swatchWeightG\` is set), motif placements, float report (\`format=json|csv|markdown\`).
+- \`GET /api/garments/{id}/offline\` — self-contained offline HTML garment sheet (mockup + flat chart + yarn table + instructions).
 
 ## MCP server (stdio)
 
@@ -196,8 +216,12 @@ Claude Code one-liner:
 claude mcp add stitchgrid -e STITCHGRID_API_URL=${base} -- bun run /absolute/path/to/stitch-grid/apps/mcp/src/index.ts
 \`\`\`
 
-The server ships 24 tools: \`list_crafts\`, \`create_chart\`, \`list_charts\`, \`get_chart\`, \`draw_cells\`, \`fill_region\`, \`draw_rect\`, \`draw_line\`, \`stamp_pattern\`, \`edit_chart\`, \`transform_region\`, \`import_grid\`, \`import_image\`, \`import_project\`, \`list_projects\`, \`get_project\`, \`edit_project\`, \`render_chart\`, \`get_instructions\`, \`check_chart\`, \`create_qr_chart\`, \`list_versions\`, \`restore_version\`, \`delete_chart\`, plus a \`design-chart\` prompt.
+Tools include:
+- **Charts:** \`list_crafts\`, \`create_chart\`, \`list_charts\`, \`get_chart\` (supports \`format=ascii|rows|rle|json\`), \`draw_cells\`, \`fill_region\`, \`draw_rect\`, \`draw_line\`, \`stamp_pattern\`, \`edit_chart\`, \`transform_region\`, \`preview_render\`, \`import_grid\`, \`import_image\`, \`render_chart\`, \`get_instructions\`, \`check_chart\`, \`create_qr_chart\`, \`list_versions\`, \`get_version_diff\`, \`restore_version\`, \`delete_chart\`
+- **Projects:** \`list_projects\`, \`get_project\`, \`create_project\`, \`edit_project\`, \`add_project_part\`, \`update_project_part\`, \`remove_project_part\`, \`render_project\`, \`project_instructions\`, \`import_project\`, \`delete_project\`
+- **Garments:** \`get_garment_schema\`, \`list_garments\`, \`get_garment\`, \`create_garment\`, \`edit_garment\`, \`render_garment\`, \`garment_instructions\`, \`fit_chart_to_garment\`, \`delete_garment\`
+- **Prompts:** \`design-chart\`, \`design-garment\`
 
-Recommended agent loop: create chart (or \`import_grid\` / \`import_image\` from existing artwork) → stamp/draw → \`render_chart\` (returns the PNG so the agent can see it) → inspect and fix → \`check_chart\` (knitting/crochet) → \`get_instructions\` → export.
+Recommended agent loop: create chart (or \`import_grid\` / \`import_image\`) → stamp/draw (use \`preview_render\` for dry experiments) → \`render_chart\` → \`check_chart\` → \`get_instructions\` → optionally fit onto a garment via \`fit_chart_to_garment\` → \`create_garment\` → \`render_garment\` → \`garment_instructions\`.
 `;
 }

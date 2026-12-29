@@ -4,6 +4,12 @@ import { gridColLabel, gridRowLabel } from './numbering.ts';
 import { CRAFTS } from './presets.ts';
 import type { ChartDoc } from './types.ts';
 import { renderProjectSVG, type ProjectDoc, type ProjectRenderOptions } from './project.ts';
+import {
+  renderGarmentSVG,
+  type ComposedGarmentCore,
+  type GarmentRenderOptions,
+} from './garment-engine.ts';
+import type { GarmentLayoutState } from './garment.ts';
 
 export interface RenderSlice {
   rowStart: number;
@@ -407,6 +413,20 @@ export function renderChartPNG(doc: ChartDoc, opts: RenderOptions = {}): Uint8Ar
 /** Rasterize a composite multi-part project to PNG bytes. */
 export function renderProjectPNG(project: ProjectDoc, opts: ProjectRenderOptions = {}): Uint8Array {
   const svg = renderProjectSVG(project, opts);
+  const resvg = new Resvg(svg, {
+    fitTo: { mode: 'original' },
+    font: { loadSystemFonts: true, defaultFontFamily: 'Helvetica' },
+  });
+  return resvg.render().asPng();
+}
+
+/** Rasterize a composed garment view (mockup / schematic / flat) to PNG bytes. */
+export function renderGarmentPNG(
+  composed: ComposedGarmentCore,
+  layout: GarmentLayoutState,
+  opts: GarmentRenderOptions = {},
+): Uint8Array {
+  const svg = renderGarmentSVG(composed, layout, opts);
   const resvg = new Resvg(svg, {
     fitTo: { mode: 'original' },
     font: { loadSystemFonts: true, defaultFontFamily: 'Helvetica' },

@@ -183,23 +183,20 @@
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transition:
-    opacity 0.08s ease,
-    transform 0.08s ease,
-    visibility 0s linear 0.08s;
+  transition: none;
 }
 .qtip:focus-visible::after {
   opacity: 1;
   visibility: visible;
   transform: translate(-50%, 0);
-  transition-delay: 0.05s, 0.05s, 0s;
+  transition-delay: 0s;
 }
 @media (hover: hover) and (pointer: fine) {
   .qtip:hover::after {
     opacity: 1;
     visibility: visible;
     transform: translate(-50%, 0);
-    transition-delay: 0.05s, 0.05s, 0s;
+    transition-delay: 0s;
   }
 }
 /* Un-delayed tooltips (e.g. icon-only selection toolbar) */

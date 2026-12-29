@@ -40,6 +40,15 @@ interface ImageAnalysis {
   background: string | null;
   stats: { totalCells: number; filledCells: number; emptyCells: number; colorsUsed: number; colorCounts: number[] };
   previewPng?: string;
+  diagnostics?: {
+    mode?: string;
+    matchedKind?: string;
+    confidence?: number;
+    shiftedBandCount?: number;
+    lowConfidenceCount?: number;
+    cleanedCells?: number;
+    tile?: { periodX: number; periodY: number; confidence: number; applied: boolean; changedCells: number } | null;
+  };
 }
 
 interface ProjectProposal {
@@ -143,9 +152,22 @@ function analysisText(a: ImageAnalysis, lead: string): string {
   const counts = a.stats.colorCounts ?? [];
   const palette = a.palette.map((c, i) => `${c.symbol}=${c.id} "${c.name}" ${c.hex}${counts[i] !== undefined ? ` ×${counts[i]}` : ''}`).join(', ');
   const rows = a.symbolRows.map((line, i) => `${String(i + 1).padStart(String(a.height).length, ' ')} | ${line}`).join('\n');
+  const diagParts: string[] = [];
+  if (a.diagnostics) {
+    const d = a.diagnostics;
+    if (d.matchedKind) diagParts.push(`kind=${d.matchedKind}`);
+    if (typeof d.confidence === 'number') diagParts.push(`conf=${Math.round(d.confidence * 100)}%`);
+    if (d.shiftedBandCount) diagParts.push(`shiftedBands=${d.shiftedBandCount}`);
+    if (d.tile?.periodX && d.tile?.periodY) {
+      diagParts.push(`tile=${d.tile.periodX}×${d.tile.periodY}${d.tile.applied ? ` (snapped ${d.tile.changedCells})` : ''}`);
+    }
+    if (d.cleanedCells) diagParts.push(`cleaned=${d.cleanedCells}`);
+    if (d.lowConfidenceCount) diagParts.push(`noisyCells=${d.lowConfidenceCount}`);
+  }
   return [
     lead,
     `Grid: ${a.width} columns × ${a.height} rows · cell ${a.grid.cellWidth}×${a.grid.cellHeight}px · offset (${a.grid.offsetX}, ${a.grid.offsetY})px`,
+    ...(diagParts.length > 0 ? [`Diagnostics: ${diagParts.join(' · ')}`] : []),
     `Background: ${a.background ? `${a.background} → empty cells` : 'kept as stitches'}`,
     `Stats: ${a.stats.filledCells} filled cells · ${a.stats.emptyCells} empty · ${a.stats.colorsUsed} colors · ${a.palette.length} in palette`,
     `Palette: ${palette}`,
@@ -424,12 +446,18 @@ export function createMcpServer(): McpServer {
         'SVG exports with a `<g id="Grid">` cell-rect layer are parsed directly for exact cells and colors (margins, rulers and grid highlights are ignored). ' +
         'By default it auto-detects the cell grid (cols/rows/cell size/offset), detects the dominant colors, turns the background into empty cells and creates a finished chart, returning the new id plus a preview PNG. ' +
         'Use dry_run=true to preview the quantized grid/palette WITHOUT saving. ' +
-        'Tune the extraction when needed: pass `width`/`height` (columns/rows) and/or `offset_x`,`offset_y`,`cell_width`,`cell_height` (pixels) to override the detected grid; `sample: "center"` for nearest-pixel sampling or "majority" (default) for area voting; `max_colors` or a target `palette`; `background: "none"` / "#hex" and `background_tolerance`; or `crop` to import only one region of a mockup (e.g. only the cap body or only the cuff).',
+        'Tune the extraction when needed: pass `mode: "auto"|"grid"|"generic"` (generic uses perceptual Lab quantization + optional `dither`), `width`/`height` (columns/rows) and/or `offset_x`,`offset_y`,`cell_width`,`cell_height` (pixels) to override the detected grid; `band_aware`, `snap_to_tile`, `clean_specks`, `exclude_grid_lines` for mockup cleanup; `sample: "center"` for nearest-pixel sampling or "majority" (default) for area voting; `max_colors` or a target `palette`; `background: "none"` / "#hex" and `background_tolerance`; or `crop` to import only one region of a mockup (e.g. only the cap body or only the cuff).',
       inputSchema: {
         title: z.string().optional().describe('Chart title (e.g. "Mockup cap")'),
         craft: CRAFT_ENUM.optional().describe('Craft type (default "pixel")'),
         file_path: z.string().optional().describe('Local path to the image or Stitch Fiddle SVG file on this machine, e.g. "mockups/cap.png" or "chart.svg"'),
         image_base64: z.string().optional().describe('Alternative to file_path: base64 image data or a data:image/... URL (data:image/svg+xml works too)'),
+        mode: z.enum(['auto', 'grid', 'generic']).optional().describe('Import mode: "auto" (default), "grid" (pattern chart), or "generic" (photo/illustration with Lab quantization)'),
+        dither: z.enum(['none', 'floyd-steinberg', 'bayer']).optional().describe('Dithering mode for generic photos: "none" (default), "floyd-steinberg", or "bayer"'),
+        band_aware: z.boolean().optional().describe('Align shifted horizontal bands/cuffs to integer grid squares (default true for matched mockups)'),
+        snap_to_tile: z.boolean().optional().describe('Detect a repeating motif tile and harmonize noisy repeats by majority vote (default false)'),
+        clean_specks: z.boolean().optional().describe('Remove isolated 1-cell specks surrounded on all 4 sides by one color (default false)'),
+        exclude_grid_lines: z.boolean().optional().describe('Sample clean interior of each detected grid cell to ignore lines/symbols (default true for matched grids)'),
         width: z.number().int().min(1).max(200).optional().describe('Grid columns (omit to auto-detect; when set without cell_width the grid fits the image width)'),
         height: z.number().int().min(1).max(200).optional().describe('Grid rows (omit to auto-detect)'),
         cell_width: z.number().positive().optional().describe('Cell width in source pixels (fractional allowed, e.g. 9.64)'),
@@ -456,7 +484,7 @@ export function createMcpServer(): McpServer {
         gauge: GAUGE_SCHEMA.optional(),
       },
     },
-    ({ title, craft, file_path, image_base64, width, height, cell_width, cell_height, offset_x, offset_y, sample, max_colors, palette, background, background_tolerance, crop, dry_run, include_image, note, gauge }) =>
+    ({ title, craft, file_path, image_base64, mode, dither, band_aware, snap_to_tile, clean_specks, exclude_grid_lines, width, height, cell_width, cell_height, offset_x, offset_y, sample, max_colors, palette, background, background_tolerance, crop, dry_run, include_image, note, gauge }) =>
       run(async () => {
         if (!file_path && !image_base64) throw new Error('import_image needs a `file_path` (local PNG/JPG/SVG path) or `image_base64` (data URL/base64).');
         if (file_path && image_base64) throw new Error('Provide either `file_path` or `image_base64`, not both.');
@@ -474,6 +502,12 @@ export function createMcpServer(): McpServer {
           title,
           craft: craft ?? 'pixel',
           image: imageBase64,
+          mode,
+          dither,
+          bandAware: band_aware,
+          snapToTile: snap_to_tile,
+          cleanSpecks: clean_specks,
+          excludeGridLines: exclude_grid_lines,
           width,
           height,
           offsetX: offset_x,
@@ -548,17 +582,81 @@ export function createMcpServer(): McpServer {
   server.registerTool(
     'get_chart',
     {
-      title: 'Read a chart as ASCII',
+      title: 'Read a chart (ASCII, symbol rows, RLE, or JSON)',
       description:
-        'Get the current state of a chart as a compact ASCII map with a palette legend (each palette symbol = one color; "." = empty). ' +
-        'Use it to check what is drawn before making further edits. ' + COORDS,
-      inputSchema: { id: z.string().describe('Chart id') },
-      annotations: { readOnlyHint: true },
+        'Get the current state of a chart. Defaults to a compact ASCII map with legend; pass format="rows" for symbol-grid rows, format="rle" for run-length encoded rows, or format="json" for metadata + palette + rows. ' + COORDS,
+      inputSchema: {
+        id: z.string().describe('Chart id'),
+        format: z.enum(['ascii', 'rows', 'rle', 'json']).optional().describe('Compact read format (default "ascii")'),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true },
     },
-    ({ id }) =>
+    ({ id, format }) =>
       run(async () => {
-        const chart = await apiJson<ChartRecord>('GET', `/api/charts/${id}`);
-        return text(await stateText(chart, `Chart state (${COORDS})`));
+        const mode = format ?? 'ascii';
+        if (mode === 'ascii') {
+          const chart = await apiJson<ChartRecord>('GET', `/api/charts/${id}`);
+          return text(await stateText(chart, `Chart state (${COORDS})`));
+        }
+        const queryFmt = mode === 'rle' ? 'rle' : 'rows';
+        const data = await apiJson<Record<string, unknown>>('GET', `/api/charts/${id}?format=${queryFmt}`);
+        return text(JSON.stringify(data, null, 2));
+      }),
+  );
+
+  server.registerTool(
+    'preview_render',
+    {
+      title: 'Preview a chart without saving',
+      description:
+        'Stateless dry-run render: pass rows (symbol grid) or cells plus optional palette and ops, and receive a rendered PNG image + stitch/color stats without creating or modifying any chart in the library.',
+      inputSchema: {
+        title: z.string().optional().describe('Preview title'),
+        craft: CRAFT_ENUM.optional().describe('Craft type (default "pixel")'),
+        width: z.number().int().min(1).max(200).optional(),
+        height: z.number().int().min(1).max(200).optional(),
+        palette: PALETTE_SCHEMA,
+        rows: z.array(z.string()).optional().describe('Symbol-grid rows'),
+        cells: z.array(z.array(z.number().int())).optional().describe('Numeric palette index matrix (-1 = empty)'),
+        mapping: z.record(z.string(), z.union([z.string(), z.null()])).optional(),
+        ops: z.array(z.record(z.string(), z.unknown())).optional().describe('Optional ops to apply in memory before rendering'),
+        cell_size: z.number().int().min(8).max(80).optional(),
+        include_image: z.boolean().optional().describe('Return PNG image preview (default true)'),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    ({ title, craft, width, height, palette, rows, cells, mapping, ops, cell_size, include_image }) =>
+      run(async () => {
+        const res = await apiJson<{
+          width: number;
+          height: number;
+          stats: { totalStitches: number; colorsUsed: number; palette: Array<{ id: string; name: string; count: number }> };
+          imagePngDataUrl?: string;
+        }>('POST', '/api/preview/render', {
+          title,
+          craft: craft ?? 'pixel',
+          width,
+          height,
+          palette,
+          rows,
+          cells,
+          mapping,
+          ops,
+          format: 'png',
+          cellSize: cell_size,
+          includeMetrics: true,
+        });
+        const content: ToolResult['content'] = [
+          {
+            type: 'text',
+            text: `Preview (nothing saved): ${res.width}×${res.height} · ${res.stats.totalStitches} stitches · ${res.stats.colorsUsed} color(s) used.\nCounts: ${res.stats.palette.filter((p) => p.count > 0).map((p) => `${p.name}=${p.count}`).join(', ') || 'empty'}`,
+          },
+        ];
+        if (include_image !== false && res.imagePngDataUrl) {
+          const img = await imagePreviewContent(decodeDataUrlBytes(res.imagePngDataUrl));
+          if (img) content.push(img);
+        }
+        return { content };
       }),
   );
 
@@ -582,15 +680,32 @@ export function createMcpServer(): McpServer {
           .min(1)
           .describe('Cells to set, e.g. [{"row":1,"col":1,"color":"blue"}]'),
         note: z.string().optional().describe('Short label for this edit in version history'),
+        expected_version: z.number().int().min(1).optional().describe('Optimistic concurrency guard (returns conflict diff if chart moved)'),
+        dry_run: z.boolean().optional().describe('Simulate without saving and return affected bbox & color counts'),
         show_grid: z.boolean().optional().describe('Return the updated ASCII grid (default true)'),
       },
+      annotations: { readOnlyHint: false, destructiveHint: false },
     },
-    ({ id, cells, note, show_grid }) =>
+    ({ id, cells, note, expected_version, dry_run, show_grid }) =>
       run(async () => {
-        const res = await apiJson<{ chart: ChartRecord; applied: number }>('POST', `/api/charts/${id}/ops`, {
+        const res = await apiJson<{
+          dryRun?: boolean;
+          changedCellsCount?: number;
+          affectedBbox?: { row1: number; col1: number; row2: number; col2: number } | null;
+          chart: ChartRecord;
+          applied: number;
+        }>('POST', `/api/charts/${id}/ops`, {
           note: note ?? 'draw_cells',
+          expectedVersion: expected_version,
+          dryRun: dry_run,
           ops: [{ type: 'set', cells: cells.map((c) => [c.row, c.col, c.color]) }],
         });
+        if (dry_run) {
+          return text(
+            `Dry run (nothing saved): ${res.changedCellsCount ?? 0} cell(s) would change` +
+              (res.affectedBbox ? ` in rows ${res.affectedBbox.row1}..${res.affectedBbox.row2}, cols ${res.affectedBbox.col1}..${res.affectedBbox.col2}.` : '.'),
+          );
+        }
         if (show_grid === false) return text(`Updated ${cells.length} cell(s) → version ${res.chart.version}.`);
         return text(await stateText(res.chart, `Updated ${cells.length} cell(s) → version ${res.chart.version}.`));
       }),
@@ -927,18 +1042,69 @@ export function createMcpServer(): McpServer {
     'list_versions',
     {
       title: 'List chart versions',
-      description: 'List the automatic version snapshots of a chart (newest first). Every edit creates a version you can restore.',
+      description: 'List the automatic version snapshots of a chart (newest first), including actor and source labels.',
       inputSchema: { id: z.string().describe('Chart id') },
-      annotations: { readOnlyHint: true },
+      annotations: { readOnlyHint: true, idempotentHint: true },
     },
     ({ id }) =>
       run(async () => {
-        const data = await apiJson<{ versions: Array<{ version: number; note: string | null; createdAt: string; stitches: number; colorsUsed: number }> }>(
-          'GET',
-          `/api/charts/${id}/versions`,
-        );
-        const lines = data.versions.map((v) => `- v${v.version} — ${v.note ?? 'edit'} — ${v.createdAt} — ${v.stitches} stitches, ${v.colorsUsed} colors`);
+        const data = await apiJson<{
+          versions: Array<{
+            version: number;
+            note: string | null;
+            actor?: string | null;
+            source?: string | null;
+            createdAt: string;
+            stitches: number;
+            colorsUsed: number;
+          }>;
+        }>('GET', `/api/charts/${id}/versions`);
+        const lines = data.versions.map((v) => {
+          const who = [v.actor, v.source].filter(Boolean).join('/');
+          return `- v${v.version} — ${v.note ?? 'edit'}${who ? ` (${who})` : ''} — ${v.createdAt} — ${v.stitches} stitches, ${v.colorsUsed} colors`;
+        });
         return text(`Versions for ${id} (newest first):\n${lines.join('\n')}`);
+      }),
+  );
+
+  server.registerTool(
+    'get_version_diff',
+    {
+      title: 'Diff a chart version',
+      description: 'Inspect cell changes, affected bounding box, and color count deltas for a chart version (compared against the preceding version or an explicit `against` version).',
+      inputSchema: {
+        id: z.string().describe('Chart id'),
+        version: z.number().int().min(1).describe('Version number to inspect'),
+        against: z.number().int().min(1).optional().describe('Optional baseline version number'),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    ({ id, version, against }) =>
+      run(async () => {
+        const qs = against !== undefined ? `?against=${against}` : '';
+        const data = await apiJson<{
+          fromVersion: number;
+          toVersion: number;
+          note: string | null;
+          actor: string | null;
+          source: string | null;
+          diff: {
+            summary: string;
+            changedCellsCount: number;
+            bbox: { row1: number; col1: number; row2: number; col2: number } | null;
+            colorCountsDelta: Array<{ id: string; name: string; before: number; after: number; delta: number }>;
+            sampleChanges: Array<{ row: number; col: number; from: string | null; to: string | null }>;
+          };
+        }>('GET', `/api/charts/${id}/versions/${version}/diff${qs}`);
+        const lines = [
+          `Diff for ${id} v${data.fromVersion} → v${data.toVersion}: ${data.diff.summary}`,
+          ...(data.note ? [`Note: ${data.note}`] : []),
+          ...(data.actor || data.source ? [`Actor: ${[data.actor, data.source].filter(Boolean).join(' / ')}`] : []),
+        ];
+        if (data.diff.colorCountsDelta.length > 0) {
+          lines.push('Color deltas: ' + data.diff.colorCountsDelta.map((c) => `${c.name} ${c.delta >= 0 ? '+' : ''}${c.delta}`).join(', '));
+        }
+        return text(lines.join('\n'));
       }),
   );
 
@@ -950,11 +1116,14 @@ export function createMcpServer(): McpServer {
       inputSchema: {
         id: z.string().describe('Chart id'),
         version: z.number().int().min(1).describe('Version number to restore (see list_versions)'),
+        expected_version: z.number().int().min(1).optional().describe('Optional optimistic concurrency version guard'),
       },
+      annotations: { destructiveHint: true },
     },
-    ({ id, version }) =>
+    ({ id, version, expected_version }) =>
       run(async () => {
-        const chart = await apiJson<ChartRecord>('POST', `/api/charts/${id}/restore/${version}`);
+        const qs = expected_version !== undefined ? `?expectedVersion=${expected_version}` : '';
+        const chart = await apiJson<ChartRecord>('POST', `/api/charts/${id}/restore/${version}${qs}`);
         return text(await stateText(chart, `Restored v${version} → now version ${chart.version}.`));
       }),
   );
@@ -1236,6 +1405,419 @@ export function createMcpServer(): McpServer {
       }),
   );
 
+  /* ----------------------- Garment Studio Tools ----------------------- */
+  server.registerTool(
+    'get_garment_schema',
+    {
+      title: 'Get Garment Studio JSON schema',
+      description: 'Fetch the published JSON Schema, canonical examples (beanie, sweater, mittens), and size presets for constructing or editing valid GarmentLayoutState objects.',
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    () =>
+      run(async () => {
+        const data = await apiJson<Record<string, unknown>>('GET', '/api/garments/schema');
+        return text(JSON.stringify(data, null, 2));
+      }),
+  );
+
+  server.registerTool(
+    'list_garments',
+    {
+      title: 'List garments',
+      description: 'List saved standalone Garment Studio projects (beanies, sweaters, mittens, panels) with version, target dimensions, motif counts and stripe counts.',
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    () =>
+      run(async () => {
+        const data = await apiJson<{
+          garments: Array<{
+            id: string;
+            title: string;
+            garment: string;
+            widthCm: number;
+            heightCm: number;
+            motifCount: number;
+            stripeCount: number;
+            version: number;
+            updatedAt: string;
+          }>;
+        }>('GET', '/api/garments');
+        if (data.garments.length === 0) return text('No garments yet. Call create_garment or fit_chart_to_garment to create one.');
+        const lines = data.garments.map(
+          (g) =>
+            `- ${g.id} — "${g.title}" (${g.garment}) · ${g.widthCm}×${g.heightCm} cm · ${g.motifCount} motif(s) · ${g.stripeCount} stripe(s) · v${g.version}`,
+        );
+        return text(`Garments (${data.garments.length}):\n${lines.join('\n')}`);
+      }),
+  );
+
+  server.registerTool(
+    'get_garment',
+    {
+      title: 'Get a garment',
+      description: 'Read a standalone Garment Studio project including its full validated state and current version.',
+      inputSchema: { id: z.string().describe('Garment id') },
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    ({ id }) =>
+      run(async () => {
+        const garment = await apiJson<Record<string, unknown>>('GET', `/api/garments/${id}`);
+        return text(JSON.stringify(garment, null, 2));
+      }),
+  );
+
+  server.registerTool(
+    'create_garment',
+    {
+      title: 'Create a garment',
+      description: 'Create a standalone Garment Studio project (beanie, sweater, mittens or free panel) from defaults, from an existing chart id, or from a validated state object.',
+      inputSchema: {
+        title: z.string().optional(),
+        garment: z.enum(['beanie', 'sweater', 'mittens', 'free']).optional(),
+        from_chart_id: z.string().optional().describe('Optional source chart id to seed gauge/layout'),
+        state: z.record(z.string(), z.unknown()).optional().describe('Optional GarmentLayoutState (see get_garment_schema)'),
+        strict: z.boolean().optional().describe('Default true: reject invalid fields with machine-readable errors'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    ({ title, garment, from_chart_id, state, strict }) =>
+      run(async () => {
+        const created = await apiJson<{ id: string; title: string; version: number; state: Record<string, unknown> }>(
+          'POST',
+          '/api/garments',
+          { title, garment, fromChartId: from_chart_id, state, strict: strict !== false },
+        );
+        return text(`Created garment "${created.title}" (${created.id}) — v${created.version}.\n${JSON.stringify(created.state, null, 2)}`);
+      }),
+  );
+
+  server.registerTool(
+    'edit_garment',
+    {
+      title: 'Edit a garment',
+      description: 'Update a garment title and/or state with optional optimistic concurrency (expected_version) and strict schema validation.',
+      inputSchema: {
+        id: z.string().describe('Garment id'),
+        title: z.string().optional(),
+        state: z.record(z.string(), z.unknown()).optional().describe('Updated GarmentLayoutState'),
+        expected_version: z.number().int().min(1).optional().describe('Optimistic concurrency guard'),
+        strict: z.boolean().optional().describe('Default true: reject invalid schema fields'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    ({ id, title, state, expected_version, strict }) =>
+      run(async () => {
+        const updated = await apiJson<{ id: string; title: string; version: number }>(
+          'PATCH',
+          `/api/garments/${id}`,
+          { title, state, expectedVersion: expected_version, strict: strict !== false },
+        );
+        return text(`Updated garment "${updated.title}" (${updated.id}) → v${updated.version}.`);
+      }),
+  );
+
+  server.registerTool(
+    'render_garment',
+    {
+      title: 'Render a garment',
+      description: 'Render a saved garment as a silhouette mockup, schematic diagram, or flat stitch chart (PNG returned to the agent to view).',
+      inputSchema: {
+        id: z.string().describe('Garment id'),
+        view: z.enum(['mockup', 'schematic', 'flat']).optional().describe('Render view (default "mockup")'),
+        width: z.number().int().min(420).max(1200).optional(),
+        saveTo: z.string().optional().describe('Optional local file path to save the rendered PNG or SVG'),
+        format: z.enum(['png', 'svg']).optional().describe('Output format when saving (default "png")'),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    ({ id, view, width, saveTo, format }) =>
+      run(async () => {
+        const v = view ?? 'mockup';
+        const fmt = format ?? 'png';
+        const qs = new URLSearchParams({ format: fmt, view: v, ...(width ? { width: String(width) } : {}) });
+        const { bytes } = await apiBinary(`/api/garments/${id}/render?${qs.toString()}`);
+        if (saveTo) {
+          const target = resolve(process.cwd(), saveTo);
+          await mkdir(dirname(target), { recursive: true });
+          await writeFile(target, bytes);
+        }
+        if (fmt === 'svg') {
+          return text(`Rendered garment ${id} (${v} SVG)${saveTo ? ` → saved to ${saveTo}` : ''}.`);
+        }
+        const content: ToolResult['content'] = [
+          { type: 'text', text: `Rendered garment ${id} (${v} view)${saveTo ? ` → saved to ${saveTo}` : ''}.` },
+        ];
+        const img = await imagePreviewContent(bytes);
+        if (img) content.push(img);
+        return { content };
+      }),
+  );
+
+  server.registerTool(
+    'garment_instructions',
+    {
+      title: 'Get garment instructions',
+      description: 'Generate garment assembly instructions, band counts, yarn list (with weight/meter estimates when swatchWeightG is set), and fit warnings.',
+      inputSchema: {
+        id: z.string().describe('Garment id'),
+        format: z.enum(['markdown', 'text', 'json']).optional().describe('Output format (default "markdown")'),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    ({ id, format }) =>
+      run(async () => {
+        const fmt = format ?? 'markdown';
+        const out = await apiText(`/api/garments/${id}/instructions?format=${fmt}`);
+        return text(out);
+      }),
+  );
+
+  server.registerTool(
+    'fit_chart_to_garment',
+    {
+      title: 'Deterministically fit chart motif(s) to a garment',
+      description:
+        'Run the deterministic garment fit solver (pure math, zero LLM calls, reproducible with seed). Computes motif slots, aspect-preserving scales, repeat counts, and rib-multiple snapping. Optionally saves the result as a new garment when save=true.',
+      inputSchema: {
+        title: z.string().optional(),
+        garment: z.enum(['beanie', 'sweater', 'mittens', 'free']).optional(),
+        size: z.union([z.string(), z.object({ widthCm: z.number(), heightCm: z.number() })]).optional(),
+        gauge: GAUGE_SCHEMA.optional(),
+        strategy: z.enum(['auto', 'center', 'yoke', 'hem', 'band', 'pocket']).optional(),
+        seed: z.union([z.string(), z.number()]).optional(),
+        motifs: z
+          .array(
+            z.object({
+              sourceChartId: z.string().optional(),
+              label: z.string().optional(),
+              sourceWidth: z.number().int().min(1).max(200).optional(),
+              sourceHeight: z.number().int().min(1).max(200).optional(),
+              preferredZone: z.enum(['custom', 'center', 'yoke', 'hem', 'band', 'pocket']).optional(),
+              repeatX: z.number().int().min(1).max(24).optional(),
+              gapCols: z.number().int().min(0).max(100).optional(),
+            }),
+          )
+          .min(1),
+        include_preview: z.boolean().optional().describe('Return PNG mockup preview (default true)'),
+        save: z.boolean().optional().describe('When true, save the fitted layout as a new garment project'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    ({ title, garment, size, gauge, strategy, seed, motifs, include_preview, save }) =>
+      run(async () => {
+        const res = await apiJson<{
+          seed: string;
+          layout: Record<string, unknown>;
+          grid: { cols: number; rows: number; actualWidthCm: number; actualHeightCm: number };
+          slots: Array<{ label: string; zone: string; col: number; row: number; widthStitches: number; heightRounds: number; repeatX: number }>;
+          changes: string[];
+          warnings: string[];
+          previewPng?: string;
+        }>('POST', '/api/garment-studio/fit', {
+          title,
+          garment: garment ?? 'beanie',
+          size,
+          gauge,
+          strategy,
+          seed,
+          motifs,
+          dryRun: !save,
+          includePreview: include_preview !== false,
+          previewFormat: 'png',
+        });
+
+        let savedLine = 'Preview only (pass save=true to create a garment).';
+        if (save) {
+          const created = await apiJson<{ id: string; title: string; version: number }>('POST', '/api/garments', {
+            title: title ?? `Fitted ${garment ?? 'beanie'}`,
+            state: res.layout,
+            strict: false,
+          });
+          savedLine = `Saved garment "${created.title}" (${created.id}) — v${created.version}.`;
+        }
+
+        const lines = [
+          savedLine,
+          `Grid: ${res.grid.cols} st × ${res.grid.rows} rows (${res.grid.actualWidthCm}×${res.grid.actualHeightCm} cm) · seed: ${res.seed}`,
+          'Changes:',
+          ...res.changes.map((c) => `- ${c}`),
+          ...(res.warnings.length > 0 ? ['Warnings:', ...res.warnings.map((w) => `- ${w}`)] : []),
+        ];
+        const content: ToolResult['content'] = [{ type: 'text', text: lines.join('\n') }];
+        if (include_preview !== false && res.previewPng) {
+          const img = await imagePreviewContent(decodeDataUrlBytes(res.previewPng));
+          if (img) content.push(img);
+        }
+        return { content };
+      }),
+  );
+
+  server.registerTool(
+    'delete_garment',
+    {
+      title: 'Delete a garment',
+      description: 'Permanently delete a standalone garment project. Only call when the user explicitly asks to delete it.',
+      inputSchema: { id: z.string().describe('Garment id') },
+      annotations: { destructiveHint: true },
+    },
+    ({ id }) =>
+      run(async () => {
+        await apiJson<{ ok: boolean }>('DELETE', `/api/garments/${id}`);
+        return text(`Deleted garment ${id}.`);
+      }),
+  );
+
+  /* -------------------- Additional Project Tools -------------------- */
+  server.registerTool(
+    'create_project',
+    {
+      title: 'Create a multi-part project',
+      description: 'Create a multi-part project grouping charts/parts (existing chartIds or inline charts) with placement boxes.',
+      inputSchema: {
+        title: z.string().optional(),
+        craft: CRAFT_ENUM.optional(),
+        gauge: GAUGE_SCHEMA.optional(),
+        parts: z.array(z.record(z.string(), z.unknown())).min(1),
+        note: z.string().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    ({ title, craft, gauge, parts, note }) =>
+      run(async () => {
+        const project = await apiJson<ProjectView>('POST', '/api/projects', { title, craft, gauge, parts, note });
+        return text(projectText(project, `Created project "${project.title}" (${project.id}).`));
+      }),
+  );
+
+  server.registerTool(
+    'add_project_part',
+    {
+      title: 'Add a part to a project',
+      description: 'Attach an existing chartId or create an inline chart part inside an existing multi-part project.',
+      inputSchema: {
+        project_id: z.string().describe('Project id'),
+        part: z.record(z.string(), z.unknown()).describe('{ label?, placement?: {x,y,width,height}, chartId } or inline chart fields'),
+      },
+    },
+    ({ project_id, part }) =>
+      run(async () => {
+        const project = await apiJson<ProjectView>('POST', `/api/projects/${project_id}/parts`, part);
+        return text(projectText(project, `Added part to project ${project_id}.`));
+      }),
+  );
+
+  server.registerTool(
+    'update_project_part',
+    {
+      title: 'Update a project part',
+      description: 'Relabel or move/resize the placement box of a part inside a project.',
+      inputSchema: {
+        project_id: z.string().describe('Project id'),
+        chart_id: z.string().describe('Part chart id'),
+        label: z.string().optional(),
+        placement: z
+          .object({
+            x: z.number().optional(),
+            y: z.number().optional(),
+            width: z.number().optional(),
+            height: z.number().optional(),
+          })
+          .optional(),
+      },
+    },
+    ({ project_id, chart_id, label, placement }) =>
+      run(async () => {
+        const project = await apiJson<ProjectView>('PATCH', `/api/projects/${project_id}/parts/${chart_id}`, { label, placement });
+        return text(projectText(project, `Updated part ${chart_id} in project ${project_id}.`));
+      }),
+  );
+
+  server.registerTool(
+    'remove_project_part',
+    {
+      title: 'Remove a part from a project',
+      description: 'Detach a part chart from a project (optionally delete the chart itself).',
+      inputSchema: {
+        project_id: z.string().describe('Project id'),
+        chart_id: z.string().describe('Part chart id'),
+        delete_chart: z.boolean().optional().describe('Also permanently delete the detached chart (default false)'),
+      },
+      annotations: { destructiveHint: true },
+    },
+    ({ project_id, chart_id, delete_chart }) =>
+      run(async () => {
+        const qs = delete_chart ? '?deleteChart=1' : '';
+        await apiJson<unknown>('DELETE', `/api/projects/${project_id}/parts/${chart_id}${qs}`);
+        return text(`Removed part ${chart_id} from project ${project_id}${delete_chart ? ' (chart deleted)' : ' (chart kept standalone)'}.`);
+      }),
+  );
+
+  server.registerTool(
+    'render_project',
+    {
+      title: 'Render a composite project',
+      description: 'Render all parts of a multi-part project at true physical scale as a PNG image.',
+      inputSchema: {
+        id: z.string().describe('Project id'),
+        width: z.number().int().min(16).max(4000).optional(),
+        labels: z.boolean().optional().describe('Show part labels (default true)'),
+        grid: z.boolean().optional().describe('Show faint cell grids (default false)'),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    ({ id, width, labels, grid }) =>
+      run(async () => {
+        const qs = new URLSearchParams({
+          labels: labels === false ? '0' : '1',
+          grid: grid ? '1' : '0',
+          ...(width ? { width: String(width) } : {}),
+        });
+        const { bytes } = await apiBinary(`/api/projects/${id}/render?${qs.toString()}`);
+        const content: ToolResult['content'] = [{ type: 'text', text: `Rendered composite project ${id}.` }];
+        const img = await imagePreviewContent(bytes);
+        if (img) content.push(img);
+        return { content };
+      }),
+  );
+
+  server.registerTool(
+    'project_instructions',
+    {
+      title: 'Get project instructions',
+      description: 'Generate written instructions for every part in a project plus combined totals and finished sizes.',
+      inputSchema: {
+        id: z.string().describe('Project id'),
+        format: z.enum(['markdown', 'text', 'json']).optional().describe('Output format (default "markdown")'),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    ({ id, format }) =>
+      run(async () => {
+        const fmt = format ?? 'markdown';
+        const out = await apiText(`/api/projects/${id}/instructions?format=${fmt}`);
+        return text(out);
+      }),
+  );
+
+  server.registerTool(
+    'delete_project',
+    {
+      title: 'Delete a project',
+      description: 'Delete a multi-part project. By default also deletes its part charts; pass keep_charts=true to keep them standalone.',
+      inputSchema: {
+        id: z.string().describe('Project id'),
+        keep_charts: z.boolean().optional().describe('Keep part charts standalone (default false)'),
+      },
+      annotations: { destructiveHint: true },
+    },
+    ({ id, keep_charts }) =>
+      run(async () => {
+        const qs = keep_charts ? '?keepCharts=1' : '';
+        await apiJson<{ ok: boolean }>('DELETE', `/api/projects/${id}${qs}`);
+        return text(`Deleted project ${id}${keep_charts ? ' (part charts kept standalone)' : ''}.`);
+      }),
+  );
+
   server.registerPrompt(
     'design-chart',
     {
@@ -1259,10 +1841,43 @@ export function createMcpServer(): McpServer {
               'Workflow:',
               '1. Call list_crafts to pick a craft (and its default palette + size), then create_chart with a fitting title, craft and size. (If working from a reference image or an existing symbol grid, use import_image or import_grid instead.)',
               '2. Plan the pixel art on paper as ASCII rows first (limit colors to 4–7, keep shapes bold and readable at this resolution, leave a 1-cell empty margin).',
-              '3. Stamp the main silhouette with stamp_pattern, then add details with draw_cells / draw_rect / fill_region.',
+              '3. Use preview_render to experiment without polluting the library, then stamp the main silhouette with stamp_pattern and add details with draw_cells / draw_rect / fill_region.',
               '4. Call render_chart to view the PNG. Critically compare it with what you intended (proportions, holes, eyes, outline) and fix issues — repeat 2–3 rounds.',
               '5. When it looks good, call render_chart with saveTo to save a PNG (e.g. "exports/<name>.png"), and get_instructions for the written pattern.',
               'Keep coordinates 1-based (row 1 = top, col 1 = left).',
+            ].join('\n'),
+          },
+        },
+      ],
+    }),
+  );
+
+  server.registerPrompt(
+    'design-garment',
+    {
+      title: 'Design a knitted garment',
+      description: 'Guided workflow for fitting one or more StitchGrid charts onto a beanie, sweater, or mitten layout.',
+      argsSchema: {
+        garment: z.string().describe('beanie, sweater, or mittens'),
+        goal: z.string().describe('Design goal, e.g. "Nordic star band around adult M beanie"'),
+        size: z.string().optional().describe('Size preset like adult-m or M'),
+      },
+    },
+    ({ garment, goal, size }) => ({
+      messages: [
+        {
+          role: 'user' as const,
+          content: {
+            type: 'text' as const,
+            text: [
+              `Design a knitted ${garment} for: ${goal}${size ? ` (size ${size})` : ''}.`,
+              '',
+              'Workflow:',
+              '1. Call get_garment_schema to review valid fields and size presets.',
+              '2. Pick or create the motif chart(s) using list_charts / create_chart / import_grid.',
+              '3. Call fit_chart_to_garment with dry preview (save=false) to check crown/shaping clearance, ribbing stitch multiple, and repeats.',
+              '4. Save the fitted layout with save=true (or create_garment), then call render_garment (mockup, schematic, flat) to inspect visually.',
+              '5. Call garment_instructions to deliver yarn list, assembly steps, and float warnings.',
             ].join('\n'),
           },
         },

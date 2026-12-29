@@ -24,8 +24,8 @@ interface GaugeFieldProps {
 
 function GaugeField({ label, ariaLabel, value, onChange, suffix, step = '1', placeholder, min = 0.1 }: GaugeFieldProps) {
   return (
-    <label className="block">
-      <span className="mb-1 block text-[10.5px] font-semibold tracking-wide text-ink-soft uppercase">{label}</span>
+    <label className="block min-w-0">
+      <span className="mb-1 block truncate text-[10px] font-semibold tracking-wide text-ink-soft uppercase">{label}</span>
       <span className="relative flex items-center">
         <input
           type="number"
@@ -36,7 +36,10 @@ function GaugeField({ label, ariaLabel, value, onChange, suffix, step = '1', pla
           step={step}
           placeholder={placeholder}
           onChange={(e) => onChange(e.target.value)}
-          className="input appearance-none px-2 py-1 pr-9 text-[12px] font-semibold tabular-nums [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+          className={cn(
+            'input min-w-0 appearance-none px-2.5 py-1.5 text-[12.5px] font-semibold tabular-nums [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none',
+            suffix ? (suffix.length <= 2 ? 'pr-7' : 'pr-9') : 'pr-2.5',
+          )}
         />
         {suffix && <span className="pointer-events-none absolute right-2 text-[10px] font-medium text-ink-soft">{suffix}</span>}
       </span>
@@ -131,7 +134,7 @@ export function GaugeForm({
         </p>
       ) : (
         <>
-          <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div className={cn('mt-2.5 grid grid-cols-2 gap-2.5', hasHeading && 'sm:grid-cols-4')}>
             <GaugeField label="Swatch W" ariaLabel="Swatch width in cm" value={draft.swatchWidthCm} suffix="cm" step="0.1" onChange={(v) => patch({ swatchWidthCm: v })} />
             <GaugeField label="Swatch H" ariaLabel="Swatch height in cm" value={draft.swatchHeightCm} suffix="cm" step="0.1" onChange={(v) => patch({ swatchHeightCm: v })} />
             <GaugeField
@@ -143,7 +146,7 @@ export function GaugeForm({
               placeholder="e.g. 21"
               onChange={(v) => patch({ stitches: v })}
             />
-            <GaugeField label="Rows" ariaLabel="Rows in swatch" value={draft.rows} suffix="rows" step="1" placeholder="e.g. 30" onChange={(v) => patch({ rows: v })} />
+            <GaugeField label="Rows" ariaLabel="Rows in swatch" value={draft.rows} suffix="r" step="1" placeholder="e.g. 30" onChange={(v) => patch({ rows: v })} />
           </div>
           <label className="mt-2 block">
             <span className="mb-1 block text-[10.5px] font-semibold tracking-wide text-ink-soft uppercase">Yarn / needles (optional)</span>

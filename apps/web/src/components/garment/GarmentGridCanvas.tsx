@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { Eye, EyeOff, Grid3x3, Maximize2, Move, Search, ZoomIn, ZoomOut } from 'lucide-react';
+import { ChevronDown, Eye, EyeOff, Grid3x3, Maximize2, Move, RotateCcw, Search, SlidersHorizontal, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   motifHeightForWidth,
   placementColumnSegments,
@@ -48,13 +48,75 @@ interface GarmentGridCanvasProps {
 }
 
 const GUTTER_LEFT = 34;
+const GUTTER_RIGHT_SIZE = 34;
+const GUTTER_BOTTOM_SIZE = 22;
 const ZONE_STRIP_H = 22;
 const COL_NUM_H = 22;
-const GUTTER_TOP = ZONE_STRIP_H + COL_NUM_H;
+const GUTTER_TOP_BASE = ZONE_STRIP_H;
 const MIN_CELL_W = 5;
 const MAX_CELL_W = 34;
 const LOUPE_RADIUS = 5; // 11x11 stitch window
 const LOUPE_CELL = 16;
+
+type GarmentNumberMode = 'auto' | 'all' | 'alternate' | 'every5' | 'every10' | 'hidden';
+interface GarmentGridViewPrefs {
+  showColTop: boolean;
+  showColBottom: boolean;
+  showRowLeft: boolean;
+  showRowRight: boolean;
+  colRtl: boolean;
+  rowBottomToTop: boolean;
+  numberMode: GarmentNumberMode;
+}
+
+const DEFAULT_GARMENT_GRID_VIEW: GarmentGridViewPrefs = {
+  showColTop: true,
+  showColBottom: true,
+  showRowLeft: true,
+  showRowRight: true,
+  colRtl: false,
+  rowBottomToTop: true,
+  numberMode: 'auto',
+};
+
+const GARMENT_GRID_VIEW_KEY = 'stitchgrid:garment-grid-view';
+
+function loadGarmentGridView(): GarmentGridViewPrefs {
+  try {
+    const raw = window.localStorage.getItem(GARMENT_GRID_VIEW_KEY);
+    if (!raw) return { ...DEFAULT_GARMENT_GRID_VIEW };
+    const parsed = JSON.parse(raw) as Partial<GarmentGridViewPrefs>;
+    const validModes: GarmentNumberMode[] = ['auto', 'all', 'alternate', 'every5', 'every10', 'hidden'];
+    return {
+      showColTop: parsed.showColTop !== false,
+      showColBottom: parsed.showColBottom !== false,
+      showRowLeft: parsed.showRowLeft !== false,
+      showRowRight: parsed.showRowRight !== false,
+      colRtl: Boolean(parsed.colRtl),
+      rowBottomToTop: parsed.rowBottomToTop !== false,
+      numberMode: parsed.numberMode && validModes.includes(parsed.numberMode) ? parsed.numberMode : 'auto',
+    };
+  } catch {
+    return { ...DEFAULT_GARMENT_GRID_VIEW };
+  }
+}
+
+function saveGarmentGridView(prefs: GarmentGridViewPrefs): void {
+  try {
+    window.localStorage.setItem(GARMENT_GRID_VIEW_KEY, JSON.stringify(prefs));
+  } catch {
+    /* best effort */
+  }
+}
+
+function shouldShowNumberLabel(label: number, total: number, mode: GarmentNumberMode, cellPx: number): boolean {
+  const resolved = mode === 'auto' ? (cellPx >= 18 ? 'all' : cellPx >= 9 ? 'every5' : 'every10') : mode;
+  if (resolved === 'hidden') return false;
+  if (resolved === 'all') return true;
+  if (resolved === 'alternate') return label % 2 === 1;
+  if (resolved === 'every5') return label === 1 || label === total || label % 5 === 0;
+  return label === 1 || label === total || label % 10 === 0;
+}
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -176,6 +238,19 @@ export function GarmentGridCanvas({
   const [showGuides, setShowGuides] = useState(true);
   const [showSymbols, setShowSymbols] = useState(false);
   const [loupeEnabled, setLoupeEnabled] = useState(false);
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [gridView, setGridView] = useState<GarmentGridViewPrefs>(() => loadGarmentGridView());
+  const updateGridView = useCallback((patch: Partial<GarmentGridViewPrefs>) => {
+    setGridView((prev) => {
+      const next = { ...prev, ...patch };
+      saveGarmentGridView(next);
+      return next;
+    });
+  }, []);
+  const GUTTER_TOP = GUTTER_TOP_BASE + (gridView.showColTop ? COL_NUM_H : 0);
+  const gutterLeft = gridView.showRowLeft ? GUTTER_LEFT : 0;
+  const gutterRight = gridView.showRowRight ? GUTTER_RIGHT_SIZE : 0;
+  const gutterBottom = gridView.showColBottom ? GUTTER_BOTTOM_SIZE : 0;
   const [hoverInfo, setHoverInfo] = useState<{
     row: number;
     realCol: number;
@@ -249,10 +324,10 @@ export function GarmentGridCanvas({
   const tailTop = padTopRows > 0 ? 22 : 0;
   const tailBottom = padBottomRows > 0 ? 22 : 0;
 
-  const originX = GUTTER_LEFT + tailLeft + padLeftCols * cellW;
+  const originX = gutterLeft + tailLeft + padLeftCols * cellW;
   const originY = GUTTER_TOP + tailTop + padTopRows * cellH;
-  const boardW = originX + grid.cols * cellW + padRightCols * cellW + tailRight;
-  const boardH = originY + grid.rows * cellH + padBottomRows * cellH + tailBottom;
+  const boardW = originX + grid.cols * cellW + padRightCols * cellW + tailRight + gutterRight;
+  const boardH = originY + grid.rows * cellH + padBottomRows * cellH + tailBottom + gutterBottom;
 
   const isBackFocused = layout.wrapX && shiftCols > 0 && Math.abs(shiftCols - Math.round(grid.cols / 2)) <= 2;
 
@@ -267,12 +342,12 @@ export function GarmentGridCanvas({
 
   const computeFit = useCallback(() => {
     const el = viewportRef.current;
-    const availW = Math.max(260, (el?.clientWidth ?? 720) - 64 - GUTTER_LEFT);
-    const availH = Math.max(240, (el?.clientHeight ?? 540) - 88 - GUTTER_TOP);
+    const availW = Math.max(260, (el?.clientWidth ?? 720) - 64 - gutterLeft - gutterRight);
+    const availH = Math.max(240, (el?.clientHeight ?? 540) - 88 - GUTTER_TOP - gutterBottom);
     const fitByW = availW / Math.max(1, grid.cols);
     const fitByH = (availH / Math.max(1, grid.rows)) * grid.cellAspect;
     return clamp(Math.floor(Math.min(fitByW, fitByH)), MIN_CELL_W, 24);
-  }, [grid.cols, grid.rows, grid.cellAspect]);
+  }, [grid.cols, grid.rows, grid.cellAspect, gutterLeft, gutterRight, GUTTER_TOP, gutterBottom]);
 
   useEffect(() => {
     if (hasAutoFit) return;
@@ -364,16 +439,24 @@ export function GarmentGridCanvas({
     }
 
     // 1. Base stitch cells (rotated by shiftCols when wrapX is enabled)
+    // When wrapped, the backside area and pattern above it are rendered very transparently
+    // so the front wearing panel reads clearly.
+    const frontStart = Math.round(grid.cols * 0.25);
+    const frontEnd = Math.round(grid.cols * 0.75);
     for (let r = 0; r < grid.rows; r++) {
       const y = oy + r * cellH;
       const row = doc.cells[r];
       const baseHex = rowBaseHex[r] ?? layout.baseYarnHex;
       for (let dc = 0; dc < grid.cols; dc++) {
         const rc = dispToRealCol(dc);
+        const isBack = layout.wrapX && (rc < frontStart || rc >= frontEnd);
         const x = ox + dc * cellW;
         const lifted = Boolean(draggingMotifId && owner[r]?.[rc] === draggingMotifId);
         const idx = lifted ? -1 : (row?.[rc] ?? -1);
         const colDef = idx >= 0 ? doc.palette[idx] : null;
+        if (isBack) {
+          ctx.globalAlpha = 0.2;
+        }
         ctx.fillStyle = lifted ? baseHex : (colDef?.hex ?? layout.baseYarnHex);
         ctx.fillRect(x, y, cellW, cellH);
 
@@ -384,15 +467,16 @@ export function GarmentGridCanvas({
           ctx.textBaseline = 'middle';
           ctx.fillText(colDef.symbol, x + cellW / 2, y + cellH / 2 + 0.5);
         }
+        if (isBack) {
+          ctx.globalAlpha = 1;
+        }
       }
     }
 
-    // 1b. Subtle Front vs Back contrast tint when working in the round
-    if (showGuides && layout.wrapX) {
-      const frontStart = Math.round(grid.cols * 0.25);
-      const frontEnd = Math.round(grid.cols * 0.75);
+    // 1b. Subtle translucent backside wash when wrapped around a tube
+    if (layout.wrapX) {
       ctx.save();
-      ctx.fillStyle = 'rgba(22, 30, 36, 0.05)';
+      ctx.fillStyle = 'rgba(248, 250, 252, 0.24)';
       for (let dc = 0; dc < grid.cols; dc++) {
         const rc = dispToRealCol(dc);
         const isBack = rc < frontStart || rc >= frontEnd;
@@ -1118,10 +1202,12 @@ export function GarmentGridCanvas({
       // Soft translucent frost hatch across the 4 outer crop bands so garment frame reads crisply on top
       if (overflowHatch) {
         ctx.fillStyle = overflowHatch;
-        if (oy > GUTTER_TOP) ctx.fillRect(GUTTER_LEFT, GUTTER_TOP, boardW - GUTTER_LEFT, oy - GUTTER_TOP);
-        if (oy + gridH < boardH) ctx.fillRect(GUTTER_LEFT, oy + gridH, boardW - GUTTER_LEFT, boardH - (oy + gridH));
-        if (ox > GUTTER_LEFT) ctx.fillRect(GUTTER_LEFT, oy, ox - GUTTER_LEFT, gridH);
-        if (ox + gridW < boardW) ctx.fillRect(ox + gridW, oy, boardW - (ox + gridW), gridH);
+        const innerW = boardW - gutterLeft - gutterRight;
+        const innerBot = boardH - gutterBottom;
+        if (oy > GUTTER_TOP) ctx.fillRect(gutterLeft, GUTTER_TOP, innerW, oy - GUTTER_TOP);
+        if (oy + gridH < innerBot) ctx.fillRect(gutterLeft, oy + gridH, innerW, innerBot - (oy + gridH));
+        if (ox > gutterLeft) ctx.fillRect(gutterLeft, oy, ox - gutterLeft, gridH);
+        if (ox + gridW < boardW - gutterRight) ctx.fillRect(ox + gridW, oy, boardW - gutterRight - (ox + gridW), gridH);
       }
 
       // Dashed coral outline around the full selected motif footprint (including overflow)
@@ -1289,17 +1375,19 @@ export function GarmentGridCanvas({
 
     // 6b. Wrap indicator badges
 
-    // 7. Zone header strip + numbered gutters (pinned along left & top edges, clean over overflow margins)
+    // 7. Zone header strip + numbered gutters (pinned along left, right, top & bottom edges)
     ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, GUTTER_LEFT, boardH);
+    if (gutterLeft > 0) ctx.fillRect(0, 0, gutterLeft, boardH);
+    if (gutterRight > 0) ctx.fillRect(boardW - gutterRight, 0, gutterRight, boardH);
     ctx.fillRect(0, 0, boardW, GUTTER_TOP);
+    if (gutterBottom > 0) ctx.fillRect(0, boardH - gutterBottom, boardW, gutterBottom);
     if (padLeftCols > 0) {
       ctx.fillStyle = '#f8f9fb';
-      ctx.fillRect(GUTTER_LEFT, 0, ox - GUTTER_LEFT, GUTTER_TOP);
+      ctx.fillRect(gutterLeft, 0, ox - gutterLeft, GUTTER_TOP);
     }
     if (padRightCols > 0) {
       ctx.fillStyle = '#f8f9fb';
-      ctx.fillRect(ox + gridW, 0, boardW - (ox + gridW), GUTTER_TOP);
+      ctx.fillRect(ox + gridW, 0, boardW - gutterRight - (ox + gridW), GUTTER_TOP);
     }
 
     if (layout.wrapX) {
@@ -1370,36 +1458,60 @@ export function GarmentGridCanvas({
     ctx.strokeStyle = '#dde1e7';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(GUTTER_LEFT, ZONE_STRIP_H + 0.5);
-    ctx.lineTo(boardW, ZONE_STRIP_H + 0.5);
-    ctx.moveTo(GUTTER_LEFT + 0.5, 0);
-    ctx.lineTo(GUTTER_LEFT + 0.5, boardH);
+    if (gridView.showColTop) {
+      ctx.moveTo(gutterLeft, ZONE_STRIP_H + 0.5);
+      ctx.lineTo(boardW - gutterRight, ZONE_STRIP_H + 0.5);
+    }
+    if (gutterLeft > 0) {
+      ctx.moveTo(gutterLeft + 0.5, 0);
+      ctx.lineTo(gutterLeft + 0.5, boardH);
+    }
+    if (gutterRight > 0) {
+      ctx.moveTo(boardW - gutterRight - 0.5, 0);
+      ctx.lineTo(boardW - gutterRight - 0.5, boardH);
+    }
     ctx.moveTo(0, GUTTER_TOP + 0.5);
     ctx.lineTo(boardW, GUTTER_TOP + 0.5);
+    if (gutterBottom > 0) {
+      ctx.moveTo(0, boardH - gutterBottom - 0.5);
+      ctx.lineTo(boardW, boardH - gutterBottom - 0.5);
+    }
     ctx.stroke();
 
-    // Column labels
+    // Column labels (top & bottom).
+    // When wrapped (wrapX), numbering always starts at 1 across the displayed view.
     ctx.font = '600 9px "DM Sans Variable", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const colEvery = cellW >= 18 ? 1 : cellW >= 9 ? 5 : 10;
     for (let dc = 0; dc < grid.cols; dc++) {
-      const rc = dispToRealCol(dc);
-      const num = rc + 1;
-      if (num === 1 || num === grid.cols || num % colEvery === 0) {
+      const baseIndex = layout.wrapX ? dc : dispToRealCol(dc);
+      const num = gridView.colRtl ? grid.cols - baseIndex : baseIndex + 1;
+      if (shouldShowNumberLabel(num, grid.cols, gridView.numberMode, cellW)) {
         ctx.fillStyle = num === 1 ? '#c24c2b' : '#667085';
-        ctx.fillText(String(num), ox + dc * cellW + cellW / 2, ZONE_STRIP_H + COL_NUM_H / 2);
+        const cx = ox + dc * cellW + cellW / 2;
+        if (gridView.showColTop) {
+          ctx.fillText(String(num), cx, ZONE_STRIP_H + COL_NUM_H / 2);
+        }
+        if (gridView.showColBottom) {
+          ctx.fillText(String(num), cx, boardH - gutterBottom / 2);
+        }
       }
     }
 
-    // Row labels (bottom-up knitting numbering)
-    ctx.textAlign = 'right';
-    const rowEvery = cellH >= 15 ? 1 : cellH >= 8 ? 5 : 10;
+    // Row labels (left & right). Defaults to bottom-to-top knitting numbering.
     for (let r = 0; r < grid.rows; r++) {
-      const rndNum = grid.rows - r;
-      if (rndNum === 1 || rndNum === grid.rows || rndNum % rowEvery === 0) {
+      const rndNum = gridView.rowBottomToTop ? grid.rows - r : r + 1;
+      if (shouldShowNumberLabel(rndNum, grid.rows, gridView.numberMode, cellH)) {
         ctx.fillStyle = highlightRowSet.has(r) ? '#c24c2b' : '#667085';
-        ctx.fillText(String(rndNum), GUTTER_LEFT - 5, oy + r * cellH + cellH / 2);
+        const ry = oy + r * cellH + cellH / 2;
+        if (gridView.showRowLeft) {
+          ctx.textAlign = 'right';
+          ctx.fillText(String(rndNum), gutterLeft - 5, ry);
+        }
+        if (gridView.showRowRight) {
+          ctx.textAlign = 'left';
+          ctx.fillText(String(rndNum), boardW - gutterRight + 5, ry);
+        }
       }
     }
   }, [
@@ -1407,6 +1519,11 @@ export function GarmentGridCanvas({
     boardH,
     originX,
     originY,
+    gutterLeft,
+    gutterRight,
+    gutterBottom,
+    GUTTER_TOP,
+    gridView,
     padLeftCols,
     padRightCols,
     padTopRows,
@@ -2216,6 +2333,7 @@ export function GarmentGridCanvas({
               showGuides ? 'border-teal/40 bg-teal-soft text-teal-dark' : 'border-[#e4e7ec] bg-white text-[#475467] hover:border-[#cfd4dc] hover:text-[#161e24]',
             )}
             aria-pressed={showGuides}
+            title="Toggle shaping & ribbing zone guides"
           >
             <Grid3x3 className="h-3.5 w-3.5" /> Guides
           </button>
@@ -2232,6 +2350,114 @@ export function GarmentGridCanvas({
             {showSymbols ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
             Symbols
           </button>
+
+          {/* Grid numbering View menu */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setViewMenuOpen((v) => !v)}
+              className={cn(
+                'inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition whitespace-nowrap',
+                viewMenuOpen
+                  ? 'border-[#161e24] bg-[#161e24] text-white'
+                  : 'border-[#e4e7ec] bg-white text-[#475467] hover:border-[#cfd4dc] hover:text-[#161e24]',
+              )}
+              aria-haspopup="menu"
+              aria-expanded={viewMenuOpen}
+              title="View — row/column numbers, direction and alternate numbering"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              View
+              <ChevronDown className="h-3 w-3 opacity-75" />
+            </button>
+
+            {viewMenuOpen && (
+              <>
+                <div className="fixed inset-0 z-30" onClick={() => setViewMenuOpen(false)} />
+                <div className="absolute right-0 z-40 mt-1.5 w-[264px] rounded-xl border border-[#dce1e8] bg-white p-2 shadow-[0_14px_34px_-12px_rgba(22,30,36,0.28)]">
+                  <div className="flex items-center justify-between px-1.5 pb-1.5">
+                    <span className="text-[10px] font-bold tracking-[0.08em] text-[#667085] uppercase">Grid numbering</span>
+                    <button
+                      type="button"
+                      onClick={() => updateGridView(DEFAULT_GARMENT_GRID_VIEW)}
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold text-[#667085] hover:bg-[#f2f4f7] hover:text-[#161e24]"
+                      title="Reset numbering view options"
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" /> Reset
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1 px-1 pb-2">
+                    {([
+                      ['showColTop', 'Top cols'],
+                      ['showColBottom', 'Bottom cols'],
+                      ['showRowLeft', 'Left rows'],
+                      ['showRowRight', 'Right rows'],
+                    ] as const).map(([key, label]) => (
+                      <label
+                        key={key}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-md border border-[#e4e7ec] bg-[#fafbfc] px-2 py-1 text-[11px] font-medium text-[#161e24] hover:bg-[#f2f4f7]"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={gridView[key]}
+                          onChange={(e) => updateGridView({ [key]: e.target.checked })}
+                          className="h-3.5 w-3.5 accent-[#22736c]"
+                        />
+                        {label}
+                      </label>
+                    ))}
+                  </div>
+
+                  <div className="space-y-1 border-t border-[#e4e7ec] pt-2 px-1">
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-[11px] font-medium text-[#161e24] hover:bg-[#f2f4f7]">
+                      <span>Right to left columns</span>
+                      <input
+                        type="checkbox"
+                        checked={gridView.colRtl}
+                        onChange={(e) => updateGridView({ colRtl: e.target.checked })}
+                        className="h-3.5 w-3.5 accent-[#22736c]"
+                      />
+                    </label>
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-[11px] font-medium text-[#161e24] hover:bg-[#f2f4f7]">
+                      <span>Bottom to top rows</span>
+                      <input
+                        type="checkbox"
+                        checked={gridView.rowBottomToTop}
+                        onChange={(e) => updateGridView({ rowBottomToTop: e.target.checked })}
+                        className="h-3.5 w-3.5 accent-[#22736c]"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="border-t border-[#e4e7ec] pt-2 px-1.5 pb-1">
+                    <label className="block">
+                      <span className="mb-1 block text-[10px] font-semibold text-[#667085] uppercase tracking-wide">
+                        Label density
+                      </span>
+                      <select
+                        value={gridView.numberMode}
+                        onChange={(e) => updateGridView({ numberMode: e.target.value as GarmentNumberMode })}
+                        className="h-7 w-full rounded-md border border-[#dce1e8] bg-white px-2 text-[11px] font-semibold text-[#161e24] outline-none focus:border-[#22736c]"
+                      >
+                        <option value="auto">Auto (zoom based)</option>
+                        <option value="all">Every stitch / row</option>
+                        <option value="alternate">Alternate (every 2nd)</option>
+                        <option value="every5">Every 5th</option>
+                        <option value="every10">Every 10th</option>
+                        <option value="hidden">Hidden</option>
+                      </select>
+                    </label>
+                    {layout.wrapX && (
+                      <p className="mt-1.5 text-[10px] leading-snug text-[#1b5c56]">
+                        Wrapped view counts stitches starting from 1 across the visible grid.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
           <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg bg-[#f2f4f7] p-0.5">
             <button
               type="button"

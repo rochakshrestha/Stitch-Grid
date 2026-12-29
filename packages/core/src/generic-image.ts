@@ -1,0 +1,530 @@
+import { finalizePalette, normalizeHex } from './chart.ts';
+import {
+  cropRgba,
+  describeColor,
+  hexToRgb,
+  rgbToHex,
+  type GridSpec,
+  type ImageCrop,
+  type ImportAnalysis,
+  type Rgb,
+  type RgbaImage,
+} from './import.ts';
+import { LIMITS } from './types.ts';
+
+export type DitherMode = 'none' | 'floyd-steinberg' | 'bayer';
+
+export interface GenericImageOptions {
+  /** Desired chart columns (optional; derived from height + aspect when omitted). */
+  targetWidth?: number;
+  /** Desired chart rows (optional; derived from width + aspect when omitted). */
+  targetHeight?: number;
+  /** Stitch aspect ratio (stitch width / stitch height). Default 1 (square). */
+  cellAspect?: number;
+  /** Maximum colors to detect when no target palette is supplied (default 12). */
+  maxColors?: number;
+  /** Optional target palette to quantize into instead of detecting colors. */
+  palette?: Array<{ id?: string; name?: string; hex: string; symbol?: string }>;
+  /** Background removal mode: "auto" (border color), "none", or hex color. */
+  background?: 'auto' | 'none' | string;
+  /** RGB distance tolerance for background removal (0–442, default 36). */
+  backgroundTolerance?: number;
+  /** Alpha threshold below which pixels are transparent/empty (default 16). */
+  alphaThreshold?: number;
+  /** Dithering algorithm for smooth tonal transitions (default "none"). */
+  dither?: DitherMode;
+  /** Optional crop rectangle in source pixels. */
+  crop?: Partial<ImageCrop>;
+}
+
+type Lab = [number, number, number];
+
+const BAYER_4X4 = [
+  [0, 8, 2, 10],
+  [12, 4, 14, 6],
+  [3, 11, 1, 9],
+  [15, 7, 13, 5],
+];
+
+function clamp(n: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, n));
+}
+
+function clampByte(n: number): number {
+  return n <= 0 ? 0 : n >= 255 ? 255 : Math.round(n);
+}
+
+function round4(n: number): number {
+  return Math.round(n * 10000) / 10000;
+}
+
+function srgbToLinear(c: number): number {
+  const s = c / 255;
+  return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function rgbToLab(r: number, g: number, b: number): Lab {
+  const rl = srgbToLinear(r);
+  const gl = srgbToLinear(g);
+  const bl = srgbToLinear(b);
+
+  // sRGB D65 -> XYZ
+  const x = (0.4124564 * rl + 0.3575761 * gl + 0.1804375 * bl) / 0.95047;
+  const y = 0.2126729 * rl + 0.7151522 * gl + 0.072175 * bl;
+  const z = (0.0193339 * rl + 0.119192 * gl + 0.9503041 * bl) / 1.08883;
+
+  const f = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  const fx = f(x);
+  const fy = f(y);
+  const fz = f(z);
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+
+function labDistSq(a: Lab, b: Lab): number {
+  const dl = a[0] - b[0];
+  const da = a[1] - b[1];
+  const db = a[2] - b[2];
+  return dl * dl + da * da + db * db;
+}
+
+function rgbDistSq(a: Rgb, b: Rgb): number {
+  const dr = a[0] - b[0];
+  const dg = a[1] - b[1];
+  const db = a[2] - b[2];
+  return dr * dr + dg * dg + db * db;
+}
+
+/**
+ * Fit target chart dimensions while preserving source image aspect ratio and respecting `LIMITS.maxSide`.
+ */
+export function fitTargetDimensions(
+  srcWidth: number,
+  srcHeight: number,
+  targetWidth?: number,
+  targetHeight?: number,
+  cellAspect = 1,
+): { cols: number; rows: number } {
+  const w = Math.max(1, srcWidth);
+  const h = Math.max(1, srcHeight);
+  const aspect = Number.isFinite(cellAspect) && cellAspect > 0 ? cellAspect : 1;
+  const hasW = typeof targetWidth === 'number' && Number.isFinite(targetWidth) && targetWidth > 0;
+  const hasH = typeof targetHeight === 'number' && Number.isFinite(targetHeight) && targetHeight > 0;
+
+  if (hasW && hasH) {
+    return {
+      cols: clamp(Math.round(targetWidth!), 1, LIMITS.maxSide),
+      rows: clamp(Math.round(targetHeight!), 1, LIMITS.maxSide),
+    };
+  }
+  if (hasW) {
+    const cols = clamp(Math.round(targetWidth!), 1, LIMITS.maxSide);
+    const rows = clamp(Math.round((cols * (h / w)) * aspect), 1, LIMITS.maxSide);
+    return { cols, rows };
+  }
+  if (hasH) {
+    const rows = clamp(Math.round(targetHeight!), 1, LIMITS.maxSide);
+    const cols = clamp(Math.round((rows * (w / h)) / aspect), 1, LIMITS.maxSide);
+    return { cols, rows };
+  }
+  const defaultLong = Math.min(64, Math.max(16, Math.max(w, h)));
+  if (w >= h) {
+    const cols = clamp(defaultLong, 1, LIMITS.maxSide);
+    const rows = clamp(Math.round((cols * (h / w)) * aspect), 1, LIMITS.maxSide);
+    return { cols, rows };
+  }
+  const rows = clamp(defaultLong, 1, LIMITS.maxSide);
+  const cols = clamp(Math.round((rows * (w / h)) / aspect), 1, LIMITS.maxSide);
+  return { cols, rows };
+}
+
+/**
+ * Downscale (or sample) an RGBA buffer to exact `cols × rows` using premultiplied area averaging
+ * so fine details in photos and illustrations stay clean without harsh aliasing.
+ */
+function areaResampleRgba(src: RgbaImage, cols: number, rows: number): Float32Array {
+  const { width: sw, height: sh, data } = src;
+  const out = new Float32Array(cols * rows * 4);
+  const sxScale = sw / cols;
+  const syScale = sh / rows;
+
+  for (let r = 0; r < rows; r++) {
+    const y0 = r * syScale;
+    const y1 = (r + 1) * syScale;
+    const iy0 = Math.max(0, Math.floor(y0));
+    const iy1 = Math.min(sh, Math.ceil(y1));
+
+    for (let c = 0; c < cols; c++) {
+      const x0 = c * sxScale;
+      const x1 = (c + 1) * sxScale;
+      const ix0 = Math.max(0, Math.floor(x0));
+      const ix1 = Math.min(sw, Math.ceil(x1));
+
+      let sumW = 0;
+      let sumA = 0;
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+
+      for (let y = iy0; y < iy1; y++) {
+        const wy = Math.min(y + 1, y1) - Math.max(y, y0);
+        if (wy <= 0) continue;
+        for (let x = ix0; x < ix1; x++) {
+          const wx = Math.min(x + 1, x1) - Math.max(x, x0);
+          if (wx <= 0) continue;
+          const w = wx * wy;
+          const i = (y * sw + x) * 4;
+          const a = data[i + 3]! / 255;
+          sumW += w;
+          sumA += w * a;
+          sumR += w * a * data[i]!;
+          sumG += w * a * data[i + 1]!;
+          sumB += w * a * data[i + 2]!;
+        }
+      }
+
+      const o = (r * cols + c) * 4;
+      if (sumW > 0 && sumA > 1e-6) {
+        out[o] = sumR / sumA;
+        out[o + 1] = sumG / sumA;
+        out[o + 2] = sumB / sumA;
+        out[o + 3] = (sumA / sumW) * 255;
+      }
+    }
+  }
+
+  return out;
+}
+
+function detectBorderColor(buf: Float32Array, cols: number, rows: number, alphaThreshold: number): Rgb | null {
+  const buckets = new Map<number, { r: number; g: number; b: number; n: number }>();
+  let total = 0;
+  let transparent = 0;
+
+  const visit = (c: number, r: number) => {
+    const o = (r * cols + c) * 4;
+    total += 1;
+    if (buf[o + 3]! < alphaThreshold) {
+      transparent += 1;
+      return;
+    }
+    const rr = clampByte(buf[o]!);
+    const gg = clampByte(buf[o + 1]!);
+    const bb = clampByte(buf[o + 2]!);
+    const key = ((rr >> 4) << 8) | ((gg >> 4) << 4) | (bb >> 4);
+    const cur = buckets.get(key);
+    if (cur) {
+      cur.r += rr;
+      cur.g += gg;
+      cur.b += bb;
+      cur.n += 1;
+    } else {
+      buckets.set(key, { r: rr, g: gg, b: bb, n: 1 });
+    }
+  };
+
+  for (let c = 0; c < cols; c++) {
+    visit(c, 0);
+    if (rows > 1) visit(c, rows - 1);
+  }
+  for (let r = 1; r < rows - 1; r++) {
+    visit(0, r);
+    if (cols > 1) visit(cols - 1, r);
+  }
+
+  if (total === 0 || transparent * 2 >= total || buckets.size === 0) return null;
+  let best: { r: number; g: number; b: number; n: number } | null = null;
+  for (const b of buckets.values()) {
+    if (!best || b.n > best.n) best = b;
+  }
+  if (!best || best.n / Math.max(1, total - transparent) < 0.35) return null;
+  return [Math.round(best.r / best.n), Math.round(best.g / best.n), Math.round(best.b / best.n)];
+}
+
+/**
+ * Deterministic perceptual palette clustering in CIE Lab space (farthest-point init + weighted k-means).
+ */
+function buildPerceptualPalette(samples: Array<{ rgb: Rgb; lab: Lab; weight: number }>, maxColors: number): Rgb[] {
+  if (samples.length === 0) return [];
+  const k = Math.min(maxColors, samples.length);
+
+  // Merge exact/near-identical quantized bins first so clustering is fast and deterministic.
+  const bins = new Map<number, { r: number; g: number; b: number; n: number }>();
+  for (const s of samples) {
+    const key = ((s.rgb[0] >> 3) << 10) | ((s.rgb[1] >> 3) << 5) | (s.rgb[2] >> 3);
+    const cur = bins.get(key);
+    if (cur) {
+      cur.r += s.rgb[0] * s.weight;
+      cur.g += s.rgb[1] * s.weight;
+      cur.b += s.rgb[2] * s.weight;
+      cur.n += s.weight;
+    } else {
+      bins.set(key, { r: s.rgb[0] * s.weight, g: s.rgb[1] * s.weight, b: s.rgb[2] * s.weight, n: s.weight });
+    }
+  }
+
+  const pts = [...bins.values()]
+    .map((b) => {
+      const rgb: Rgb = [Math.round(b.r / b.n), Math.round(b.g / b.n), Math.round(b.b / b.n)];
+      return { rgb, lab: rgbToLab(rgb[0], rgb[1], rgb[2]), weight: b.n };
+    })
+    .sort((a, b) => b.weight - a.weight);
+
+  if (pts.length <= k) return pts.map((p) => p.rgb);
+
+  // Deterministic farthest-point seeding biased by frequency (high-quality k-means++ without randomness).
+  const centers: Lab[] = [pts[0]!.lab];
+  while (centers.length < k) {
+    let bestIdx = -1;
+    let bestScore = -1;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i]!;
+      let minD = Number.POSITIVE_INFINITY;
+      for (const c of centers) {
+        const d = labDistSq(p.lab, c);
+        if (d < minD) minD = d;
+      }
+      if (minD <= 1e-6) continue;
+      const score = minD * Math.sqrt(p.weight);
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) break;
+    centers.push(pts[bestIdx]!.lab);
+  }
+
+  // Run weighted k-means iterations in Lab, accumulating linear/sRGB means for output swatches.
+  const clusterCount = centers.length;
+  const assign = new Int32Array(pts.length);
+  for (let iter = 0; iter < 12; iter++) {
+    let changed = false;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i]!;
+      let bestC = 0;
+      let bestD = Number.POSITIVE_INFINITY;
+      for (let c = 0; c < clusterCount; c++) {
+        const d = labDistSq(p.lab, centers[c]!);
+        if (d < bestD) {
+          bestD = d;
+          bestC = c;
+        }
+      }
+      if (assign[i] !== bestC) {
+        assign[i] = bestC;
+        changed = true;
+      }
+    }
+    if (!changed && iter > 0) break;
+
+    const sumL = new Float64Array(clusterCount);
+    const sumA = new Float64Array(clusterCount);
+    const sumB = new Float64Array(clusterCount);
+    const sumW = new Float64Array(clusterCount);
+    for (let i = 0; i < pts.length; i++) {
+      const c = assign[i]!;
+      const p = pts[i]!;
+      sumL[c]! += p.lab[0] * p.weight;
+      sumA[c]! += p.lab[1] * p.weight;
+      sumB[c]! += p.lab[2] * p.weight;
+      sumW[c]! += p.weight;
+    }
+    for (let c = 0; c < clusterCount; c++) {
+      const w = sumW[c]!;
+      if (w > 0) centers[c] = [sumL[c]! / w, sumA[c]! / w, sumB[c]! / w];
+    }
+  }
+
+  const out: Array<{ rgb: Rgb; weight: number }> = [];
+  for (let c = 0; c < clusterCount; c++) {
+    let sr = 0;
+    let sg = 0;
+    let sb = 0;
+    let sw = 0;
+    for (let i = 0; i < pts.length; i++) {
+      if (assign[i] !== c) continue;
+      const p = pts[i]!;
+      sr += p.rgb[0] * p.weight;
+      sg += p.rgb[1] * p.weight;
+      sb += p.rgb[2] * p.weight;
+      sw += p.weight;
+    }
+    if (sw > 0) {
+      out.push({ rgb: [Math.round(sr / sw), Math.round(sg / sw), Math.round(sb / sw)], weight: sw });
+    }
+  }
+  out.sort((a, b) => b.weight - a.weight);
+  return out.map((o) => o.rgb);
+}
+
+/**
+ * Convert a generic photo, illustration, or artwork (without an existing stitch grid)
+ * into a stitch chart using area-averaged downscaling, perceptual CIE Lab quantization,
+ * optional dithering, and background removal.
+ */
+export function convertGenericImage(source: RgbaImage, options: GenericImageOptions = {}): ImportAnalysis {
+  const cropped = options.crop ? cropRgba(source, options.crop) : source;
+  const { cols, rows } = fitTargetDimensions(
+    cropped.width,
+    cropped.height,
+    options.targetWidth,
+    options.targetHeight,
+    options.cellAspect ?? 1,
+  );
+  const maxColors = clamp(Math.round(options.maxColors ?? 12), 1, LIMITS.maxPalette);
+  const alphaThreshold = clamp(options.alphaThreshold ?? 16, 0, 255);
+  const bgTol = clamp(options.backgroundTolerance ?? 36, 0, 442);
+  const bgTolSq = bgTol * bgTol;
+  const dither: DitherMode = options.dither ?? 'none';
+
+  const buf = areaResampleRgba(cropped, cols, rows);
+
+  // Determine background removal color.
+  let bgRgb: Rgb | null = null;
+  let backgroundHex: string | null = null;
+  const bgMode = options.background ?? 'auto';
+  if (bgMode === 'auto') {
+    bgRgb = detectBorderColor(buf, cols, rows, alphaThreshold);
+    backgroundHex = bgRgb ? rgbToHex(bgRgb) : null;
+  } else if (bgMode !== 'none') {
+    backgroundHex = normalizeHex(bgMode);
+    bgRgb = hexToRgb(backgroundHex);
+  }
+
+  // Classify opaque foreground vs empty cells.
+  const isEmpty = new Uint8Array(cols * rows);
+  const samples: Array<{ rgb: Rgb; lab: Lab; weight: number }> = [];
+  for (let i = 0; i < cols * rows; i++) {
+    const o = i * 4;
+    if (buf[o + 3]! < alphaThreshold) {
+      isEmpty[i] = 1;
+      continue;
+    }
+    const rgb: Rgb = [clampByte(buf[o]!), clampByte(buf[o + 1]!), clampByte(buf[o + 2]!)];
+    if (bgRgb && rgbDistSq(rgb, bgRgb) <= bgTolSq) {
+      isEmpty[i] = 1;
+      continue;
+    }
+    samples.push({ rgb, lab: rgbToLab(rgb[0], rgb[1], rgb[2]), weight: 1 });
+  }
+
+  // Build finalized palette (user-supplied or perceptually clustered).
+  const palette = options.palette && options.palette.length > 0
+    ? finalizePalette(
+        options.palette.map((c) => {
+          const hex = normalizeHex(c.hex);
+          return {
+            id: c.id,
+            name: c.name?.trim() || describeColor(hex),
+            hex,
+            symbol: c.symbol,
+          };
+        }),
+      )
+    : finalizePalette(
+        buildPerceptualPalette(samples, maxColors).map((rgb) => {
+          const hex = rgbToHex(rgb);
+          return { name: describeColor(hex), hex };
+        }),
+      );
+
+  const palRgb: Rgb[] = palette.map((c) => hexToRgb(c.hex));
+  const palLab: Lab[] = palRgb.map(([r, g, b]) => rgbToLab(r, g, b));
+
+  const nearestPaletteIndex = (r: number, g: number, b: number): number => {
+    if (palLab.length === 0) return -1;
+    const lab = rgbToLab(clampByte(r), clampByte(g), clampByte(b));
+    let best = 0;
+    let bestD = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < palLab.length; i++) {
+      const d = labDistSq(lab, palLab[i]!);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    }
+    return best;
+  };
+
+  // Quantize cells with optional dithering.
+  const work = new Float32Array(buf);
+  const cells: number[][] = [];
+  const colorCounts = new Array<number>(palette.length).fill(0);
+  let filledCells = 0;
+
+  for (let r = 0; r < rows; r++) {
+    const rowCells: number[] = [];
+    for (let c = 0; c < cols; c++) {
+      const idx = r * cols + c;
+      if (isEmpty[idx] || palRgb.length === 0) {
+        rowCells.push(-1);
+        continue;
+      }
+      const o = idx * 4;
+      let pr = work[o]!;
+      let pg = work[o + 1]!;
+      let pb = work[o + 2]!;
+
+      if (dither === 'bayer') {
+        const threshold = (BAYER_4X4[r & 3]![c & 3]! / 16 - 0.5) * 38;
+        pr += threshold;
+        pg += threshold;
+        pb += threshold;
+      }
+
+      const palIdx = nearestPaletteIndex(pr, pg, pb);
+      rowCells.push(palIdx);
+      colorCounts[palIdx]! += 1;
+      filledCells += 1;
+
+      if (dither === 'floyd-steinberg') {
+        const chosen = palRgb[palIdx]!;
+        const er = pr - chosen[0];
+        const eg = pg - chosen[1];
+        const eb = pb - chosen[2];
+        const distribute = (nc: number, nr: number, w: number) => {
+          if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) return;
+          const ni = nr * cols + nc;
+          if (isEmpty[ni]) return;
+          const no = ni * 4;
+          work[no] = clamp(work[no]! + er * w, 0, 255);
+          work[no + 1] = clamp(work[no + 1]! + eg * w, 0, 255);
+          work[no + 2] = clamp(work[no + 2]! + eb * w, 0, 255);
+        };
+        distribute(c + 1, r, 7 / 16);
+        distribute(c - 1, r + 1, 3 / 16);
+        distribute(c, r + 1, 5 / 16);
+        distribute(c + 1, r + 1, 1 / 16);
+      }
+    }
+    cells.push(rowCells);
+  }
+
+  const symbolRows = cells.map((row) => row.map((v) => (v >= 0 && palette[v] ? palette[v]!.symbol : '.')).join(''));
+  const totalCells = cols * rows;
+  const grid: GridSpec = {
+    offsetX: 0,
+    offsetY: 0,
+    cellWidth: round4(cropped.width / cols),
+    cellHeight: round4(cropped.height / rows),
+    cols,
+    rows,
+  };
+
+  return {
+    width: cols,
+    height: rows,
+    grid,
+    palette,
+    cells,
+    symbolRows,
+    background: backgroundHex,
+    stats: {
+      totalCells,
+      filledCells,
+      emptyCells: totalCells - filledCells,
+      colorsUsed: colorCounts.filter((n) => n > 0).length,
+      colorCounts,
+    },
+  };
+}

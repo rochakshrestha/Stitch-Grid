@@ -867,8 +867,18 @@ export function EditorCanvas(props: EditorCanvasProps) {
   const numberFont = cellSize >= 14 ? 10.5 : 9;
   const numberClass = (n: number) =>
     n % 10 === 0 ? 'font-bold text-ink' : n % 5 === 0 ? 'font-semibold text-ink-soft' : 'font-medium text-ink-soft/70';
-  const cols = view.showColumnNumbers ? numberIndexesForMode(doc.width, view.numberMode, cellSize, view.startCol) : [];
-  const rows = view.showRowNumbers ? numberIndexesForMode(doc.height, view.numberMode, cellSize, view.startRow) : [];
+  const colsTop = view.showColumnNumbers
+    ? numberIndexesForMode(doc.width, view.numberMode, cellSize, view.startCol, view.colRtl)
+    : [];
+  const colsBottom = view.showColBottom
+    ? numberIndexesForMode(doc.width, view.numberMode, cellSize, view.startCol, view.colRtl)
+    : [];
+  const rowsLeft = view.showRowNumbers
+    ? numberIndexesForMode(doc.height, view.numberMode, cellSize, view.startRow, view.rowBottomToTop)
+    : [];
+  const rowsRight = view.showRowRight
+    ? numberIndexesForMode(doc.height, view.numberMode, cellSize, view.startRow, view.rowBottomToTop)
+    : [];
 
   /** Map a pointer position on a number gutter to a 1-based column or row index. */
   const axisIndexFromEvent = (e: React.PointerEvent<HTMLDivElement>, count: number, horizontal: boolean): number => {
@@ -934,7 +944,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
 
   const renderAxisLabels = (kind: 'col' | 'row', side: 'start' | 'end') => {
     const isCol = kind === 'col';
-    const numbers = isCol ? cols : rows;
+    const numbers = isCol ? (side === 'start' ? colsTop : colsBottom) : (side === 'start' ? rowsLeft : rowsRight);
     const selLo = selBounds ? (isCol ? selBounds.col1 : selBounds.row1) : -1;
     const selHi = selBounds ? (isCol ? selBounds.col2 : selBounds.row2) : -1;
     // For a full-column selection only the column headers light up, and for a full-row band only
@@ -953,8 +963,8 @@ export function EditorCanvas(props: EditorCanvasProps) {
       >
         {numbers.map((n) => {
           const label = isCol
-            ? gridColLabel(n, doc.width, view.startCol)
-            : gridRowLabel(n, doc.height, view.startRow);
+            ? (view.colRtl ? gridColLabel(n, doc.width, view.startCol) : view.startCol + n - 1)
+            : (view.rowBottomToTop ? gridRowLabel(n, doc.height, view.startRow) : view.startRow + n - 1);
           const active = axisHighlight && n >= selLo && n <= selHi;
           const hovered = Boolean(view.showCrosshair && hover && (isCol ? hover.col === n : hover.row === n));
           return (
