@@ -7,6 +7,8 @@ All notable changes to StitchGrid are documented in this file. The format is bas
 
 ### Added
 
+- **Main sync check** — Demo changelog entry (2026-12-29) to verify Google AI Studio can fetch
+  the latest `main` branch from GitHub.
 - **Offline chart export** — Single self-contained HTML files (`GET /api/charts/:id/offline`)
   embedding the chart grid, legend/stitch key, written pattern sheet and interactive Make mode.
   Files make no network requests, work from `file://`, and save progress in browser
