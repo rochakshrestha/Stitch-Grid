@@ -851,7 +851,6 @@ export function composeGarmentStudio(
       name: stripe.label?.trim() || `Stripe ${hex.toUpperCase()}`,
       hex,
       symbol: '',
-      stitch: 'knit',
     });
     for (let r = rStart; r <= rEnd; r++) {
       baseCells[r]!.fill(stripeIdx);

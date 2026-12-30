@@ -8,7 +8,7 @@ import {
 export const KNIT_BASE_YARN = '#efe5d3';
 
 export type YarnStyle = 'merino' | 'chunky' | 'mohair';
-export type KnitPlacement = 'motif' | 'repeat' | 'band' | 'hem' | 'yoke' | 'pocket';
+export type KnitPlacement = 'motif' | 'repeat' | 'band' | 'hem' | 'yoke' | 'pocket' | 'exact';
 
 export const KNIT_PLACEMENT_OPTIONS: Array<{ id: KnitPlacement; label: string; desc: string }> = [
   { id: 'motif', label: 'Motif', desc: 'Centered motif surrounded by base wool' },
@@ -496,7 +496,7 @@ function drawHelicalYarnLeg(
   if (pw >= 12) {
     const filamentCount = pw >= 22 ? 5 : 3;
     for (let fl = 0; fl < filamentCount; fl++) {
-      const fNorm = filamentCount === 1 ? 0 : (fl / (filamentCount - 1)) * 2 - 1;
+      const fNorm = (fl / (filamentCount - 1)) * 2 - 1;
       const fOff = fNorm * 0.44;
       const isLit = fl === Math.floor(filamentCount / 2) || (filamentCount === 5 && fl === 1);
       ctx.strokeStyle = rgba(isLit ? rimTone : deepShade, isLit ? (pw >= 22 ? 0.3 : 0.25) : 0.17);

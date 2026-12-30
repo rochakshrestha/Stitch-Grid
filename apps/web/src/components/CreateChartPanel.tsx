@@ -227,6 +227,7 @@ function ImageImportPanel({ crafts }: { crafts: CraftDef[] }) {
       submitLabel="Create chart"
       pending={pending}
       error={error}
+      onClearError={() => setError(null)}
       onSubmit={submit}
     />
   );

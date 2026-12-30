@@ -20,6 +20,8 @@ function StandaloneGarmentPage() {
     queryKey: ['garment-project', garmentId],
     queryFn: () => api.getGarment(garmentId),
   });
+  const versionRef = useRef<number>(1);
+  const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
 
   if (garmentQuery.isPending) {
     return (
@@ -49,9 +51,7 @@ function StandaloneGarmentPage() {
   }
 
   const record = garmentQuery.data;
-  const versionRef = useRef<number>(record.version);
   versionRef.current = record.version;
-  const saveQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const persistGarment = (patch: { title?: string; state?: import('@/lib/api').GarmentLayoutState }) => {
     const run = async () => {
       const updated = await api.updateGarment(garmentId, patch, versionRef.current);

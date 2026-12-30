@@ -1,7 +1,7 @@
 import { createApi } from './app.ts';
 
 const port = Number(process.env.PORT ?? (process.env.NODE_ENV === 'production' ? 3000 : 3001));
-const { app } = createApi();
+const { app } = createApi({ inviteCode: '' });
 
 app.listen({ port, hostname: '0.0.0.0' });
 

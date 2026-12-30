@@ -14,6 +14,8 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   analyzeImage,
@@ -43,10 +45,12 @@ import {
   resizeCrop,
   type CropHandle,
 } from '@/lib/crop-interaction';
+import { readImageDimensions } from '@/lib/imageDimensions';
 import { CRAFT_META, cn } from '@/lib/utils';
 
 const PART_COLORS = ['#0f766e', '#e07a5f', '#7c3aed', '#b45309', '#0369a1', '#be123c', '#4d7c0f', '#a21caf'];
 const MAX_ANALYSIS_SIDE = 2000;
+const MAX_FILE_BYTES = 30 * 1024 * 1024;
 
 function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
@@ -57,6 +61,13 @@ function round2(n: number): number {
 }
 
 async function fileToRgba(file: File): Promise<RgbaImage> {
+  if (file.size > MAX_FILE_BYTES) {
+    throw new Error('Image file is too large (maximum 30 MB).');
+  }
+  const dimensions = await readImageDimensions(file);
+  if (dimensions && dimensions.width * dimensions.height > 40_000_000) {
+    throw new Error('Image dimensions are too large (maximum 40 megapixels).');
+  }
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(file);
@@ -179,20 +190,48 @@ function NumIn({
   integer?: boolean;
   suffix?: string;
 }) {
+  const formatVal = (v: number) => (Number.isFinite(v) ? (integer ? String(Math.round(v)) : String(round2(v))) : '');
+  const [text, setText] = useState(() => formatVal(value));
+  const focusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!focusedRef.current) setText(formatVal(value));
+  }, [value, integer]);
+
+  const commit = (raw: string): number | null => {
+    if (raw.trim() === '') return null;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return null;
+    const next = integer ? Math.round(clamp(n, min, max)) : clamp(n, min, max);
+    onChange(next);
+    return next;
+  };
+
   return (
     <label className="block">
       <span className="mb-1 block text-[10.5px] font-semibold tracking-wide text-ink-soft uppercase">{label}</span>
       <span className="relative flex items-center">
         <input
           type="number"
-          value={Number.isFinite(value) ? (integer ? Math.round(value) : round2(value)) : ''}
+          value={text}
           min={min}
           max={max}
           step={step}
+          onFocus={(e) => {
+            focusedRef.current = true;
+            e.currentTarget.select();
+          }}
+          onBlur={(e) => {
+            focusedRef.current = false;
+            const committed = commit(e.target.value);
+            setText(formatVal(committed ?? value));
+          }}
           onChange={(e) => {
-            const n = Number(e.target.value);
-            if (e.target.value === '' || !Number.isFinite(n)) return;
-            onChange(integer ? Math.round(clamp(n, min, max)) : clamp(n, min, max));
+            setText(e.target.value);
+            commit(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') e.currentTarget.blur();
           }}
           className="input appearance-none px-2 py-1 pr-6 text-[12px] font-semibold tabular-nums [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
         />
@@ -255,6 +294,9 @@ export function ProjectImportStudio({ crafts }: { crafts: CraftDef[] }) {
   const [fileName, setFileName] = useState('');
   const [loadingFile, setLoadingFile] = useState(false);
   const [draggingFile, setDraggingFile] = useState(false);
+  const dragDepthRef = useRef(0);
+  const loadSeqRef = useRef(0);
+  const [sourceZoom, setSourceZoom] = useState(1);
   const [fileError, setFileError] = useState<string | null>(null);
 
   const [maxColors, setMaxColors] = useState(12);
@@ -305,18 +347,24 @@ export function ProjectImportStudio({ crafts }: { crafts: CraftDef[] }) {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [detecting, setDetecting] = useState(false);
 
-  const runAutoDetect = useCallback((img: RgbaImage) => {
+  const runAutoDetect = useCallback((img: RgbaImage, seq?: number) => {
     setDetecting(true);
     // Defer one frame so the loading state paints before synchronous detection runs.
     window.setTimeout(() => {
+      if (seq !== undefined && loadSeqRef.current !== seq) return;
       try {
         const next = partsFromProposals(img);
+        if (seq !== undefined && loadSeqRef.current !== seq) return;
         setParts(next);
         setSelectedKey(next[0]?.key ?? null);
       } catch (err) {
-        setFileError(err instanceof Error ? err.message : 'Could not detect parts.');
+        if (seq === undefined || loadSeqRef.current === seq) {
+          setFileError(err instanceof Error ? err.message : 'Could not detect parts.');
+        }
       } finally {
-        setDetecting(false);
+        if (seq === undefined || loadSeqRef.current === seq) {
+          setDetecting(false);
+        }
       }
     }, 20);
   }, []);
@@ -325,24 +373,79 @@ export function ProjectImportStudio({ crafts }: { crafts: CraftDef[] }) {
     async (file: File) => {
       setFileError(null);
       setSubmitError(null);
-      if (!/^image\//.test(file.type) && !/\.(png|jpe?g|webp|gif|bmp|tiff?)$/i.test(file.name)) {
-        setFileError('Choose an image file (PNG, JPG, WebP…).');
+      if (!/^image\//.test(file.type) && !/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(file.name)) {
+        setFileError('Choose an image file (PNG, JPG, WebP, GIF, BMP).');
         return;
       }
+      if (file.size > MAX_FILE_BYTES) {
+        setFileError('Image file is too large (maximum 30 MB).');
+        return;
+      }
+      const seq = ++loadSeqRef.current;
       setLoadingFile(true);
       try {
         const img = await fileToRgba(file);
+        if (loadSeqRef.current !== seq) return;
         setSource(img);
-        setFileName(file.name);
-        runAutoDetect(img);
+        setFileName(file.name || 'pasted-image.png');
+        setSourceZoom(1);
+        runAutoDetect(img, seq);
       } catch (err) {
-        setFileError(err instanceof Error ? err.message : 'Could not read that image.');
+        if (loadSeqRef.current === seq) {
+          setFileError(err instanceof Error ? err.message : 'Could not read that image.');
+        }
       } finally {
-        setLoadingFile(false);
+        if (loadSeqRef.current === seq) {
+          setLoadingFile(false);
+        }
       }
     },
     [runAutoDetect],
   );
+
+  const clearSource = useCallback(() => {
+    loadSeqRef.current += 1;
+    dragRef.current = null;
+    setLoadingFile(false);
+    setDetecting(false);
+    setSource(null);
+    setFileName('');
+    setParts([]);
+    setSelectedKey(null);
+    setSourceZoom(1);
+    setFileError(null);
+    setSubmitError(null);
+    updateDragRect(null);
+    updateDragTargetKey(null);
+  }, []);
+
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const files = e.clipboardData?.files;
+      if (files && files.length > 0) {
+        const imgFile = Array.from(files).find((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(f.name));
+        if (imgFile) {
+          e.preventDefault();
+          void loadFile(imgFile);
+          return;
+        }
+      }
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const blob = item.getAsFile();
+          if (blob) {
+            e.preventDefault();
+            void loadFile(blob);
+            return;
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [loadFile]);
 
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -350,8 +453,33 @@ export function ProjectImportStudio({ crafts }: { crafts: CraftDef[] }) {
     e.target.value = '';
   };
 
+  const hasDraggedFiles = (e: DragEvent<HTMLElement>) => Array.from(e.dataTransfer.types ?? []).includes('Files');
+
+  const handleDragEnter = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setDraggingFile(true);
+  };
+
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e)) return;
+    e.preventDefault();
+    if (!draggingFile) setDraggingFile(true);
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    if (!hasDraggedFiles(e)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0 || !e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      dragDepthRef.current = 0;
+      setDraggingFile(false);
+    }
+  };
+
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
+    dragDepthRef.current = 0;
     setDraggingFile(false);
     const file = e.dataTransfer.files?.[0];
     if (file) void loadFile(file);
@@ -675,7 +803,22 @@ export function ProjectImportStudio({ crafts }: { crafts: CraftDef[] }) {
   const shownError = fileError ?? submitError;
 
   return (
-    <div className="p-5 sm:p-7">
+    <div
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className="relative p-5 sm:p-7"
+    >
+      {source && draggingFile && (
+        <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-teal bg-cream/85 backdrop-blur-[2px]">
+          <div className="flex flex-col items-center gap-2 rounded-2xl border border-teal/40 bg-white px-6 py-4 shadow-pop">
+            <Upload className="h-6 w-6 text-teal" />
+            <span className="text-sm font-semibold text-ink">Drop image to replace</span>
+          </div>
+        </div>
+      )}
+
       {/* Project meta */}
       <div className="mb-4 grid gap-3 border-b border-line pb-4 md:grid-cols-[1.1fr_1fr]">
         <div>
@@ -721,19 +864,13 @@ export function ProjectImportStudio({ crafts }: { crafts: CraftDef[] }) {
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/tiff"
+        accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif"
         className="hidden"
         onChange={handleFileInput}
       />
 
       {!source ? (
         <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDraggingFile(true);
-          }}
-          onDragLeave={() => setDraggingFile(false)}
-          onDrop={handleDrop}
           className={cn(
             'flex min-h-[340px] flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-10 text-center transition',
             draggingFile ? 'border-teal bg-teal-soft/60' : 'border-line-strong bg-paper/50 hover:border-ink/30 hover:bg-white/60',
@@ -751,14 +888,14 @@ export function ProjectImportStudio({ crafts }: { crafts: CraftDef[] }) {
               </span>
               <h3 className="mt-4 font-display text-xl font-semibold">Drop a multi-part mockup here</h3>
               <p className="mt-1 max-w-md text-[13px] leading-relaxed text-ink-soft">
-                For images that stack different stitch gauges — like a 50-column cap body above an 80-column cuff. StitchGrid proposes a
-                separate chart for each band, and you review the crop boxes, labels and grids before creating one project.
+                For images that stack different stitch gauges — like a 50-column cap body above an 80-column cuff. Drop or paste (⌘/Ctrl+V) a mockup,
+                and StitchGrid proposes a separate chart for each band.
               </p>
               <button type="button" onClick={() => fileInputRef.current?.click()} className="btn btn-primary mt-4 px-4 py-2.5 text-[13px]">
                 <ImageIcon className="h-4 w-4" />
                 Choose image
               </button>
-              <p className="mt-3 text-[11px] text-ink-soft/75">Stays on this machine · detected parts are confirmed by you</p>
+              <p className="mt-3 text-[11px] text-ink-soft/75">Stays on this machine · max ~30 MB · detected parts are confirmed by you</p>
             </>
           )}
         </div>
@@ -779,6 +916,34 @@ export function ProjectImportStudio({ crafts }: { crafts: CraftDef[] }) {
                 <span>{parts.length} parts</span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-1 rounded-full border border-line bg-paper/70 px-1 py-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setSourceZoom((z) => Math.max(1, Math.round((z - 0.5) * 10) / 10))}
+                    disabled={sourceZoom <= 1}
+                    className="flex h-6 w-6 items-center justify-center rounded-full text-ink-soft transition hover:bg-white hover:text-ink disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                    aria-label="Zoom out mockup"
+                  >
+                    <ZoomOut className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSourceZoom(1)}
+                    className="min-w-[38px] rounded-full px-1 text-[10.5px] font-semibold text-ink tabular-nums hover:bg-white cursor-pointer"
+                    title="Reset zoom to fit"
+                  >
+                    {sourceZoom === 1 ? 'Fit' : `${Math.round(sourceZoom * 100)}%`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSourceZoom((z) => Math.min(4, Math.round((z + 0.5) * 10) / 10))}
+                    disabled={sourceZoom >= 4}
+                    className="flex h-6 w-6 items-center justify-center rounded-full text-ink-soft transition hover:bg-white hover:text-ink disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                    aria-label="Zoom in mockup"
+                  >
+                    <ZoomIn className="h-3.5 w-3.5" />
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={() => runAutoDetect(source)}
@@ -790,12 +955,21 @@ export function ProjectImportStudio({ crafts }: { crafts: CraftDef[] }) {
                 </button>
                 <button type="button" onClick={() => fileInputRef.current?.click()} className="btn btn-outline px-3 py-1.5 text-[12px]">
                   <RefreshCw className="h-3.5 w-3.5" />
-                  Replace image
+                  Replace
+                </button>
+                <button
+                  type="button"
+                  onClick={clearSource}
+                  className="btn btn-outline px-2.5 py-1.5 text-[12px] hover:border-coral/50 hover:text-coral-dark"
+                  title="Clear current image and return to upload"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Clear
                 </button>
               </div>
             </div>
 
-            <div className="overflow-hidden rounded-2xl border border-line bg-[#1a2426] p-1.5 shadow-soft">
+            <div className={cn('thin-scroll rounded-2xl border border-line bg-[#1a2426] p-1.5 shadow-soft', sourceZoom === 1 ? 'overflow-hidden' : 'max-h-[72vh] overflow-auto')}>
               <canvas
                 ref={overlayCanvasRef}
                 onPointerDown={onOverlayPointerDown}
@@ -805,7 +979,15 @@ export function ProjectImportStudio({ crafts }: { crafts: CraftDef[] }) {
                 onPointerLeave={(e) => {
                   if (!dragRef.current) e.currentTarget.style.cursor = 'crosshair';
                 }}
-                className="mx-auto block h-auto max-h-[72vh] w-auto max-w-full cursor-crosshair touch-none rounded-xl select-none"
+                style={
+                  sourceZoom > 1
+                    ? { width: `${sourceZoom * 100}%`, imageRendering: sourceZoom >= 2 ? 'pixelated' : 'auto' }
+                    : undefined
+                }
+                className={cn(
+                  'mx-auto block h-auto cursor-crosshair touch-none rounded-xl select-none',
+                  sourceZoom === 1 ? 'max-h-[72vh] w-auto max-w-full' : 'max-w-none',
+                )}
                 aria-label="Mockup with proposed part boxes — drag a box to move it, drag its handles to resize, or drag empty image to add a new part"
               />
             </div>
