@@ -1,9 +1,10 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { Outlet, createRootRoute } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { AuthContext } from '@/lib/auth';
 import { AuthGate } from '@/components/AuthGate';
+import { LandingHomeView } from '@/components/LandingHomeView';
 import { InstantTooltipProvider } from '@/components/InstantTooltip';
 import { api, type AuthMe, type AuthUser } from '@/lib/api';
 
@@ -14,6 +15,11 @@ export const Route = createRootRoute({
 
 function RootLayout() {
   const queryClient = useQueryClient();
+  const [showAuth, setShowAuth] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return Boolean(params.get('resetToken')?.trim() || params.get('auth') === '1');
+  });
   const meQuery = useQuery({
     queryKey: ['auth', 'me'],
     queryFn: api.me,
@@ -94,12 +100,24 @@ function RootLayout() {
   const passwordResetEmailEnabled = meQuery.data?.passwordResetEmailEnabled ?? false;
 
   if (authEnabled && !meQuery.data?.user) {
+    if (!showAuth) {
+      return (
+        <LandingHomeView
+          mode="public"
+          onSignIn={() => setShowAuth(true)}
+          onNewGarment={() => setShowAuth(true)}
+          onNewChart={() => setShowAuth(true)}
+        />
+      );
+    }
     return (
       <AuthGate
         allowSignup={allowSignup}
         inviteRequired={inviteRequired}
         passwordResetEmailEnabled={passwordResetEmailEnabled}
+        onBackToHome={() => setShowAuth(false)}
         onAuthenticated={(authenticatedUser) => {
+          setShowAuth(false);
           queryClient.setQueryData<AuthMe>(['auth', 'me'], {
             authEnabled: true,
             allowSignup,

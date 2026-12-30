@@ -17,10 +17,12 @@ export function QuickCreateChartPanel({
   crafts,
   defaultCraft = 'knitting',
   currentPalette,
+  onCreated,
 }: {
   crafts: CraftDef[];
   defaultCraft?: CraftId;
   currentPalette?: PaletteColor[];
+  onCreated?: () => void;
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -58,6 +60,7 @@ export function QuickCreateChartPanel({
       setError(null);
       setTitle('');
       touchedCraftRef.current = false;
+      onCreated?.();
       void queryClient.invalidateQueries({ queryKey: ['charts'] });
       void navigate({ to: '/charts/$chartId', params: { chartId: created.id } });
     },

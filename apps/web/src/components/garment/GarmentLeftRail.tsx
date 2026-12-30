@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   FlipHorizontal2,
@@ -49,7 +50,6 @@ import {
   MITTEN_CONSTRUCTION_OPTIONS,
   MITTEN_SIZE_PRESETS,
   defaultMittenOptionsForConstruction,
-  loadPanelPrefs,
   resolveMittenFingers,
   savePanelPrefs,
   type BaseYarnSwatch,
@@ -61,6 +61,7 @@ import {
   type YarnWeightEstimate,
 } from '@/lib/garmentPrefs';
 import { formatMotifScaleDelta } from '@/components/garment/GarmentGridCanvas';
+import { SmoothCollapse } from '@/components/SmoothCollapse';
 import { api, renderUrl, type GaugePresetRecord } from '@/lib/api';
 import {
   DEFAULT_GAUGE_PRESETS,
@@ -90,6 +91,7 @@ interface GarmentLeftRailProps {
   onDeleteMotif: (id: string) => void;
   onReorderMotif: (id: string, dir: 'up' | 'down') => void;
   onEditMotif: (id: string) => void;
+  onOpenMotifInChart?: (id: string) => void;
   hasPrimaryChart?: boolean;
   garmentColors?: string[];
   onSwapGarmentColor?: (fromHex: string, toHex: string) => void;
@@ -109,6 +111,7 @@ interface GarmentLeftRailProps {
   onChangeBrimColor?: (next: string | null) => void;
   onChangeBeaniePom?: (next: boolean | null) => void;
   onChangeNeedleSizeMm?: (next: number | null) => void;
+  width?: number;
 }
 
 const PRESET_ZONES: Array<{ id: GarmentPresetZone; label: string }> = [
@@ -173,11 +176,12 @@ function AccordionHeading({
       </span>
       <span className="flex shrink-0 items-center gap-1.5">
         {open && <span className="text-[9.5px] font-semibold tracking-[0.04em] text-[#22736c] uppercase">Editing</span>}
-        {open ? (
-          <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#22736c]" />
-        ) : (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8c95a3]" />
-        )}
+        <ChevronDown
+          className={cn(
+            'h-3.5 w-3.5 shrink-0 transition-transform duration-220 ease-[cubic-bezier(0.22,1,0.36,1)]',
+            open ? 'rotate-180 text-[#22736c]' : 'text-[#8c95a3]',
+          )}
+        />
       </span>
     </button>
   );
@@ -310,6 +314,7 @@ export function GarmentLeftRail({
   onDeleteMotif,
   onReorderMotif,
   onEditMotif,
+  onOpenMotifInChart,
   hasPrimaryChart = true,
   garmentColors = [],
   onSwapGarmentColor,
@@ -329,17 +334,17 @@ export function GarmentLeftRail({
   onChangeBrimColor,
   onChangeBeaniePom,
   onChangeNeedleSizeMm,
+  width = 344,
 }: GarmentLeftRailProps) {
   const queryClient = useQueryClient();
 
-  // Accordion states persisted as user preferences
-  const [initialPanels] = useState(() => loadPanelPrefs());
-  const [openSize, setOpenSize] = useState(initialPanels.leftSize);
-  const [openDetails, setOpenDetails] = useState(initialPanels.leftDetails);
-  const [openGauge, setOpenGauge] = useState(initialPanels.leftGauge);
-  const [openPresets, setOpenPresets] = useState(initialPanels.leftPresets);
-  const [openMotifs, setOpenMotifs] = useState(initialPanels.leftMotifs);
-  const [openStripes, setOpenStripes] = useState(initialPanels.leftStripes);
+  // All accordions start closed on open (whether opened directly or from Chart Maker)
+  const [openSize, setOpenSize] = useState(false);
+  const [openDetails, setOpenDetails] = useState(false);
+  const [openGauge, setOpenGauge] = useState(false);
+  const [openPresets, setOpenPresets] = useState(false);
+  const [openMotifs, setOpenMotifs] = useState(false);
+  const [openStripes, setOpenStripes] = useState(false);
 
   const toggleGauge = () => setOpenGauge((v) => { const n = !v; savePanelPrefs({ leftGauge: n }); return n; });
   const toggleSize = () => setOpenSize((v) => { const n = !v; savePanelPrefs({ leftSize: n }); return n; });
@@ -358,6 +363,7 @@ export function GarmentLeftRail({
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerQuery, setPickerQuery] = useState('');
+  const [openMotifMore, setOpenMotifMore] = useState<Record<string, boolean>>({});
 
   // Saved nicknamed gauge presets synced with SQLite via API
   const presetsQuery = useQuery({
@@ -725,18 +731,19 @@ export function GarmentLeftRail({
 
   return (
     <aside
-      className="thin-scroll flex h-full w-full shrink-0 flex-col overflow-y-auto border-r border-[#e4e7ec] bg-white lg:w-[344px]"
+      style={{ '--rail-w': `${width}px` } as CSSProperties}
+      className="thin-scroll flex h-full w-full shrink-0 flex-col overflow-x-hidden overflow-y-auto border-r border-[#e4e7ec] bg-white lg:[width:var(--rail-w)]"
       aria-label="Garment setup and motifs"
     >
       {/* 1. Yarn Gauge (with Needle size, Swatch Weight & collapsed Saved Presets) */}
-      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors', openGauge ? 'border-l-[#22736c]' : 'border-l-transparent')}>
+      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors duration-200', openGauge ? 'border-l-[#22736c]' : 'border-l-transparent')}>
         <AccordionHeading
           title="Yarn gauge"
           open={openGauge}
           onToggle={toggleGauge}
           meta={gaugeMeta}
         />
-        {openGauge && (
+        <SmoothCollapse open={openGauge}>
           <div className="space-y-3 bg-[#f3f9f8] px-4 pb-4 pt-2">
             {hasGridOverride && (
               <div className="flex items-start justify-between gap-2 rounded-lg border border-[#f0d3a8] bg-[#fff8ec] px-2.5 py-2 text-[10.5px] leading-snug text-[#7c3f0c]">
@@ -903,10 +910,15 @@ export function GarmentLeftRail({
                   <span>Saved presets</span>
                   <span className="text-[10.5px] font-medium text-[#8c95a3] tabular-nums">{gaugePresets.length}</span>
                 </span>
-                {openPresets ? <ChevronUp className="h-3.5 w-3.5 text-[#22736c]" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                <ChevronDown
+                  className={cn(
+                    'h-3.5 w-3.5 shrink-0 transition-transform duration-220 ease-[cubic-bezier(0.22,1,0.36,1)]',
+                    openPresets && 'rotate-180 text-[#22736c]',
+                  )}
+                />
               </button>
 
-              {openPresets && (
+              <SmoothCollapse open={openPresets}>
                 <div className="mt-2.5 space-y-2">
                   <div className="flex items-center justify-end gap-2">
                     {gaugePresets.length === 0 && !presetsQuery.isPending && (
@@ -1120,21 +1132,21 @@ export function GarmentLeftRail({
                     </div>
                   )}
                 </div>
-              )}
+              </SmoothCollapse>
             </div>
           </div>
-        )}
+        </SmoothCollapse>
       </section>
 
       {/* 2. Garment & Size */}
-      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors', openSize ? 'border-l-[#22736c]' : 'border-l-transparent')}>
+      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors duration-200', openSize ? 'border-l-[#22736c]' : 'border-l-transparent')}>
         <AccordionHeading
           title="Garment & size"
           open={openSize}
           onToggle={toggleSize}
           meta={sizeMeta}
         />
-        {openSize && (
+        <SmoothCollapse open={openSize}>
           <div className="space-y-3 bg-[#f3f9f8] px-4 pb-4 pt-2">
             {/* Wrap horizontally around tube toggle at top of Garment & size */}
             <div className="space-y-1.5 rounded-lg border border-[#d6e4e1] bg-white px-2.5 py-2">
@@ -1542,9 +1554,14 @@ export function GarmentLeftRail({
                   <span className="whitespace-nowrap">Rib, guides &amp; checks</span>
                   <span className="truncate text-[10px] font-medium text-[#8c95a3] tabular-nums">{ribDetailsMeta}</span>
                 </span>
-                {openDetails ? <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#22736c]" /> : <ChevronDown className="h-3.5 w-3.5 shrink-0" />}
+                <ChevronDown
+                  className={cn(
+                    'h-3.5 w-3.5 shrink-0 transition-transform duration-220 ease-[cubic-bezier(0.22,1,0.36,1)]',
+                    openDetails && 'rotate-180 text-[#22736c]',
+                  )}
+                />
               </button>
-              {openDetails && (
+              <SmoothCollapse open={openDetails}>
                 <div className="mt-2.5 space-y-2.5">
                   <div className="grid grid-cols-2 gap-2">
                     <label className="block">
@@ -2031,21 +2048,21 @@ export function GarmentLeftRail({
                     />
                   </div>
                 </div>
-              )}
+              </SmoothCollapse>
             </div>
           </div>
-        )}
+        </SmoothCollapse>
       </section>
 
       {/* 3. Motifs — with inline Adjust editor directly inside the selected motif row */}
-      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors', openMotifs ? 'border-l-[#22736c]' : 'border-l-transparent')}>
+      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors duration-200', openMotifs ? 'border-l-[#22736c]' : 'border-l-transparent')}>
         <AccordionHeading
           title="Motifs"
           open={openMotifs}
           onToggle={toggleMotifs}
           meta={motifsMeta}
         />
-        {openMotifs && (
+        <SmoothCollapse open={openMotifs}>
           <div className="space-y-2.5 bg-[#f3f9f8] px-4 pb-4 pt-2">
             <div className="flex gap-1.5">
               {hasPrimaryChart && (
@@ -2151,11 +2168,22 @@ export function GarmentLeftRail({
                             type="button"
                             onClick={() => onEditMotif(m.id)}
                             className={cn(ICON_BTN_CLASS, 'h-6 w-6 text-[#22736c] hover:bg-[#e1efed] hover:text-[#1b5c56]')}
-                            title="Quick-edit motif pixels"
+                            title="Quick-edit motif pixels (E)"
                             aria-label={`Quick edit ${m.label}`}
                           >
                             <Pencil className="h-3 w-3" />
                           </button>
+                          {onOpenMotifInChart && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenMotifInChart(m.id)}
+                              className={cn(ICON_BTN_CLASS, 'h-6 w-6 text-[#475467] hover:bg-[#e1efed] hover:text-[#1b5c56]')}
+                              title="Open motif in Chart Editor (⇧E)"
+                              aria-label={`Open ${m.label} in Chart Editor`}
+                            >
+                              <ExternalLink className="h-3 w-3" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onUpdateMotif(m.id, { visible: !m.visible })}
@@ -2226,9 +2254,9 @@ export function GarmentLeftRail({
                             </div>
                           </div>
 
-                          {/* Label + Edit pixels */}
-                          <div className="flex items-end gap-1.5">
-                            <label className="min-w-0 flex-1">
+                          {/* Name + Quick edit / Full chart editor */}
+                          <div className="space-y-2">
+                            <label className="block">
                               <span className="mb-1 block text-[10.5px] font-medium text-[#667085]">Name</span>
                               <input
                                 type="text"
@@ -2240,14 +2268,26 @@ export function GarmentLeftRail({
                                 placeholder="Motif name"
                               />
                             </label>
-                            <button
-                              type="button"
-                              onClick={() => onEditMotif(m.id)}
-                              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#dce1e8] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#161e24] transition hover:border-[#22736c] hover:text-[#1b5c56] whitespace-nowrap"
-                              title="Edit source motif pixels in a popup"
-                            >
-                              <Pencil className="h-3 w-3 text-[#22736c]" /> Edit pixels
-                            </button>
+                            <div className={cn('grid gap-1.5', onOpenMotifInChart ? 'grid-cols-2' : 'grid-cols-1')}>
+                              <button
+                                type="button"
+                                onClick={() => onEditMotif(m.id)}
+                                className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#dce1e8] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#161e24] transition hover:border-[#22736c] hover:text-[#1b5c56] whitespace-nowrap"
+                                title="Quick-edit motif pixels in a popup (E)"
+                              >
+                                <Pencil className="h-3 w-3 text-[#22736c]" /> Quick edit
+                              </button>
+                              {onOpenMotifInChart && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenMotifInChart(m.id)}
+                                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#22736c]/35 bg-[#e6f2f0] px-2.5 py-1.5 text-[11px] font-semibold text-[#143733] transition hover:border-[#22736c] hover:bg-[#d8ece9] whitespace-nowrap"
+                                  title="Jump to full Chart Editor to edit layers, shapes & size (⇧E)"
+                                >
+                                  <ExternalLink className="h-3 w-3 text-[#22736c]" /> Edit in chart
+                                </button>
+                              )}
+                            </div>
                           </div>
 
                           {/* Preset Zones */}
@@ -2463,29 +2503,67 @@ export function GarmentLeftRail({
                             />
                           </div>
 
-                          {/* Tile / Horizontal Repeat */}
-                          <div className="grid grid-cols-2 gap-2">
-                            <NumberInput
-                              label="Repeat"
-                              value={m.repeatX}
-                              min={1}
-                              max={24}
-                              suffix="×"
-                              disabled={m.locked}
-                              onChange={(v) => onUpdateMotif(m.id, { repeatX: Math.round(v), presetZone: 'custom' })}
-                            />
-                            <NumberInput
-                              label="Gap"
-                              value={m.gapCols}
-                              min={0}
-                              max={60}
-                              suffix="st"
-                              disabled={m.locked}
-                              onChange={(v) => onUpdateMotif(m.id, { gapCols: Math.round(v) })}
-                            />
-                          </div>
-                          {/* Non-destructive per-motif color replace */}
-                          {src && src.palette.length > 0 && (() => {
+                          {/* Progressive disclosure: Repeat / Gap & Color replace */}
+                          {(() => {
+                            const hasCustomColors = Object.keys(m.colorMap ?? {}).length > 0;
+                            const hasRepeat = m.repeatX > 1;
+                            const moreCount = (hasRepeat ? 1 : 0) + (hasCustomColors ? 1 : 0);
+                            const isMoreOpen = Boolean(openMotifMore[m.id]);
+                            const metaSummary = [
+                              hasRepeat ? `×${m.repeatX}` : null,
+                              hasCustomColors ? `${Object.keys(m.colorMap ?? {}).length} swapped` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ');
+                            return (
+                              <div className="border-t border-[#e4e7ec] pt-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setOpenMotifMore((prev) => ({ ...prev, [m.id]: !prev[m.id] }))
+                                  }
+                                  aria-expanded={isMoreOpen}
+                                  className="flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-[11px] font-semibold text-[#475467] transition hover:bg-[#f2f4f7] hover:text-[#161e24]"
+                                >
+                                  <span className="flex items-center gap-1.5">
+                                    <span>More options</span>
+                                    {moreCount > 0 && !isMoreOpen && (
+                                      <span className="text-[10px] font-medium text-[#22736c] tabular-nums">
+                                        · {metaSummary}
+                                      </span>
+                                    )}
+                                  </span>
+                                  {isMoreOpen ? (
+                                    <ChevronUp className="h-3.5 w-3.5 text-[#22736c]" />
+                                  ) : (
+                                    <ChevronDown className="h-3.5 w-3.5 text-[#8c95a3]" />
+                                  )}
+                                </button>
+                                {isMoreOpen && (
+                                  <div className="mt-2 space-y-2.5">
+                                    {/* Tile / Horizontal Repeat */}
+                                    <div className="grid grid-cols-2 gap-2">
+                                      <NumberInput
+                                        label="Repeat"
+                                        value={m.repeatX}
+                                        min={1}
+                                        max={24}
+                                        suffix="×"
+                                        disabled={m.locked}
+                                        onChange={(v) => onUpdateMotif(m.id, { repeatX: Math.round(v), presetZone: 'custom' })}
+                                      />
+                                      <NumberInput
+                                        label="Gap"
+                                        value={m.gapCols}
+                                        min={0}
+                                        max={60}
+                                        suffix="st"
+                                        disabled={m.locked}
+                                        onChange={(v) => onUpdateMotif(m.id, { gapCols: Math.round(v) })}
+                                      />
+                                    </div>
+                                    {/* Non-destructive per-motif color replace */}
+                                    {src && src.palette.length > 0 && (() => {
                             const cmap = m.colorMap ?? {};
                             const hasOverrides = Object.keys(cmap).length > 0;
                             const uniqueSrcColors = Array.from(
@@ -2592,6 +2670,11 @@ export function GarmentLeftRail({
                               </div>
                             );
                           })()}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
                       )}
                     </div>
@@ -2600,18 +2683,18 @@ export function GarmentLeftRail({
               </div>
             )}
           </div>
-        )}
+        </SmoothCollapse>
       </section>
 
       {/* 4. Colors — whole-garment color swap, mitten part colors, cuff & row fill bands */}
-      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors', openStripes ? 'border-l-[#22736c]' : 'border-l-transparent')}>
+      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors duration-200', openStripes ? 'border-l-[#22736c]' : 'border-l-transparent')}>
         <AccordionHeading
           title="Colors"
           open={openStripes}
           onToggle={toggleStripes}
           meta={stripesMeta}
         />
-        {openStripes && (
+        <SmoothCollapse open={openStripes}>
           <div className="space-y-3.5 bg-[#f3f9f8] px-4 pb-4 pt-2">
             {/* Base color yarn swatches (sets the garment background color) */}
             <div className="space-y-2">
@@ -3056,7 +3139,7 @@ export function GarmentLeftRail({
               </div>
             )}
           </div>
-        )}
+        </SmoothCollapse>
       </section>
 
       {/* Library chart picker modal */}

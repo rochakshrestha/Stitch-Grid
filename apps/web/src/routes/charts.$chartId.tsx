@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
@@ -12,6 +12,7 @@ import {
   Braces,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ClipboardPaste,
   ClipboardPlus,
   Columns3,
@@ -44,6 +45,7 @@ import {
   MousePointer2,
   Move,
   PaintBucket,
+  PanelLeft,
   PanelRight,
   Pencil,
   Pipette,
@@ -110,10 +112,12 @@ import type { ImportedImagePayload } from '@/components/ImageImportStudio';
 import { ExportDialog } from '@/components/editor/ExportDialog';
 import { RepeatDialog } from '@/components/editor/RepeatDialog';
 import { EditorViewMenu } from '@/components/editor/EditorViewMenu';
+import { SpringPopover } from '@/components/SpringPopover';
 import { loadEditorViewOptions, saveEditorViewOptions, type EditorViewOptions } from '@/lib/editor-view';
 import { formatFinishedSize } from '@/lib/gauge';
 import { KnitPreviewModal } from '@/components/editor/KnitPreviewModal';
 import { ShortcutsHelpDialog } from '@/components/ShortcutsHelpDialog';
+import { ResizeHandle } from '@/components/ResizeHandle';
 import type { Garment } from '@/components/editor/KnitwearSvg';
 import {
   cellsOfColorIds,
@@ -147,6 +151,14 @@ import { CRAFT_META, cn, copyText } from '@/lib/utils';
 import { clampCellSize, zoomCellSizeByWheel } from '@/lib/zoom';
 
 export const Route = createFileRoute('/charts/$chartId')({
+  validateSearch: (search: Record<string, unknown>): { returnTo?: string } => {
+    const raw = typeof search.returnTo === 'string' ? search.returnTo : '';
+    const safe =
+      (raw.startsWith('/garment/') || raw.startsWith('/garments/')) && !raw.includes('..')
+        ? raw
+        : undefined;
+    return safe ? { returnTo: safe } : {};
+  },
   component: EditorPage,
 });
 
@@ -262,6 +274,7 @@ interface Toast {
 
 function EditorPage() {
   const { chartId } = Route.useParams();
+  const { returnTo } = Route.useSearch();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const chartQuery = useQuery({
@@ -293,6 +306,24 @@ function EditorPage() {
       return true;
     }
   });
+  const [panelWidth, setPanelWidth] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('stitchgrid:editor-panel-width'));
+      if (Number.isFinite(saved) && saved >= 240 && saved <= 480) return Math.round(saved);
+    } catch {
+      /* ignore */
+    }
+    return 300;
+  });
+  const [draggingPanel, setDraggingPanel] = useState(false);
+  const updatePanelWidth = useCallback((w: number) => {
+    setPanelWidth(w);
+    try {
+      window.localStorage.setItem('stitchgrid:editor-panel-width', String(w));
+    } catch {
+      /* ignore */
+    }
+  }, []);
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [checkOpen, setCheckOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -301,6 +332,25 @@ function EditorPage() {
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [arrangeOpen, setArrangeOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [studioMoreOpen, setStudioMoreOpen] = useState(false);
+  const [showToolLabels, setShowToolLabels] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('stitchgrid:editor-tool-labels') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleToolLabels = useCallback(() => {
+    setShowToolLabels((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('stitchgrid:editor-tool-labels', next ? '1' : '0');
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
   const [symmetry, setSymmetry] = useState<SymmetryMode>({ horizontal: false, vertical: false });
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; cell: { row: number; col: number } | null } | null>(null);
   const [resizeOpen, setResizeOpen] = useState(false);
@@ -308,6 +358,7 @@ function EditorPage() {
   const [repeatOpen, setRepeatOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [newChartOpen, setNewChartOpen] = useState(false);
   const [spaceHeld, setSpaceHeld] = useState(false);
   const [panning, setPanning] = useState(false);
   const [pinching, setPinching] = useState(false);
@@ -2132,9 +2183,31 @@ function EditorPage() {
     if (next) setSelectedColorId(next.id);
   };
 
+  const openOrReturnGarment = useCallback(() => {
+    if (returnTo) {
+      void navigate({ to: returnTo });
+    } else {
+      void navigate({ to: '/garment/$chartId', params: { chartId: docRef.current?.id ?? chartId } });
+    }
+  }, [navigate, returnTo, chartId]);
+
   // Keyboard shortcuts
   useHotkeys(
     [
+      {
+        hotkey: 'Mod+S',
+        callback: (e) => {
+          e.preventDefault();
+          notify(saving ? 'Saving changes…' : 'All changes saved.', 'success');
+        },
+      },
+      {
+        hotkey: 'Mod+Shift+G',
+        callback: (e) => {
+          e.preventDefault();
+          openOrReturnGarment();
+        },
+      },
       {
         hotkey: 'Mod+Z',
         callback: (e) => {
@@ -2197,6 +2270,7 @@ function EditorPage() {
           setArrangeOpen(false);
           setViewOpen(false);
           setMoreOpen(false);
+          setStudioMoreOpen(false);
           setContextMenu(null);
         },
       },
@@ -2350,6 +2424,44 @@ function EditorPage() {
       { hotkey: '[', callback: () => cycleColor(-1) },
       { hotkey: ']', callback: () => cycleColor(1) },
       {
+        hotkey: 'Shift+G',
+        callback: (e) => {
+          e.preventDefault();
+          updateViewOptions({ showGrid: !viewOptions.showGrid });
+        },
+      },
+      {
+        hotkey: 'T',
+        callback: (e) => {
+          if (pasteMode) return;
+          e.preventDefault();
+          setShowSymbols((v) => !v);
+        },
+      },
+      {
+        hotkey: 'M',
+        callback: (e) => {
+          if (pasteMode) return;
+          e.preventDefault();
+          setSymmetry((s) => ({ ...s, horizontal: !s.horizontal }));
+        },
+      },
+      {
+        hotkey: 'Shift+M',
+        callback: (e) => {
+          if (pasteMode) return;
+          e.preventDefault();
+          setSymmetry((s) => ({ ...s, vertical: !s.vertical }));
+        },
+      },
+      {
+        hotkey: '\\',
+        callback: (e) => {
+          e.preventDefault();
+          setShowPanel((v) => !v);
+        },
+      },
+      {
         hotkey: { key: '=', mod: true },
         callback: (e) => {
           if (pasteMode) return;
@@ -2391,7 +2503,7 @@ function EditorPage() {
       },
     ],
     {
-      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen || shiftOpen || commandOpen),
+      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen || shiftOpen || commandOpen || newChartOpen),
       ignoreInputs: true,
       preventDefault: false,
       stopPropagation: false,
@@ -2406,12 +2518,32 @@ function EditorPage() {
       setArrangeOpen(false);
       setViewOpen(false);
       setMoreOpen(false);
+      setStudioMoreOpen(false);
       setCommandOpen(false);
       setHelpOpen(true);
     },
     {
-      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen || shiftOpen || commandOpen),
+      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen || shiftOpen || commandOpen || newChartOpen),
       ignoreInputs: true,
+      conflictBehavior: 'allow',
+    },
+  );
+
+  useHotkey(
+    'Mod+/',
+    (e) => {
+      e.preventDefault();
+      setExportOpen(false);
+      setArrangeOpen(false);
+      setViewOpen(false);
+      setMoreOpen(false);
+      setStudioMoreOpen(false);
+      setCommandOpen(false);
+      setHelpOpen((v) => !v);
+    },
+    {
+      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen || shiftOpen || commandOpen || newChartOpen),
+      ignoreInputs: false,
       conflictBehavior: 'allow',
     },
   );
@@ -2424,15 +2556,18 @@ function EditorPage() {
       setArrangeOpen(false);
       setViewOpen(false);
       setMoreOpen(false);
+      setStudioMoreOpen(false);
       setContextMenu(null);
       setCommandOpen((v) => !v);
     },
     {
-      enabled: !(resizeOpen || knitOpen || importOpen || shiftOpen),
+      enabled: !(resizeOpen || knitOpen || importOpen || shiftOpen || newChartOpen),
       ignoreInputs: false,
       conflictBehavior: 'allow',
     },
   );
+
+  useHotkey('Escape', () => setNewChartOpen(false), { enabled: newChartOpen });
 
   const stats = useMemo(() => (doc ? computeStats(doc) : null), [doc]);
 
@@ -2921,13 +3056,32 @@ function EditorPage() {
       {/* Header */}
       <header className="flex shrink-0 flex-col border-b border-line bg-cream">
         <div className="flex h-14 items-center gap-2 px-2.5 sm:gap-2.5 sm:px-3">
-          {/* Left: Back, brand mark, title & quiet inline metadata */}
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2.5">
-            <Link to="/" className="icon-btn qtip" aria-label="Back to all charts" data-tip="Back to all charts">
-              <ArrowLeft className="h-4 w-4" />
-            </Link>
+          {/* Left: Distinctive Back pill, brand mark, title & large Undo/Redo right after name */}
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
+            {returnTo ? (
+              <button
+                type="button"
+                onClick={openOrReturnGarment}
+                className="inline-flex h-9 shrink-0 items-center gap-1 rounded-xl bg-teal px-3 text-[12.5px] font-bold text-white shadow-[0_2px_0_#16554e] transition hover:bg-teal-dark active:translate-y-[1px] whitespace-nowrap cursor-pointer"
+                title="Return to Garment Studio (⌘⇧G)"
+                aria-label="Return to Garment Studio"
+              >
+                <ChevronLeft className="h-[18px] w-[18px] -ml-1 shrink-0" strokeWidth={2.6} />
+                <span className="hidden sm:inline">Garment</span>
+              </button>
+            ) : (
+              <Link
+                to="/"
+                className="inline-flex h-9 shrink-0 items-center gap-1 rounded-xl bg-ink px-3 text-[12.5px] font-bold text-cream shadow-[0_2px_0_#0b1416] transition hover:bg-ink/90 active:translate-y-[1px] whitespace-nowrap"
+                aria-label="Back to all charts"
+                title="Back to all charts"
+              >
+                <ChevronLeft className="h-[18px] w-[18px] -ml-1 shrink-0" strokeWidth={2.6} />
+                <span className="hidden sm:inline">Charts</span>
+              </Link>
+            )}
             <BrandMark className="hidden h-7 w-7 shrink-0 sm:block" />
-            <div className="flex min-w-0 flex-1 flex-col justify-center">
+            <div className="flex min-w-0 max-w-[290px] flex-col justify-center">
               <input
                 value={titleInput}
                 onChange={(e) => setTitleInput(e.target.value)}
@@ -2939,7 +3093,7 @@ function EditorPage() {
                     e.currentTarget.blur();
                   }
                 }}
-                className="w-full max-w-[200px] truncate rounded-md bg-transparent px-1.5 py-0 font-display text-[15px] leading-tight font-semibold outline-none transition hover:bg-ink/5 focus:bg-white focus:ring-2 focus:ring-teal/25 sm:max-w-[280px] sm:text-[16.5px]"
+                className="w-full max-w-[200px] truncate rounded-md bg-transparent px-1.5 py-0 font-display text-[15px] leading-tight font-semibold outline-none transition hover:bg-ink/5 focus:bg-white focus:ring-2 focus:ring-teal/25 sm:max-w-[260px] sm:text-[16.5px]"
                 aria-label="Chart title"
                 maxLength={90}
               />
@@ -2951,7 +3105,7 @@ function EditorPage() {
                 </span>
                 <span aria-hidden="true" className="hidden opacity-45 md:inline">·</span>
                 <span
-                  className="hidden max-w-[140px] truncate md:inline"
+                  className="hidden max-w-[120px] truncate md:inline"
                   title={`Active layer: ${activeLayer.name}`}
                 >
                   {activeLayer.name}
@@ -2995,127 +3149,44 @@ function EditorPage() {
                 </span>
               </div>
             </div>
+            {/* History cluster right after chart title with larger icons */}
+            <div className="ml-1 inline-flex shrink-0 items-center gap-0.5 rounded-xl border border-line-strong bg-white p-0.5" role="group" aria-label="History">
+              <button
+                type="button"
+                onClick={handleUndo}
+                disabled={!canUndo}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink transition hover:bg-paper disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer qtip"
+                data-tip={undoTip}
+                aria-label={nextUndoLabel ? `Undo ${nextUndoLabel}` : 'Undo'}
+              >
+                <Undo2 className="h-[18px] w-[18px]" strokeWidth={2.25} />
+              </button>
+              <button
+                type="button"
+                onClick={handleRedo}
+                disabled={!canRedo}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink transition hover:bg-paper disabled:cursor-not-allowed disabled:opacity-30 cursor-pointer qtip"
+                data-tip={redoTip}
+                aria-label={nextRedoLabel ? `Redo ${nextRedoLabel}` : 'Redo'}
+              >
+                <Redo2 className="h-[18px] w-[18px]" strokeWidth={2.25} />
+              </button>
+            </div>
           </div>
 
-          {/* Right: Grouped controls & primary actions */}
+          {/* Right: primary controls + sidebar toggles */}
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            {/* History cluster */}
-            <div className="toolbar-group" role="group" aria-label="History">
-              <button type="button" onClick={handleUndo} disabled={!canUndo} className="icon-btn qtip" data-tip={undoTip} aria-label={nextUndoLabel ? `Undo ${nextUndoLabel}` : 'Undo'}>
-                <Undo2 className="h-4 w-4" />
-              </button>
-              <button type="button" onClick={handleRedo} disabled={!canRedo} className="icon-btn qtip" data-tip={redoTip} aria-label={nextRedoLabel ? `Redo ${nextRedoLabel}` : 'Redo'}>
-                <Redo2 className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setDraftsOpen(true)}
-                className="icon-btn qtip relative hidden sm:inline-flex"
-                data-tip="Review draft branches"
-                aria-label="Review draft branches"
-              >
-                <GitBranch className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setHistoryOpen(true)}
-                className="icon-btn qtip relative hidden sm:inline-flex"
-                data-tip={`Version history · v${doc.version}`}
-                aria-label={`Version history (version ${doc.version})`}
-              >
-                <History className="h-4 w-4" />
-                <span className="absolute top-0.5 right-0.5 rounded-full bg-ink px-1 text-[9px] leading-[14px] font-bold text-cream tabular-nums">
-                  {doc.version}
-                </span>
-              </button>
-            </div>
-
-            {/* Quick actions (Cmd/Ctrl+K) — icon on tablet, badge on lg, full label on xl */}
+            {/* Quick transition to Garment Studio */}
             <button
               type="button"
-              onClick={() => {
-                setExportOpen(false);
-                setArrangeOpen(false);
-                setViewOpen(false);
-                setMoreOpen(false);
-                setContextMenu(null);
-                setCommandOpen(true);
-              }}
-              className="hidden h-9 shrink-0 touch-manipulation items-center gap-1.5 rounded-xl border border-line-strong bg-white px-2 text-xs font-semibold text-ink-soft transition active:scale-95 hover:border-teal/50 hover:text-ink sm:inline-flex lg:px-2.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
-              title="Quick actions (⌘K / Ctrl+K)"
-              aria-label="Open quick actions"
+              onClick={openOrReturnGarment}
+              className="hidden h-9 shrink-0 touch-manipulation items-center gap-1.5 rounded-xl border border-line-strong bg-cream px-2.5 text-[12px] font-semibold text-ink transition active:scale-95 hover:border-teal/50 hover:bg-white sm:inline-flex cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 whitespace-nowrap"
+              title={returnTo ? 'Return to Garment Studio (⌘⇧G)' : 'Open in Garment Studio (⌘⇧G)'}
+              aria-label={returnTo ? 'Return to Garment Studio' : 'Open in Garment Studio'}
             >
-              <Search className="h-3.5 w-3.5 text-teal" />
-              <span className="hidden xl:inline">Actions</span>
-              <kbd className="hidden rounded border border-line bg-paper px-1 py-0.5 font-mono text-[9.5px] font-bold text-ink-soft lg:inline">
-                ⌘K
-              </kbd>
+              <Shirt className="h-3.5 w-3.5 text-teal" />
+              <span className="hidden lg:inline">{returnTo ? 'Garment' : 'Garment Studio'}</span>
             </button>
-
-            {/* Studio / preview cluster */}
-            <div className="toolbar-group hidden sm:inline-flex" role="group" aria-label="Inspect and previews">
-              <button type="button" onClick={() => setInstructionsOpen(true)} className="icon-btn qtip" data-tip="Written instructions" aria-label="Written instructions">
-                <FileText className="h-4 w-4" />
-              </button>
-              <button type="button" onClick={() => setCheckOpen(true)} className="icon-btn qtip" data-tip="Pattern check" aria-label="Pattern check">
-                <ListChecks className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setKnitOpen(true);
-                  setExportOpen(false);
-                  setArrangeOpen(false);
-                  setViewOpen(false);
-                  setMoreOpen(false);
-                }}
-                className="icon-btn qtip touch-manipulation"
-                data-tip="Knit preview"
-                aria-label="Knit preview"
-              >
-                <Shirt className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setHelpOpen(true)}
-                className="icon-btn qtip hidden touch-manipulation lg:inline-flex"
-                data-tip="Keyboard shortcuts · ?"
-                aria-label="Keyboard shortcuts"
-              >
-                <Keyboard className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowPanel((v) => !v)}
-                className={cn('icon-btn qtip touch-manipulation', showPanel && 'bg-cream text-ink shadow-xs hover:bg-white')}
-                data-tip={showPanel ? 'Hide details panel' : 'Show details panel'}
-                aria-label="Toggle details panel"
-                aria-pressed={showPanel}
-              >
-                <PanelRight className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* View options menu (distinct SlidersHorizontal icon) */}
-            <EditorViewMenu
-              open={viewOpen}
-              onOpenChange={(next) => {
-                setViewOpen(next);
-                if (next) {
-                  setArrangeOpen(false);
-                  setExportOpen(false);
-                  setMoreOpen(false);
-                }
-              }}
-              options={viewOptions}
-              onChange={updateViewOptions}
-              showSymbols={showSymbols}
-              onShowSymbolsChange={setShowSymbols}
-              selectionBarPinned={selectionBarPinned}
-              onSelectionBarPinnedChange={setSelectionBarPinned}
-              selectionBarLabels={selectionBarLabels}
-              onSelectionBarLabelsChange={setSelectionBarLabels}
-            />
 
             {/* Arrange menu — whole-chart transforms */}
             <div className="relative hidden sm:block">
@@ -3126,6 +3197,7 @@ function EditorPage() {
                   setExportOpen(false);
                   setViewOpen(false);
                   setMoreOpen(false);
+                  setStudioMoreOpen(false);
                 }}
                 className={cn(
                   'inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border border-line-strong bg-cream px-2.5 text-[12px] font-semibold whitespace-nowrap transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40',
@@ -3214,6 +3286,30 @@ function EditorPage() {
               )}
             </div>
 
+            {/* Desktop secondary tools (progressive disclosure) */}
+            <div className="hidden items-center gap-1 sm:flex">
+              <button
+                type="button"
+                onClick={toggleToolLabels}
+                className={cn('icon-btn qtip touch-manipulation', showToolLabels && 'bg-ink/8 text-ink')}
+                data-tip={showToolLabels ? 'Hide tool labels sidebar' : 'Show tool labels sidebar'}
+                aria-label="Toggle tool labels sidebar"
+                aria-pressed={showToolLabels}
+              >
+                <PanelLeft className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPanel((v) => !v)}
+                className={cn('icon-btn qtip touch-manipulation', showPanel && 'bg-ink/8 text-ink')}
+                data-tip={showPanel ? 'Hide details panel · \\' : 'Show details panel · \\'}
+                aria-label="Toggle details panel"
+                aria-pressed={showPanel}
+              >
+                <PanelRight className="h-4 w-4" />
+              </button>
+            </div>
+
             {/* Mobile overflow menu exposing hidden studio actions */}
             <div className="relative sm:hidden">
               <button
@@ -3261,7 +3357,7 @@ function EditorPage() {
                       label="New chart"
                       onClick={() => {
                         setMoreOpen(false);
-                        setShowPanel(true);
+                        setNewChartOpen(true);
                       }}
                     />
                     <ArrangeItem
@@ -3619,19 +3715,43 @@ function EditorPage() {
       </header>
 
       {/* Editor body */}
-      <div className="relative flex min-h-0 flex-1">
-        {/* Left tools (tablet / desktop) */}
-        <div className="hidden w-[58px] shrink-0 flex-col items-center gap-0.5 overflow-y-auto border-r border-line bg-cream py-2 thin-scroll sm:flex lg:w-[56px]" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {/* Left tools (tablet / desktop) — compact icon rail or expandable labeled rail */}
+        <div
+          className={cn(
+            'hidden shrink-0 flex-col gap-0.5 overflow-x-hidden overflow-y-auto border-r border-line bg-cream py-2 thin-scroll transition-[width,padding] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] sm:flex',
+            showToolLabels ? 'w-[156px] items-stretch px-2' : 'w-[58px] items-center px-0 lg:w-[56px]',
+          )}
+          role="toolbar"
+          aria-label="Drawing tools"
+          aria-orientation="vertical"
+        >
           {/* Active color preview chip */}
           <button
             type="button"
             onClick={() => selectTool('draw')}
             data-tip={`Active color: ${currentColor.name} · Draw (B)`}
             aria-label={`Active color ${currentColor.name}`}
-            className="qtip qtip-right mb-0.5 flex h-8 w-8 shrink-0 touch-manipulation items-center justify-center rounded-xl border border-ink/25 shadow-xs transition active:scale-95 hover:scale-105 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
-            style={{ backgroundColor: currentColor.hex }}
-          />
-          <span className="my-0.5 h-px w-7 shrink-0 bg-line" aria-hidden="true" />
+            className={cn(
+              'shrink-0 touch-manipulation cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40',
+              showToolLabels
+                ? 'mb-0.5 flex h-8 items-center gap-2 rounded-xl border border-line bg-white px-2 text-left text-[11px] font-semibold text-ink hover:border-teal/40'
+                : 'qtip qtip-right mb-0.5 flex h-8 w-8 items-center justify-center rounded-xl border border-ink/25 shadow-xs active:scale-95 hover:scale-105',
+            )}
+            style={showToolLabels ? undefined : { backgroundColor: currentColor.hex }}
+          >
+            {showToolLabels && (
+              <>
+                <span
+                  className="h-4 w-4 shrink-0 rounded-md border border-ink/20"
+                  style={{ backgroundColor: currentColor.hex }}
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 flex-1 truncate">{currentColor.name}</span>
+              </>
+            )}
+          </button>
+          <span className={cn('my-0.5 h-px shrink-0 bg-line', showToolLabels ? 'w-full' : 'w-7')} aria-hidden="true" />
 
           {/* Painting & drawing tools */}
           {TOOLS.filter((t) => t.id !== 'select' && t.id !== 'wand').map((t) => {
@@ -3641,38 +3761,61 @@ function EditorPage() {
                 key={t.id}
                 type="button"
                 onClick={() => selectTool(t.id)}
-                data-tip={`${t.label} · ${t.key}`}
+                data-tip={showToolLabels ? undefined : `${t.label} · ${t.key}`}
                 aria-label={t.label}
                 aria-pressed={isSelected}
                 className={cn(
-                  'tool-btn h-9 w-9 shrink-0 touch-manipulation active:scale-95 qtip qtip-right',
+                  'tool-btn shrink-0 touch-manipulation active:scale-95',
+                  showToolLabels
+                    ? 'h-9 w-full justify-between gap-2 px-2.5 text-[12px] font-semibold'
+                    : 'qtip qtip-right h-9 w-9',
                   isSelected && 'tool-btn-active',
                 )}
               >
-                <t.icon className="h-[17px] w-[17px]" strokeWidth={isSelected ? 2.35 : 2.1} />
+                <span className="flex min-w-0 items-center gap-2">
+                  <t.icon className="h-[17px] w-[17px] shrink-0" strokeWidth={isSelected ? 2.35 : 2.1} />
+                  {showToolLabels && <span className="truncate">{t.label}</span>}
+                </span>
+                {showToolLabels && (
+                  <kbd className={cn('shrink-0 font-mono text-[10px] font-semibold', isSelected ? 'text-cream/70' : 'text-ink-soft/70')}>
+                    {t.key}
+                  </kbd>
+                )}
               </button>
             );
           })}
 
-          <span className="my-0.5 h-px w-7 shrink-0 bg-line" aria-hidden="true" />
+          <span className={cn('my-0.5 h-px shrink-0 bg-line', showToolLabels ? 'w-full' : 'w-7')} aria-hidden="true" />
 
           {/* Selection & Pan tools */}
           {TOOLS.filter((t) => t.id === 'select' || t.id === 'wand').map((t) => {
             const isSelected = !touchPanMode && tool === t.id;
+            const shortLabel = t.id === 'select' ? 'Select' : 'Wand';
             return (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => selectTool(t.id)}
-                data-tip={`${t.label} · ${t.key}`}
+                data-tip={showToolLabels ? undefined : `${t.label} · ${t.key}`}
                 aria-label={t.label}
                 aria-pressed={isSelected}
                 className={cn(
-                  'tool-btn h-9 w-9 shrink-0 touch-manipulation active:scale-95 qtip qtip-right',
+                  'tool-btn shrink-0 touch-manipulation active:scale-95',
+                  showToolLabels
+                    ? 'h-9 w-full justify-between gap-2 px-2.5 text-[12px] font-semibold'
+                    : 'qtip qtip-right h-9 w-9',
                   isSelected && 'tool-btn-active',
                 )}
               >
-                <t.icon className="h-[17px] w-[17px]" strokeWidth={isSelected ? 2.35 : 2.1} />
+                <span className="flex min-w-0 items-center gap-2">
+                  <t.icon className="h-[17px] w-[17px] shrink-0" strokeWidth={isSelected ? 2.35 : 2.1} />
+                  {showToolLabels && <span className="truncate">{shortLabel}</span>}
+                </span>
+                {showToolLabels && (
+                  <kbd className={cn('shrink-0 font-mono text-[10px] font-semibold', isSelected ? 'text-cream/70' : 'text-ink-soft/70')}>
+                    {t.key}
+                  </kbd>
+                )}
               </button>
             );
           })}
@@ -3682,87 +3825,60 @@ function EditorPage() {
               setTouchPanMode((v) => !v);
               setToolFlash((v) => v + 1);
             }}
-            data-tip={touchPanMode ? 'Exit Pan mode' : 'Pan canvas (1-finger drag)'}
+            data-tip={showToolLabels ? undefined : touchPanMode ? 'Exit Pan mode' : 'Pan canvas (Space + drag)'}
             aria-label={touchPanMode ? 'Exit pan mode' : 'Pan canvas with one finger'}
             aria-pressed={touchPanMode}
             className={cn(
-              'tool-btn h-9 w-9 shrink-0 touch-manipulation active:scale-95 qtip qtip-right',
+              'tool-btn shrink-0 touch-manipulation active:scale-95',
+              showToolLabels ? 'h-9 w-full justify-between gap-2 px-2.5 text-[12px] font-semibold' : 'qtip qtip-right h-9 w-9',
               touchPanMode && 'border-teal bg-teal text-white shadow-[0_2px_0_#14504b] hover:bg-teal-dark hover:text-white',
             )}
           >
-            <Hand className="h-[17px] w-[17px]" strokeWidth={touchPanMode ? 2.35 : 2.1} />
+            <span className="flex min-w-0 items-center gap-2">
+              <Hand className="h-[17px] w-[17px] shrink-0" strokeWidth={touchPanMode ? 2.35 : 2.1} />
+              {showToolLabels && <span className="truncate">{touchPanMode ? 'Exit pan' : 'Pan'}</span>}
+            </span>
           </button>
 
-          <span className="my-0.5 h-px w-7 shrink-0 bg-line" aria-hidden="true" />
+          <span className={cn('my-0.5 h-px shrink-0 bg-line', showToolLabels ? 'w-full' : 'w-7')} aria-hidden="true" />
 
           {/* Live mirror symmetry toggles */}
           <button
             type="button"
             onClick={() => setSymmetry((s) => ({ ...s, horizontal: !s.horizontal }))}
-            data-tip={symmetry.horizontal ? 'Mirror draw L↔R · On' : 'Mirror draw L↔R · Off'}
+            data-tip={showToolLabels ? undefined : symmetry.horizontal ? 'Mirror draw L↔R · On (M)' : 'Mirror draw L↔R · Off (M)'}
             aria-label="Mirror draw left and right"
             aria-pressed={symmetry.horizontal}
             className={cn(
-              'tool-btn h-8 w-9 shrink-0 touch-manipulation active:scale-95 qtip qtip-right',
+              'tool-btn shrink-0 touch-manipulation active:scale-95',
+              showToolLabels ? 'h-8 w-full justify-between gap-2 px-2.5 text-[11.5px] font-semibold' : 'qtip qtip-right h-8 w-9',
               symmetry.horizontal && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark',
             )}
           >
-            <FlipHorizontal2 className="h-[16px] w-[16px]" strokeWidth={2.1} />
+            <span className="flex min-w-0 items-center gap-2">
+              <FlipHorizontal2 className="h-[16px] w-[16px] shrink-0" strokeWidth={2.1} />
+              {showToolLabels && <span className="truncate">Mirror L↔R</span>}
+            </span>
+            {showToolLabels && <kbd className="shrink-0 font-mono text-[10px] opacity-65">M</kbd>}
           </button>
           <button
             type="button"
             onClick={() => setSymmetry((s) => ({ ...s, vertical: !s.vertical }))}
-            data-tip={symmetry.vertical ? 'Mirror draw T↕B · On' : 'Mirror draw T↕B · Off'}
+            data-tip={showToolLabels ? undefined : symmetry.vertical ? 'Mirror draw T↕B · On (⇧M)' : 'Mirror draw T↕B · Off (⇧M)'}
             aria-label="Mirror draw top and bottom"
             aria-pressed={symmetry.vertical}
             className={cn(
-              'tool-btn h-8 w-9 shrink-0 touch-manipulation active:scale-95 qtip qtip-right',
+              'tool-btn shrink-0 touch-manipulation active:scale-95',
+              showToolLabels ? 'h-8 w-full justify-between gap-2 px-2.5 text-[11.5px] font-semibold' : 'qtip qtip-right h-8 w-9',
               symmetry.vertical && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark',
             )}
           >
-            <FlipVertical2 className="h-[16px] w-[16px]" strokeWidth={2.1} />
+            <span className="flex min-w-0 items-center gap-2">
+              <FlipVertical2 className="h-[16px] w-[16px] shrink-0" strokeWidth={2.1} />
+              {showToolLabels && <span className="truncate">Mirror T↕B</span>}
+            </span>
+            {showToolLabels && <kbd className="shrink-0 font-mono text-[10px] opacity-65">⇧M</kbd>}
           </button>
-
-          {/* Bottom canvas controls */}
-          <div className="mt-auto flex shrink-0 flex-col items-center gap-0.5 pt-1">
-            <span className="my-0.5 h-px w-7 bg-line" aria-hidden="true" />
-            <button
-              type="button"
-              onClick={() => updateViewOptions({ showGrid: !viewOptions.showGrid })}
-              className={cn('tool-btn h-8 w-9 touch-manipulation active:scale-95 qtip qtip-right', viewOptions.showGrid && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark')}
-              data-tip={viewOptions.showGrid ? 'Hide grid lines' : 'Show grid lines'}
-              aria-label="Toggle grid lines"
-              aria-pressed={viewOptions.showGrid}
-            >
-              <Grid3x3 className="h-[16px] w-[16px]" strokeWidth={2.1} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowSymbols((v) => !v)}
-              className={cn('tool-btn h-8 w-9 touch-manipulation active:scale-95 qtip qtip-right', showSymbols && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark')}
-              data-tip={showSymbols ? 'Hide symbols' : 'Show symbols'}
-              aria-label="Toggle symbols"
-              aria-pressed={showSymbols}
-            >
-              <Type className="h-[16px] w-[16px]" strokeWidth={2.2} />
-            </button>
-            <span className="my-0.5 h-px w-7 bg-line" aria-hidden="true" />
-            <button type="button" onClick={() => zoom(1)} className="tool-btn h-7 w-9 touch-manipulation active:scale-95 qtip qtip-right" data-tip="Zoom in · +" aria-label="Zoom in">
-              <ZoomIn className="h-[15px] w-[15px]" strokeWidth={2.1} />
-            </button>
-            <button
-              type="button"
-              onClick={fitToScreen}
-              className="qtip qtip-right flex h-5 w-11 touch-manipulation items-center justify-center rounded-md text-[10px] font-semibold text-ink-soft tabular-nums transition active:scale-95 hover:bg-ink/7 hover:text-ink cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
-              data-tip="Fit to screen · 0"
-              aria-label={`Zoom ${Math.round((cellSize / 28) * 100)}%, click to fit to screen`}
-            >
-              {Math.round((cellSize / 28) * 100)}%
-            </button>
-            <button type="button" onClick={() => zoom(-1)} className="tool-btn h-7 w-9 touch-manipulation active:scale-95 qtip qtip-right" data-tip="Zoom out · −" aria-label="Zoom out">
-              <ZoomOut className="h-[15px] w-[15px]" strokeWidth={2.1} />
-            </button>
-          </div>
         </div>
 
         {/* Palette rail — the single palette on every screen size */}
@@ -4103,27 +4219,59 @@ function EditorPage() {
           </div>
         </div>
 
-        {/* Right panel (overlay with backdrop on phone/tablet, docked on desktop) */}
+        {/* Mobile backdrop for right details panel */}
+        <div
+          className={cn(
+            'fixed inset-0 top-14 z-15 bg-ink/20 backdrop-blur-[1px] transition-opacity duration-220 ease-[cubic-bezier(0.22,1,0.36,1)] lg:hidden',
+            showPanel ? 'opacity-100' : 'pointer-events-none opacity-0',
+          )}
+          onClick={() => setShowPanel(false)}
+          aria-hidden="true"
+        />
         {showPanel && (
-          <>
-            <div
-              className="fixed inset-0 top-14 z-15 bg-ink/20 backdrop-blur-[1px] lg:hidden"
-              onClick={() => setShowPanel(false)}
-              aria-hidden="true"
-            />
-            <aside className="thin-scroll absolute top-0 right-0 bottom-0 z-20 w-[min(320px,90vw)] shrink-0 overflow-y-auto border-l border-line bg-cream shadow-pop [-webkit-overflow-scrolling:touch] sm:w-[344px] lg:static lg:z-auto lg:w-[300px] lg:shadow-none">
-              <div className="flex items-center justify-between border-b border-line px-3 py-2 lg:hidden">
-                <span className="text-[12.5px] font-semibold text-ink">Chart details</span>
-                <button
-                  type="button"
-                  onClick={() => setShowPanel(false)}
-                  aria-label="Close details panel"
-                  className="flex h-9 w-9 touch-manipulation items-center justify-center rounded-xl text-ink-soft transition active:scale-95 hover:bg-ink/7 hover:text-ink cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <SidebarAccordion
+          <ResizeHandle
+            side="left"
+            width={panelWidth}
+            minWidth={240}
+            maxWidth={480}
+            defaultWidth={300}
+            onWidthChange={updatePanelWidth}
+            onDraggingChange={setDraggingPanel}
+            label="Resize details panel"
+          />
+        )}
+        {/* Right details panel with smooth slide & opacity transitions */}
+        <div
+          style={{ '--panel-w': `${panelWidth}px`, width: showPanel ? undefined : 0 } as CSSProperties}
+          aria-hidden={!showPanel}
+          className={cn(
+            'absolute top-0 right-0 bottom-0 z-20 max-w-[90vw] overflow-hidden lg:static lg:z-auto lg:h-full lg:max-w-none lg:shrink-0',
+            draggingPanel ? 'transition-none' : 'transition-[width,opacity,transform] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)]',
+            showPanel
+              ? 'w-[min(320px,90vw)] translate-x-0 opacity-100 shadow-pop sm:w-[344px] lg:[width:var(--panel-w)] lg:shadow-none'
+              : 'pointer-events-none w-0 translate-x-full opacity-0 lg:w-0 lg:translate-x-0',
+          )}
+        >
+          <aside
+            style={{ '--panel-w': `${panelWidth}px` } as CSSProperties}
+            className={cn(
+              'thin-scroll h-full w-[min(320px,90vw)] overflow-x-hidden overflow-y-auto border-l border-line bg-cream [-webkit-overflow-scrolling:touch] sm:w-[344px] lg:[width:var(--panel-w)]',
+              draggingPanel ? 'transition-none' : 'transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)]',
+              showPanel ? 'lg:translate-x-0' : 'lg:translate-x-4',
+            )}
+          >
+            <div className="flex items-center justify-between border-b border-line px-3 py-2 lg:hidden">
+              <span className="text-[12.5px] font-semibold text-ink">Chart details</span>
+              <button
+                type="button"
+                onClick={() => setShowPanel(false)}
+                aria-label="Close details panel"
+                className="flex h-9 w-9 touch-manipulation items-center justify-center rounded-xl text-ink-soft transition active:scale-95 hover:bg-ink/7 hover:text-ink cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <SidebarAccordion
               storageKey="layers"
               title="Layers"
               icon={Layers}
@@ -4143,19 +4291,15 @@ function EditorPage() {
                 onNotify={notify}
               />
             </SidebarAccordion>
-            <SidebarAccordion storageKey="new-chart" title="New chart" icon={Plus} defaultOpen>
-              <QuickCreateChartPanel crafts={Object.values(CRAFTS)} defaultCraft={doc.craft} currentPalette={doc.palette} />
-            </SidebarAccordion>
             <SidebarAccordion storageKey="inspector" title="Stats & agent" icon={Sparkles} badge={`${stats.totalStitches} st`}>
               <InspectorPanel doc={doc} stats={stats} onCopyAgentPrompt={() => void copyAgentPrompt()} embedded />
             </SidebarAccordion>
           </aside>
-          </>
-        )}
+        </div>
       </div>
 
       {/* Status bar */}
-      <footer className="flex h-8 shrink-0 items-center justify-between gap-3 border-t border-line bg-cream px-3 text-[11px] font-medium text-ink-soft">
+      <footer className="relative z-20 flex h-10 shrink-0 items-center justify-between gap-3 border-t border-line bg-cream px-3 text-[11px] font-medium text-ink-soft">
         <span className="flex min-w-0 items-center gap-1.5 truncate">
           <span
             className={cn(
@@ -4172,6 +4316,7 @@ function EditorPage() {
               <>
                 <activeToolDef.icon className="h-2.5 w-2.5 shrink-0" strokeWidth={2.4} />
                 <span>{mobileToolLabel[tool]}</span>
+                <span className="font-mono text-[9.5px] opacity-65">{activeToolDef.key}</span>
                 {showColorDot && (
                   <span
                     className="h-2 w-2 shrink-0 rounded-full border border-white/75"
@@ -4252,19 +4397,155 @@ function EditorPage() {
               <span className="font-semibold text-teal-dark tabular-nums">{formatFinishedSize(finishedSize)}</span>
             </>
           )}
-          <span className="text-ink-soft/40">·</span>
-          <span className="tabular-nums">{stats.totalStitches} sts</span>
-          <span className="hidden text-ink-soft/40 md:inline">·</span>
+          <span className="hidden tabular-nums xl:inline">{stats.totalStitches} sts</span>
+          <span className="hidden text-ink-soft/40 xl:inline">·</span>
+          <span className="hidden tabular-nums md:inline">v{doc.version}</span>
+          <span className="hidden h-4 w-px bg-line sm:inline-block" aria-hidden="true" />
+          {/* View menu */}
+          <EditorViewMenu
+            open={viewOpen}
+            onOpenChange={(next) => {
+              setViewOpen(next);
+              if (next) {
+                setArrangeOpen(false);
+                setExportOpen(false);
+                setMoreOpen(false);
+                setStudioMoreOpen(false);
+              }
+            }}
+            options={viewOptions}
+            onChange={updateViewOptions}
+            showSymbols={showSymbols}
+            onShowSymbolsChange={setShowSymbols}
+            selectionBarPinned={selectionBarPinned}
+            onSelectionBarPinnedChange={setSelectionBarPinned}
+            selectionBarLabels={selectionBarLabels}
+            onSelectionBarLabelsChange={setSelectionBarLabels}
+            placement="up"
+            compact
+          />
+          {/* Zoom pill */}
+          <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-line-strong bg-white p-0.5 transition-shadow duration-200 focus-within:shadow-sm hover:border-ink/30">
+            <button
+              type="button"
+              onClick={() => zoom(-1)}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-ink-soft transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] hover:bg-paper hover:text-ink active:scale-90 cursor-pointer"
+              title="Zoom out (-)"
+              aria-label="Zoom out"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={fitToScreen}
+              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-ink tabular-nums transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] hover:bg-paper active:scale-95 cursor-pointer"
+              title="Fit chart to screen (0)"
+            >
+              <Maximize2 className="h-2.5 w-2.5 text-ink-soft" />
+              {Math.round((cellSize / 28) * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => zoom(1)}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-ink-soft transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] hover:bg-paper hover:text-ink active:scale-90 cursor-pointer"
+              title="Zoom in (+)"
+              aria-label="Zoom in"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {/* More tools menu (opens upward above footer) */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setStudioMoreOpen((v) => !v);
+                setArrangeOpen(false);
+                setViewOpen(false);
+                setExportOpen(false);
+              }}
+              className={cn(
+                'inline-flex h-7 w-7 items-center justify-center rounded-lg border transition cursor-pointer',
+                studioMoreOpen
+                  ? 'border-ink bg-ink text-cream'
+                  : 'border-line-strong bg-white text-ink-soft hover:border-ink/35 hover:text-ink',
+              )}
+              aria-haspopup="menu"
+              aria-expanded={studioMoreOpen}
+              aria-label="More studio tools"
+              title="More tools (instructions, check, history, drafts, preview)"
+            >
+              <MoreHorizontal className="h-3.5 w-3.5" />
+            </button>
+            <SpringPopover
+              open={studioMoreOpen}
+              onClose={() => setStudioMoreOpen(false)}
+              placement="up"
+              role="menu"
+              className="absolute right-0 bottom-full mb-2 w-64 rounded-2xl border border-line bg-cream p-1.5 shadow-pop"
+            >
+                  <div className="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Inspect &amp; history</div>
+                  <ArrangeItem
+                    icon={FileText}
+                    label="Written instructions"
+                    onClick={() => {
+                      setStudioMoreOpen(false);
+                      setInstructionsOpen(true);
+                    }}
+                  />
+                  <ArrangeItem
+                    icon={ListChecks}
+                    label="Pattern check"
+                    onClick={() => {
+                      setStudioMoreOpen(false);
+                      setCheckOpen(true);
+                    }}
+                  />
+                  <ArrangeItem
+                    icon={Shirt}
+                    label="Knit preview mockup"
+                    onClick={() => {
+                      setStudioMoreOpen(false);
+                      setKnitOpen(true);
+                    }}
+                  />
+                  <div className="my-1 h-px bg-line" />
+                  <ArrangeItem
+                    icon={GitBranch}
+                    label="Review draft branches"
+                    onClick={() => {
+                      setStudioMoreOpen(false);
+                      setDraftsOpen(true);
+                    }}
+                  />
+                  <ArrangeItem
+                    icon={History}
+                    label={`Version history (v${doc.version})`}
+                    onClick={() => {
+                      setStudioMoreOpen(false);
+                      setHistoryOpen(true);
+                    }}
+                  />
+                  <div className="my-1 h-px bg-line" />
+                  <ArrangeItem
+                    icon={Keyboard}
+                    label="Keyboard shortcuts (?)"
+                    onClick={() => {
+                      setStudioMoreOpen(false);
+                      setHelpOpen(true);
+                    }}
+                  />
+            </SpringPopover>
+          </div>
           <button
             type="button"
-            onClick={fitToScreen}
-            title="Fit chart to screen (0)"
-            className="hidden rounded px-1 py-0.5 font-semibold tabular-nums transition hover:bg-paper hover:text-ink md:inline cursor-pointer"
+            onClick={() => setHelpOpen(true)}
+            title="Keyboard shortcuts (?)"
+            aria-label="Keyboard shortcuts"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-ink-soft transition hover:bg-paper hover:text-ink cursor-pointer"
           >
-            {cellSize}px
+            <Keyboard className="h-3.5 w-3.5" />
           </button>
-          <span className="text-ink-soft/40">·</span>
-          <span className="tabular-nums">v{doc.version}</span>
         </span>
       </footer>
 
@@ -4301,6 +4582,46 @@ function EditorPage() {
         onError={(m) => notify(m, 'error')}
       />
       <ResizeDialog open={resizeOpen} onClose={() => setResizeOpen(false)} doc={doc} onApply={resizeAndSave} />
+      {newChartOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-[2px]"
+          onClick={() => setNewChartOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Create new chart"
+            className="animate-pop w-full max-w-sm rounded-2xl border border-line bg-cream p-5 shadow-[0_24px_60px_-18px_rgba(29,43,47,0.45)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-paper text-ink">
+                  <Plus className="h-4 w-4" strokeWidth={2.3} />
+                </span>
+                <div>
+                  <h2 className="text-[15px] font-bold leading-tight text-ink">New chart</h2>
+                  <p className="text-[11px] text-ink-soft">Start a blank chart without losing your current work.</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNewChartOpen(false)}
+                className="icon-btn h-8 w-8"
+                aria-label="Close new chart dialog"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <QuickCreateChartPanel
+              crafts={Object.values(CRAFTS)}
+              defaultCraft={doc.craft}
+              currentPalette={doc.palette}
+              onCreated={() => setNewChartOpen(false)}
+            />
+          </div>
+        </div>
+      )}
       <ShiftChartDialog
         open={shiftOpen}
         onClose={() => setShiftOpen(false)}
@@ -4374,6 +4695,18 @@ function EditorPage() {
             })),
             // Studio & previews
             {
+              id: 'nav-garment-studio',
+              group: 'Studio & previews',
+              label: returnTo ? 'Return to Garment Studio' : 'Open in Garment Studio',
+              description: returnTo
+                ? 'Jump back to your garment project with the updated motif'
+                : 'Place and size this motif on a beanie, sweater, or mittens',
+              icon: Shirt,
+              shortcut: '⌘⇧G',
+              keywords: 'garment studio beanie sweater mittens fit place motif',
+              onSelect: openOrReturnGarment,
+            },
+            {
               id: 'nav-make',
               group: 'Studio & previews',
               label: 'Open Make mode',
@@ -4394,12 +4727,12 @@ function EditorPage() {
             {
               id: 'sidebar-new-chart',
               group: 'Studio & previews',
-              label: 'New chart in sidebar',
-              description: 'Create another chart from the right sidebar',
+              label: 'New chart',
+              description: 'Create another chart without leaving the editor',
               icon: Plus,
               keywords: 'new chart create blank craft',
               onSelect: () => {
-                setShowPanel(true);
+                setNewChartOpen(true);
                 window.setTimeout(() => document.getElementById('sidebar-new-title')?.focus(), 50);
               },
             },

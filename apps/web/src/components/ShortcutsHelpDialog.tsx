@@ -9,6 +9,7 @@ interface ShortcutsHelpDialogProps {
   groups: ShortcutGroup[];
   title?: string;
   subtitle?: string;
+  tip?: string;
 }
 
 const KBD_CLASS =
@@ -21,12 +22,21 @@ export function ShortcutsHelpDialog({
   groups,
   title = 'Keyboard & pointer shortcuts',
   subtitle = 'Everything you can do without reaching for a menu.',
+  tip = 'Tip: hold Shift with arrow keys to move a selection five cells at a time.',
 }: ShortcutsHelpDialogProps) {
   const format = useFormatForDisplay();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
   useHotkey('Escape', onClose, { enabled: open });
   useHotkey('?', onClose, { enabled: open, ignoreInputs: true });
+  useHotkey(
+    'Mod+/',
+    (e) => {
+      e.preventDefault();
+      onClose();
+    },
+    { enabled: open, ignoreInputs: false, conflictBehavior: 'allow' },
+  );
 
   // Move focus into the dialog, trap Tab, and restore focus to the trigger on close.
   useEffect(() => {
@@ -135,7 +145,7 @@ export function ShortcutsHelpDialog({
         </div>
 
         <div className="flex items-center justify-between gap-3 border-t border-line bg-paper/55 px-5 py-2.5 text-[11px] text-ink-soft">
-          <span>Tip: hold Shift with arrow keys to move a selection five cells at a time.</span>
+          <span>{tip}</span>
           <button type="button" onClick={onClose} className="btn btn-outline px-2.5 py-1 text-[11px]">
             Close <kbd className={KBD_CLASS}>Esc</kbd>
           </button>

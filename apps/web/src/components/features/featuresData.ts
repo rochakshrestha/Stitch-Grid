@@ -277,21 +277,21 @@ export const FEATURES: FeatureEntry[] = [
     id: 'toolbar-header',
     category: 'editor',
     number: '08',
-    title: 'Grouped editor toolbar & header',
+    title: 'Focused editor header & footer controls',
     summary:
-      'A calm single-row header with grouped History and Inspect/Preview clusters, quiet inline metadata, and distinct non-colliding icons.',
-    where: ['Top editor header', 'Mobile More menu'],
+      'A calm header with a distinctive Back pill, Undo/Redo right beside the chart title, and a full-width footer housing View, Zoom, More tools, and keyboard shortcuts with smooth spring transitions.',
+    where: ['Top editor header', 'Bottom editor footer', 'Mobile More menu'],
     sandboxTab: 'view',
     methods: [
       {
         mode: 'Pointer',
-        title: 'Rename chart inline',
-        steps: 'Click the title on the left above the quiet metadata line (craft · dimensions · layer · finished size · save state).',
+        title: 'Back pill, rename & history',
+        steps: 'A labeled Back pill clearly separates navigation from Undo/Redo placed right after the chart title. Click the title to rename inline above quiet chart metadata.',
       },
       {
         mode: 'Pointer',
-        title: 'Grouped quick actions',
-        steps: 'Undo, Redo, and History share one strip; Instructions, Pattern check, Live preview, Knit preview, Shortcuts, and Details share the next.',
+        title: 'Footer View, Zoom & More menus',
+        steps: 'Grid, numbering, symbols, zoom stepping/fit, and Inspect/History/Drafts/Knit preview live neatly in the bottom footer with smooth CSS spring popovers.',
       },
       {
         mode: 'Keyboard',
@@ -308,7 +308,7 @@ export const FEATURES: FeatureEntry[] = [
     title: 'View options menu',
     summary:
       'Accessible toggle switches for grid lines, crosshair guide, contrast, symbols, row/column numbers, and selection toolbar behavior.',
-    where: ['Header sliders button (View options)'],
+    where: ['Footer View button (spring popover)'],
     sandboxTab: 'view',
     methods: [
       {
@@ -333,29 +333,29 @@ export const FEATURES: FeatureEntry[] = [
     id: 'tool-rail',
     category: 'editor',
     number: '10',
-    title: 'Compact left tool rail',
+    title: 'Resizable & collapsible sidebars + palette',
     summary:
-      'Separates painting, selection, mirror symmetry, and canvas zoom controls — sized so everything stays visible on shorter laptop displays.',
-    where: ['Left side of editor (tablet & desktop)'],
+      'Drag to resize left and right panels, toggle the tool labels rail with smooth CSS slide transitions, and view stitch counts neatly at the top-left corner of every color swatch.',
+    where: ['Left tool rail', 'Palette rail', 'Right details panel'],
     sandboxTab: 'wand',
     methods: [
       {
         mode: 'Pointer',
-        title: 'Active color chip',
-        steps: 'Click the color swatch at the top of the rail to jump straight back to Draw (B).',
+        title: 'Smooth toggle & drag resize',
+        steps: 'Toggle the left tool-labels rail or right details panel with eased slide motion, and drag either divider handle to customize panel width.',
       },
       {
         mode: 'Pointer',
-        title: 'Bottom canvas controls',
-        steps: 'Toggle Grid lines and Symbols, step Zoom in/out, or click the live zoom % readout to Fit to screen.',
+        title: 'Compact top-left swatch counts',
+        steps: 'Palette usage counts sit at the top-left of each swatch to save vertical space (fading cleanly on hover for the edit button), with zero horizontal scroll clutter.',
       },
       {
         mode: 'Keyboard',
         title: 'Zero-mouse switching',
-        steps: 'Tap B, E, G, L, R, I, S, or W for tools, and + / − / 0 for zoom.',
+        steps: 'Tap B, E, G, L, R, I, S, or W for tools, \\ to toggle Details, and + / − / 0 for zoom.',
       },
     ],
-    safetyNote: 'Fits cleanly at ~600px vertical height with no clipped controls.',
+    safetyNote: 'Panel widths persist automatically across sessions.',
   },
   {
     id: 'local-studio',
@@ -489,6 +489,55 @@ export const FEATURES: FeatureEntry[] = [
     ],
     safetyNote: 'Chosen knit placement and garment persist across editor sessions in localStorage.',
   },
+  {
+    id: 'garment-studio-overhaul',
+    category: 'editor',
+    number: '16',
+    title: 'Garment Studio & quick motif transitions',
+    summary:
+      'Create standalone Beanie, Sweater, Mittens, or Free Size garments with smooth collapsible sidebars, closed-by-default accordions, footer controls, quick motif pixel edits (E), and instant jump to Chart Editor (⇧E).',
+    where: ['Nav → New garment', '/garments/<id>', '/garment/<chartId>'],
+    methods: [
+      {
+        mode: 'Pointer',
+        title: 'Clean collapsible studio layout',
+        steps: 'Both sidebars slide open/closed smoothly and drag-resize freely. All accordions — including Motifs and Live knit preview — start closed so the garment canvas stays front and center.',
+      },
+      {
+        mode: 'Pointer',
+        title: 'Footer controls & spring View menu',
+        steps: 'Focus zoom, shaping Guides, Symbols, View numbering (with spring open/close), Zoom stepping/fit, and Keyboard shortcuts live along the full-width footer matching the Chart Editor.',
+      },
+      {
+        mode: 'Keyboard',
+        title: 'Quick edit & jump to Chart Editor',
+        steps: 'Select any motif and press E to quick-edit its pixels inline, ⇧E (or double-click) to open it in the full Chart Editor, and ⌘⇧G inside the Chart Editor to jump back to Garment Studio.',
+      },
+    ],
+    safetyNote: 'Non-destructive color swaps and stripe bands never alter your original motif charts.',
+  },
+  {
+    id: 'profile-trash-homepage',
+    category: 'editor',
+    number: '17',
+    title: 'Segregated homepage & Trash in Profile',
+    summary:
+      'A dedicated public homepage introduces features, all 50 MCP tools, and REST API endpoints — keeping the logged-in studio focused on your garments, projects, and charts, with recoverable Trash tucked inside Profile.',
+    where: ['/?view=home (Overview)', '/ (Studio)', '/profile?section=trash'],
+    methods: [
+      {
+        mode: 'Pointer',
+        title: 'New garment right in the top nav',
+        steps: 'Launch a Beanie, Sweater, Mittens, or Free Size garment from anywhere via the New garment button next to New chart in the top navigation bar.',
+      },
+      {
+        mode: 'Pointer',
+        title: 'Recover or purge deleted items in Profile',
+        steps: 'Open Profile → Trash to review deleted charts and projects, restore them in one click, or permanently delete them with inline confirmation.',
+      },
+    ],
+    safetyNote: 'No destructive browser confirm dialogs — permanent purges confirm cleanly inline.',
+  },
 ];
 
 export const SHORTCUTS: ShortcutEntry[] = [
@@ -511,9 +560,18 @@ export const SHORTCUTS: ShortcutEntry[] = [
   { id: 'delete', group: 'Selection', keys: ['⌫'], label: 'Delete selection', detail: 'Clear selected stitches, rows, or columns', matchCodes: ['Backspace', 'Delete'] },
   { id: 'zoom', group: 'View', keys: ['+', '−'], label: 'Zoom in / out', detail: 'Step cell size larger or smaller', matchCodes: ['Equal', 'Minus', 'NumpadAdd', 'NumpadSubtract'] },
   { id: 'fit', group: 'View', keys: ['0'], label: 'Fit to screen', detail: 'Reset zoom so the whole chart fills the viewport', matchCodes: ['Digit0', 'Numpad0'] },
+  { id: 'grid-toggle', group: 'View', keys: ['⇧', 'G'], label: 'Toggle grid lines', detail: 'Show or hide chart grid lines cleanly', matchCodes: ['KeyG'] },
+  { id: 'symbols-toggle', group: 'View', keys: ['T'], label: 'Toggle stitch symbols', detail: 'Show or hide palette symbols inside cells', matchCodes: ['KeyT'] },
+  { id: 'details-toggle', group: 'View', keys: ['\\'], label: 'Toggle details panel', detail: 'Slide the right inspector panel open or closed', matchCodes: ['Backslash'] },
+  { id: 'garment-jump', group: 'View', keys: ['⌘', '⇧', 'G'], label: 'Open Garment Studio', detail: 'Jump directly between Chart Editor and Garment Studio', matchCodes: ['KeyG'] },
+  { id: 'motif-quick-edit', group: 'Tools', keys: ['E'], label: 'Quick-edit motif (Garment)', detail: 'Edit selected motif pixels inline inside Garment Studio', matchCodes: ['KeyE'] },
+  { id: 'motif-open-chart', group: 'View', keys: ['⇧', 'E'], label: 'Edit motif in Chart Editor', detail: 'Open the selected garment motif inside the full Chart Editor', matchCodes: ['KeyE'] },
+  { id: 'garment-guides', group: 'View', keys: ['G'], label: 'Shaping guides (Garment)', detail: 'Toggle crown, armhole, and rib guides on the garment grid', matchCodes: ['KeyG'] },
+  { id: 'garment-focus', group: 'View', keys: ['F'], label: 'Focus zoom loupe (Garment)', detail: 'Toggle the magnified stitch loupe in Garment Studio', matchCodes: ['KeyF'] },
   { id: 'cmd-k', group: 'View', keys: ['⌘', 'K'], label: 'Quick actions & chart switcher', detail: 'Search tools, exports, Undo/Redo, and saved charts', matchCodes: ['KeyK'] },
-  { id: 'help', group: 'View', keys: ['?'], label: 'Shortcut sheet', detail: 'Open the shortcut cheat sheet inside the editor', matchCodes: ['Slash'] },
+  { id: 'help', group: 'View', keys: ['?', '⌘ /'], label: 'Shortcut sheet', detail: 'Open the shortcut cheat sheet inside Chart Editor or Garment Studio', matchCodes: ['Slash'] },
   { id: 'esc', group: 'View', keys: ['Esc'], label: 'Cancel / Deselect', detail: 'Dismiss menus and popovers or clear the active selection', matchCodes: ['Escape'] },
+  { id: 'save', group: 'History', keys: ['⌘', 'S'], label: 'Save chart / garment', detail: 'Save changes immediately in either studio', matchCodes: ['KeyS'] },
   { id: 'undo', group: 'History', keys: ['⌘', 'Z'], label: 'Undo', detail: 'Revert edits, merges, layer actions, or resizes (shows action name)', matchCodes: ['KeyZ'] },
   { id: 'redo', group: 'History', keys: ['⇧', '⌘', 'Z'], label: 'Redo', detail: 'Re-apply the last undone operation batch (shows action name)', matchCodes: ['KeyZ'] },
 ];

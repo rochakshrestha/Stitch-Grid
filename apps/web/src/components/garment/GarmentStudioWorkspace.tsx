@@ -3,19 +3,28 @@ import { Link, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
-  ArrowLeft,
-  Check,
-  Copy,
-  FolderPlus,
+  ChevronLeft,
+  ChevronUp,
+  Eye,
+  EyeOff,
+  Grid3x3,
+  Keyboard,
   Loader2,
+  Lock,
+  Maximize2,
+  Move,
   PanelLeft,
   PanelRight,
   Redo2,
+  RotateCcw,
   Save,
+  Search,
   Shirt,
-  Trash2,
+  SlidersHorizontal,
   Undo2,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import {
   type ChartRecord,
@@ -37,10 +46,24 @@ import {
   type GarmentWarningFix,
 } from '@/lib/garmentStudio';
 import { GarmentLeftRail } from '@/components/garment/GarmentLeftRail';
-import { GarmentGridCanvas } from '@/components/garment/GarmentGridCanvas';
+import {
+  DEFAULT_GARMENT_GRID_VIEW,
+  GARMENT_MAX_CELL_W,
+  GARMENT_MIN_CELL_W,
+  GarmentGridCanvas,
+  loadGarmentGridView,
+  saveGarmentGridView,
+  type GarmentCanvasFooterStatus,
+  type GarmentGridViewPrefs,
+  type GarmentNumberMode,
+} from '@/components/garment/GarmentGridCanvas';
 import { GarmentRightRail } from '@/components/garment/GarmentRightRail';
+import { SpringPopover } from '@/components/SpringPopover';
 import { QuickEditMotifModal } from '@/components/garment/QuickEditMotifModal';
 import { MotifFitModal } from '@/components/garment/MotifFitModal';
+import { ShortcutsHelpDialog } from '@/components/ShortcutsHelpDialog';
+import { ResizeHandle } from '@/components/ResizeHandle';
+import { garmentShortcutGroups } from '@/lib/shortcuts';
 import {
   DEFAULT_BASE_YARNS,
   defaultMittenOptionsForConstruction,
@@ -143,11 +166,74 @@ export function GarmentStudioWorkspace({
   const [showRight, setShowRight] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1200 : true,
   );
+  const [leftWidth, setLeftWidth] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('stitchgrid:garment-left-width'));
+      if (Number.isFinite(saved) && saved >= 260 && saved <= 520) return Math.round(saved);
+    } catch {
+      /* ignore */
+    }
+    return 344;
+  });
+  const [rightWidth, setRightWidth] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('stitchgrid:garment-right-width'));
+      if (Number.isFinite(saved) && saved >= 250 && saved <= 480) return Math.round(saved);
+    } catch {
+      /* ignore */
+    }
+    return 320;
+  });
+  const updateLeftWidth = useCallback((w: number) => {
+    setLeftWidth(w);
+    try {
+      window.localStorage.setItem('stitchgrid:garment-left-width', String(w));
+    } catch {
+      /* ignore */
+    }
+  }, []);
+  const updateRightWidth = useCallback((w: number) => {
+    setRightWidth(w);
+    try {
+      window.localStorage.setItem('stitchgrid:garment-right-width', String(w));
+    } catch {
+      /* ignore */
+    }
+  }, []);
+  const [draggingLeft, setDraggingLeft] = useState(false);
+  const [draggingRight, setDraggingRight] = useState(false);
+  const [showGuides, setShowGuides] = useState(true);
+  const [showSymbols, setShowSymbols] = useState(false);
+  const [loupeEnabled, setLoupeEnabled] = useState(false);
+  const [viewMenuOpen, setViewMenuOpen] = useState(false);
+  const [gridView, setGridView] = useState<GarmentGridViewPrefs>(() => loadGarmentGridView());
+  const updateGridView = useCallback((patch: Partial<GarmentGridViewPrefs>) => {
+    setGridView((prev) => {
+      const next = { ...prev, ...patch };
+      saveGarmentGridView(next);
+      return next;
+    });
+  }, []);
+  const [canvasStatus, setCanvasStatus] = useState<GarmentCanvasFooterStatus>({
+    hoverInfo: null,
+    cellW: 12,
+    isBackFocused: false,
+  });
+  const canvasFitRef = useRef<(() => void) | null>(null);
+  const canvasZoomRef = useRef<((delta: number) => void) | null>(null);
+  useEffect(() => {
+    if (!viewMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setViewMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [viewMenuOpen]);
   const [createdChart, setCreatedChart] = useState<ChartRecord | null>(null);
   const [createdProject, setCreatedProject] = useState<GarmentRecord | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
   const [editingMotifId, setEditingMotifId] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [aiPreviewLayout, setAiPreviewLayout] = useState<GarmentLayoutState | null>(null);
   const [pendingOversizedChart, setPendingOversizedChart] = useState<ChartRecord | null>(null);
   const [dismissedOverflowKey, setDismissedOverflowKey] = useState<string | null>(null);
@@ -411,22 +497,202 @@ export function GarmentStudioWorkspace({
     scheduleSave(next, 250);
   }, [scheduleSave]);
 
-  // Keyboard shortcuts for undo/redo and arrow nudging
+  const garmentReturnPath = useMemo(() => {
+    if (studioKey.startsWith('project:')) return `/garments/${studioKey.slice('project:'.length)}`;
+    if (studioKey.startsWith('chart:')) return `/garment/${studioKey.slice('chart:'.length)}`;
+    return null;
+  }, [studioKey]);
+
+  const handleOpenMotifInChart = useCallback(
+    (motifId: string) => {
+      const target = latestLayoutRef.current.motifs.find((m) => m.id === motifId);
+      if (!target) return;
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+        void persistRef.current(latestLayoutRef.current);
+      }
+      void navigate({
+        to: '/charts/$chartId',
+        params: { chartId: target.sourceChartId },
+        search: garmentReturnPath ? { returnTo: garmentReturnPath } : {},
+      });
+    },
+    [navigate, garmentReturnPath],
+  );
+
+  // Full keyboard shortcuts for Garment Studio
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      // Allow help dialog / modal editors to own Escape and keys while open
+      if (editingMotifId || pendingOversizedChart) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName ?? '';
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+      const isInput = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target?.isContentEditable);
+
+      if ((e.metaKey || e.ctrlKey) && e.key === '/') {
         e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
+        setHelpOpen((v) => !v);
         return;
       }
+      if (isInput) return;
+      if (e.key === '?' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setHelpOpen((v) => !v);
+        return;
+      }
+      if (helpOpen) return;
+      if (document.querySelector('[role="dialog"], [aria-modal="true"]')) return;
+
+      const key = e.key.toLowerCase();
       const cur = latestLayoutRef.current;
+
+      if (e.metaKey || e.ctrlKey) {
+        if (key === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) handleRedo();
+          else handleUndo();
+          return;
+        }
+        if (key === 'y') {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
+        if (key === 's') {
+          e.preventDefault();
+          scheduleSave(cur, 0);
+          return;
+        }
+        if (key === 'd' && cur.selectedMotifId) {
+          e.preventDefault();
+          const srcMotif = cur.motifs.find((m) => m.id === cur.selectedMotifId);
+          if (srcMotif) {
+            const copy: GarmentMotifItem = {
+              ...srcMotif,
+              id: makeMotifId(),
+              label: `${srcMotif.label} copy`,
+              col: srcMotif.col + 3,
+              row: srcMotif.row + 2,
+              locked: false,
+              presetZone: 'custom',
+              colorMap: { ...(srcMotif.colorMap ?? {}) },
+            };
+            commitLayout({ ...cur, motifs: [...cur.motifs, copy], selectedMotifId: copy.id });
+          }
+          return;
+        }
+        return;
+      }
+
+      if (e.altKey) return;
+
+      if (e.key === 'Escape') {
+        if (cur.selectedMotifId) {
+          commitLayout({ ...cur, selectedMotifId: null }, { recordHistory: false, debounceMs: 0 });
+        }
+        return;
+      }
+
+      // Panel toggles & garment switcher
+      if (key === 'm') {
+        e.preventDefault();
+        setShowLeft((v) => !v);
+        return;
+      }
+      if (key === 'p') {
+        e.preventDefault();
+        setShowRight((v) => !v);
+        return;
+      }
+      if (key === 'b' && cur.wrapX) {
+        e.preventDefault();
+        const grid = resolveGarmentGrid(cur);
+        const half = Math.max(1, Math.round(grid.cols / 2));
+        const nextShift = cur.borShiftCols === 0 ? half : 0;
+        commitLayout({ ...cur, borShiftCols: nextShift }, { recordHistory: false, debounceMs: 200 });
+        return;
+      }
+      if (key === '1' || key === '2' || key === '3' || key === '4') {
+        const modeByKey: Record<string, StudioGarmentMode> = {
+          '1': 'beanie',
+          '2': 'sweater',
+          '3': 'mittens',
+          '4': 'free',
+        };
+        const targetMode = modeByKey[key]!;
+        if (cur.garment !== targetMode) {
+          e.preventDefault();
+          const btn = document.querySelector<HTMLButtonElement>(`[data-garment-mode="${targetMode}"]`);
+          btn?.click();
+        }
+        return;
+      }
+
+      // Cycle selected motif
+      if ((e.key === '[' || e.key === ']') && cur.motifs.length > 0) {
+        e.preventDefault();
+        const idx = cur.motifs.findIndex((m) => m.id === cur.selectedMotifId);
+        const nextIdx =
+          idx < 0
+            ? 0
+            : e.key === ']'
+              ? (idx + 1) % cur.motifs.length
+              : (idx - 1 + cur.motifs.length) % cur.motifs.length;
+        commitLayout({ ...cur, selectedMotifId: cur.motifs[nextIdx]!.id }, { recordHistory: false, debounceMs: 250 });
+        return;
+      }
+
       if (!cur.selectedMotifId) return;
       const sel = cur.motifs.find((m) => m.id === cur.selectedMotifId);
-      if (!sel || sel.locked) return;
+      if (!sel) return;
+
+      if (key === 'e' && e.shiftKey) {
+        e.preventDefault();
+        handleOpenMotifInChart(sel.id);
+        return;
+      }
+      if (key === 'e') {
+        e.preventDefault();
+        setEditingMotifId(sel.id);
+        return;
+      }
+      if (key === 'l') {
+        e.preventDefault();
+        commitLayout({
+          ...cur,
+          motifs: cur.motifs.map((m) => (m.id === sel.id ? { ...m, locked: !m.locked } : m)),
+        });
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        const nextMotifs = cur.motifs.filter((m) => m.id !== sel.id);
+        commitLayout({
+          ...cur,
+          motifs: nextMotifs,
+          selectedMotifId: nextMotifs[nextMotifs.length - 1]?.id ?? null,
+        });
+        return;
+      }
+      if (sel.locked) return;
+      if (key === 'h') {
+        e.preventDefault();
+        commitLayout({
+          ...cur,
+          motifs: cur.motifs.map((m) => (m.id === sel.id ? { ...m, flipX: !m.flipX } : m)),
+        });
+        return;
+      }
+      if (key === 'v') {
+        e.preventDefault();
+        commitLayout({
+          ...cur,
+          motifs: cur.motifs.map((m) => (m.id === sel.id ? { ...m, flipY: !m.flipY } : m)),
+        });
+        return;
+      }
+
       const step = e.shiftKey ? 5 : 1;
       let dRow = 0;
       let dCol = 0;
@@ -448,7 +714,7 @@ export function GarmentStudioWorkspace({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [commitLayout, handleUndo, handleRedo]);
+  }, [commitLayout, handleUndo, handleRedo, scheduleSave, handleOpenMotifInChart, editingMotifId, pendingOversizedChart, helpOpen]);
 
   const composed = useMemo(
     () => composeGarmentStudio(layout, primaryDoc, sourcesById),
@@ -834,88 +1100,12 @@ export function GarmentStudioWorkspace({
     }
   };
 
-  const saveAsChartMutation = useMutation({
-    mutationFn: async () => {
-      const modeTitle =
-        effectiveGarment === 'beanie'
-          ? 'Beanie'
-          : effectiveGarment === 'sweater'
-            ? 'Sweater'
-            : effectiveGarment === 'mittens'
-              ? 'Mittens'
-              : 'Free Size';
-      return api.createChart({
-        title: `${title} — ${modeTitle}`,
-        craft: 'knitting',
-        width: composed.grid.cols,
-        height: composed.grid.rows,
-        palette: composed.doc.palette.map((c) => ({
-          id: c.id,
-          name: c.name,
-          hex: c.hex,
-          symbol: c.symbol,
-          stitch: c.stitch,
-        })),
-        cells: composed.cells,
-        gauge: layout.gauge,
-        note: `Created in Garment Studio (${composed.grid.actualWidthCm} × ${composed.grid.actualHeightCm} cm ${modeTitle.toLowerCase()}).`,
-      });
-    },
-    onSuccess: (created) => {
-      setCreateError(null);
-      setCreatedProject(null);
-      setCreatedChart(created);
-      void queryClient.invalidateQueries({ queryKey: ['charts'] });
-    },
-    onError: (err) => {
-      setCreateError(err instanceof Error ? err.message : 'Could not create chart');
-    },
-  });
-
-  const saveAsProjectMutation = useMutation({
-    mutationFn: async () => {
-      if (!onSaveAsProject) throw new Error('Unavailable');
-      return onSaveAsProject(latestLayoutRef.current);
-    },
-    onSuccess: (created) => {
-      setCreateError(null);
-      setCreatedChart(null);
-      setCreatedProject(created);
-      void queryClient.invalidateQueries({ queryKey: ['garments'] });
-    },
-    onError: (err) => {
-      setCreateError(err instanceof Error ? err.message : 'Could not save as garment project');
-    },
-  });
-
-  const duplicateProjectMutation = useMutation({
-    mutationFn: async () => {
-      if (!onDuplicateProject) throw new Error('Unavailable');
-      return onDuplicateProject();
-    },
-    onSuccess: (copy) => {
-      void queryClient.invalidateQueries({ queryKey: ['garments'] });
-      void navigate({ to: '/garments/$garmentId', params: { garmentId: copy.id } });
-    },
-    onError: (err) => {
-      setCreateError(err instanceof Error ? err.message : 'Could not duplicate garment');
-    },
-  });
-
-  const deleteProjectMutation = useMutation({
-    mutationFn: async () => {
-      if (!onDeleteProject) throw new Error('Unavailable');
-      return onDeleteProject();
-    },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: ['garments'] });
-      void navigate({ to: '/' });
-    },
-    onError: (err) => {
-      setConfirmDelete(false);
-      setCreateError(err instanceof Error ? err.message : 'Could not delete garment');
-    },
-  });
+  void onSaveAsProject;
+  void onDuplicateProject;
+  void onDeleteProject;
+  void setCreatedChart;
+  void setCreatedProject;
+  void setCreateError;
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-[#f4f5f7] text-[#161e24]">
@@ -926,20 +1116,22 @@ export function GarmentStudioWorkspace({
             <Link
               to="/charts/$chartId"
               params={{ chartId: backLink.chartId }}
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#e4e7ec] bg-white text-[#475467] transition hover:border-[#cbd2dc] hover:bg-[#f6f7f9] hover:text-[#161e24]"
+              className="inline-flex h-9 shrink-0 items-center gap-1 rounded-xl bg-[#22736c] px-3 text-[12.5px] font-bold text-white shadow-[0_2px_0_#16554e] transition hover:bg-[#1b5c56] active:translate-y-[1px] whitespace-nowrap"
               title="Back to chart editor"
               aria-label="Back to chart editor"
             >
-              <ArrowLeft className="h-4 w-4" />
+              <ChevronLeft className="h-[18px] w-[18px] -ml-1 shrink-0" strokeWidth={2.6} />
+              <span className="hidden sm:inline">Chart</span>
             </Link>
           ) : (
             <Link
               to="/"
-              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[#e4e7ec] bg-white text-[#475467] transition hover:border-[#cbd2dc] hover:bg-[#f6f7f9] hover:text-[#161e24]"
+              className="inline-flex h-9 shrink-0 items-center gap-1 rounded-xl bg-[#161e24] px-3 text-[12.5px] font-bold text-white shadow-[0_2px_0_#0b1116] transition hover:bg-[#232f38] active:translate-y-[1px] whitespace-nowrap"
               title="Back to studio"
               aria-label="Back to studio"
             >
-              <ArrowLeft className="h-4 w-4" />
+              <ChevronLeft className="h-[18px] w-[18px] -ml-1 shrink-0" strokeWidth={2.6} />
+              <span className="hidden sm:inline">Studio</span>
             </Link>
           )}
           <div className="min-w-0">
@@ -1000,6 +1192,29 @@ export function GarmentStudioWorkspace({
               </span>
             </p>
           </div>
+          {/* Undo / Redo right after garment name with larger icons */}
+          <div className="ml-1 hidden shrink-0 items-center gap-0.5 rounded-xl border border-[#dce1e8] bg-white p-0.5 sm:inline-flex" role="group" aria-label="History">
+            <button
+              type="button"
+              onClick={handleUndo}
+              disabled={pastRef.current.length === 0}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#161e24] transition hover:bg-[#f2f4f7] disabled:cursor-not-allowed disabled:opacity-30"
+              title="Undo (⌘Z)"
+              aria-label="Undo"
+            >
+              <Undo2 className="h-[18px] w-[18px]" strokeWidth={2.25} />
+            </button>
+            <button
+              type="button"
+              onClick={handleRedo}
+              disabled={futureRef.current.length === 0}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#161e24] transition hover:bg-[#f2f4f7] disabled:cursor-not-allowed disabled:opacity-30"
+              title="Redo (⌘⇧Z)"
+              aria-label="Redo"
+            >
+              <Redo2 className="h-[18px] w-[18px]" strokeWidth={2.25} />
+            </button>
+          </div>
         </div>
 
         {/* Center Garment Switcher */}
@@ -1008,12 +1223,14 @@ export function GarmentStudioWorkspace({
           role="group"
           aria-label="Garment type"
         >
-          {GARMENT_SWITCH_OPTIONS.map((g) => (
+          {GARMENT_SWITCH_OPTIONS.map((g, idx) => (
             <button
               key={g.id}
               type="button"
+              data-garment-mode={g.id}
               onClick={() => handleSwitchGarment(g.id)}
               aria-pressed={effectiveGarment === g.id}
+              title={`Switch to ${g.label} (${idx + 1})`}
               className={cn(
                 'rounded-md px-3 py-1.5 text-xs font-semibold transition whitespace-nowrap',
                 effectiveGarment === g.id
@@ -1037,7 +1254,7 @@ export function GarmentStudioWorkspace({
                 ? 'border-[#cbd2dc] bg-[#f2f4f7] text-[#161e24]'
                 : 'border-[#e4e7ec] bg-white text-[#667085] hover:bg-[#f6f7f9] hover:text-[#161e24]',
             )}
-            title="Toggle setup & motifs rail"
+            title="Toggle setup & motifs rail (M)"
             aria-label="Toggle setup panel"
           >
             <PanelLeft className="h-4 w-4" />
@@ -1051,164 +1268,112 @@ export function GarmentStudioWorkspace({
                 ? 'border-[#cbd2dc] bg-[#f2f4f7] text-[#161e24]'
                 : 'border-[#e4e7ec] bg-white text-[#667085] hover:bg-[#f6f7f9] hover:text-[#161e24]',
             )}
-            title="Toggle knit preview & checks"
+            title="Toggle knit preview & checks (P)"
             aria-label="Toggle preview and checks panel"
           >
             <PanelRight className="h-4 w-4" />
           </button>
 
-          <div className="hidden items-center rounded-lg border border-[#e4e7ec] bg-white p-0.5 sm:inline-flex">
-            <button
-              type="button"
-              onClick={handleUndo}
-              disabled={pastRef.current.length === 0}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#475467] transition hover:bg-[#f2f4f7] hover:text-[#161e24] disabled:cursor-not-allowed disabled:opacity-35"
-              title="Undo (⌘Z)"
-              aria-label="Undo"
-            >
-              <Undo2 className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={handleRedo}
-              disabled={futureRef.current.length === 0}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#475467] transition hover:bg-[#f2f4f7] hover:text-[#161e24] disabled:cursor-not-allowed disabled:opacity-35"
-              title="Redo (⌘⇧Z)"
-              aria-label="Redo"
-            >
-              <Redo2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          {mode === 'project' && onDuplicateProject && (
-            <button
-              type="button"
-              onClick={() => duplicateProjectMutation.mutate()}
-              disabled={duplicateProjectMutation.isPending}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#dce1e8] bg-white text-[#475467] transition hover:border-[#b8c0cc] hover:bg-[#f6f7f9] hover:text-[#161e24] disabled:opacity-50"
-              title="Duplicate garment project"
-              aria-label="Duplicate garment project"
-            >
-              <Copy className="h-3.5 w-3.5" />
-            </button>
-          )}
-
-          {mode === 'project' && onDeleteProject && (
-            confirmDelete ? (
-              <div className="inline-flex items-center gap-1 rounded-lg border border-[#f2c6bc] bg-[#fef3f0] px-2 py-1 text-[11px]">
-                <span className="font-semibold text-[#b43d22] whitespace-nowrap">Delete?</span>
-                <button
-                  type="button"
-                  disabled={deleteProjectMutation.isPending}
-                  onClick={() => deleteProjectMutation.mutate()}
-                  className="rounded bg-[#b43d22] px-2 py-0.5 font-semibold text-white hover:bg-[#96321b] disabled:opacity-50"
-                >
-                  {deleteProjectMutation.isPending ? '…' : 'Yes'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(false)}
-                  className="rounded px-1.5 py-0.5 font-semibold text-[#475467] hover:bg-white"
-                >
-                  No
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(true)}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[#dce1e8] bg-white text-[#475467] transition hover:border-[#f2c6bc] hover:bg-[#fef3f0] hover:text-[#b43d22]"
-                title="Delete garment project"
-                aria-label="Delete garment project"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            )
-          )}
-
-          {mode === 'chart' && onSaveAsProject && (
-            <button
-              type="button"
-              onClick={() => saveAsProjectMutation.mutate()}
-              disabled={saveAsProjectMutation.isPending}
-              className="hidden items-center gap-1.5 rounded-lg border border-[#dce1e8] bg-white px-3 py-1.5 text-xs font-semibold text-[#161e24] transition hover:border-[#22736c] hover:text-[#1b5c56] disabled:opacity-50 whitespace-nowrap lg:inline-flex"
-              title="Copy into a standalone garment project so you can mix motifs freely"
-            >
-              {saveAsProjectMutation.isPending ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <FolderPlus className="h-3.5 w-3.5 text-[#22736c]" />
-              )}
-              Save as project
-            </button>
-          )}
-
           <button
             type="button"
             onClick={() => saveMutation.mutate(layout)}
             disabled={saveMutation.isPending}
-            className="hidden items-center gap-1.5 rounded-lg border border-[#dce1e8] bg-white px-3 py-1.5 text-xs font-semibold text-[#161e24] transition hover:border-[#b8c0cc] hover:bg-[#f6f7f9] disabled:opacity-50 whitespace-nowrap md:inline-flex"
-            title="Save layout now"
+            className="btn btn-dark h-9 shrink-0 px-3.5 py-0 text-[12.5px] shadow-[0_3px_0_#0a1517] disabled:opacity-50 whitespace-nowrap"
+            title="Save layout now (⌘S)"
           >
-            <Save className="h-3.5 w-3.5" /> Save
-          </button>
-
-          <button
-            type="button"
-            onClick={() => saveAsChartMutation.mutate()}
-            disabled={saveAsChartMutation.isPending}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#22736c] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#1b5c56] disabled:opacity-50 whitespace-nowrap"
-          >
-            {saveAsChartMutation.isPending ? (
+            {saveMutation.isPending ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
-              <Check className="h-3.5 w-3.5" />
+              <Save className="h-3.5 w-3.5" />
             )}
-            Save as new chart
+            <span>{saveMutation.isPending ? 'Saving…' : 'Save'}</span>
           </button>
         </div>
       </header>
 
       {/* Main Split Workspace */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {/* Mobile backdrop for left rail */}
+        <div
+          className={cn(
+            'fixed inset-0 top-14 z-10 bg-ink/20 backdrop-blur-[1px] transition-opacity duration-220 ease-[cubic-bezier(0.22,1,0.36,1)] lg:hidden',
+            showLeft ? 'opacity-100' : 'pointer-events-none opacity-0',
+          )}
+          onClick={() => setShowLeft(false)}
+          aria-hidden="true"
+        />
+        {/* Left Sidebar with smooth slide transition */}
+        <div
+          style={{ width: showLeft ? leftWidth : 0 }}
+          aria-hidden={!showLeft}
+          className={cn(
+            'fixed inset-y-0 top-14 left-0 z-20 h-[calc(100%-3.5rem)] max-w-[90vw] overflow-hidden lg:static lg:top-auto lg:z-auto lg:h-full lg:max-w-none lg:shrink-0',
+            draggingLeft ? 'transition-none' : 'transition-[width,opacity,transform] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)]',
+            showLeft
+              ? 'translate-x-0 opacity-100 shadow-pop lg:shadow-none'
+              : 'pointer-events-none -translate-x-full opacity-0 lg:translate-x-0',
+          )}
+        >
+          <div
+            style={{ width: leftWidth }}
+            className={cn(
+              'h-full max-w-[90vw] lg:max-w-none',
+              draggingLeft ? 'transition-none' : 'transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)]',
+              showLeft ? 'lg:translate-x-0' : 'lg:-translate-x-4',
+            )}
+          >
+            <GarmentLeftRail
+              width={leftWidth}
+              layout={layout}
+              garmentMode={effectiveGarment}
+              grid={composed.grid}
+              primaryDoc={primaryDoc}
+              sourcesById={sourcesById}
+              libraryCharts={libraryQuery.data?.charts ?? []}
+              loadingMotifChartId={loadingMotifChartId}
+              swatchWeightG={layout.swatchWeightG}
+              onChangeSwatchWeightG={handleChangeSwatchWeightG}
+              weightEstimate={weightEstimate}
+              onPatchLayout={handlePatchLayout}
+              onUpdateMotif={handleUpdateMotif}
+              onSelectMotif={(id) => handlePatchLayout({ selectedMotifId: id })}
+              onAddCurrentChart={() => addMotifFromChart(primaryDoc)}
+              onAddLibraryChart={(id) => void handleAddLibraryChart(id)}
+              onDuplicateMotif={handleDuplicateMotif}
+              onDeleteMotif={handleDeleteMotif}
+              onReorderMotif={handleReorderMotif}
+              onEditMotif={(id) => setEditingMotifId(id)}
+              onOpenMotifInChart={handleOpenMotifInChart}
+              hasPrimaryChart={primaryDoc.id !== EMPTY_PRIMARY_DOC.id}
+              baseYarns={layout.baseYarnSwatches}
+              onAddBaseYarn={handleAddBaseYarn}
+              onRemoveBaseYarn={handleRemoveBaseYarn}
+              onResetBaseYarns={handleResetBaseYarns}
+              beanieConstruction={constructions.beanie}
+              mittenConstruction={constructions.mittens}
+              mittenOptions={mittenOptions}
+              onChangeBeanieConstruction={handleChangeBeanieConstruction}
+              onChangeMittenConstruction={handleChangeMittenConstruction}
+              onChangeMittenOptions={handleChangeMittenOptions}
+              brimColor={trim.brimColor}
+              beaniePom={trim.beaniePom}
+              needleSizeMm={trim.needleSizeMm}
+              onChangeBrimColor={handleChangeBrimColor}
+              onChangeBeaniePom={handleChangeBeaniePom}
+              onChangeNeedleSizeMm={handleChangeNeedleSizeMm}
+            />
+          </div>
+        </div>
         {showLeft && (
-          <GarmentLeftRail
-            layout={layout}
-            garmentMode={effectiveGarment}
-            grid={composed.grid}
-            primaryDoc={primaryDoc}
-            sourcesById={sourcesById}
-            libraryCharts={libraryQuery.data?.charts ?? []}
-            loadingMotifChartId={loadingMotifChartId}
-            swatchWeightG={layout.swatchWeightG}
-            onChangeSwatchWeightG={handleChangeSwatchWeightG}
-            weightEstimate={weightEstimate}
-            onPatchLayout={handlePatchLayout}
-            onUpdateMotif={handleUpdateMotif}
-            onSelectMotif={(id) => handlePatchLayout({ selectedMotifId: id })}
-            onAddCurrentChart={() => addMotifFromChart(primaryDoc)}
-            onAddLibraryChart={(id) => void handleAddLibraryChart(id)}
-            onDuplicateMotif={handleDuplicateMotif}
-            onDeleteMotif={handleDeleteMotif}
-            onReorderMotif={handleReorderMotif}
-            onEditMotif={(id) => setEditingMotifId(id)}
-            hasPrimaryChart={primaryDoc.id !== EMPTY_PRIMARY_DOC.id}
-            baseYarns={layout.baseYarnSwatches}
-            onAddBaseYarn={handleAddBaseYarn}
-            onRemoveBaseYarn={handleRemoveBaseYarn}
-            onResetBaseYarns={handleResetBaseYarns}
-            beanieConstruction={constructions.beanie}
-            mittenConstruction={constructions.mittens}
-            mittenOptions={mittenOptions}
-            onChangeBeanieConstruction={handleChangeBeanieConstruction}
-            onChangeMittenConstruction={handleChangeMittenConstruction}
-            onChangeMittenOptions={handleChangeMittenOptions}
-            brimColor={trim.brimColor}
-            beaniePom={trim.beaniePom}
-            needleSizeMm={trim.needleSizeMm}
-            onChangeBrimColor={handleChangeBrimColor}
-            onChangeBeaniePom={handleChangeBeaniePom}
-            onChangeNeedleSizeMm={handleChangeNeedleSizeMm}
+          <ResizeHandle
+            side="right"
+            width={leftWidth}
+            minWidth={260}
+            maxWidth={520}
+            defaultWidth={344}
+            onWidthChange={updateLeftWidth}
+            onDraggingChange={setDraggingLeft}
+            label="Resize setup & motifs panel"
           />
         )}
 
@@ -1311,44 +1476,391 @@ export function GarmentStudioWorkspace({
             onPatchLayout={handlePatchLayout}
             onBeginDrag={handleBeginDrag}
             onClearHighlight={() => setHighlightedWarning(null)}
+            onEditMotif={(id) => setEditingMotifId(id)}
+            onOpenMotifInChart={handleOpenMotifInChart}
+            onDuplicateMotif={handleDuplicateMotif}
+            onDeleteMotif={handleDeleteMotif}
             beanieConstruction={constructions.beanie}
             mittenConstruction={constructions.mittens}
             mittenOptions={mittenOptions}
             brimColor={trim.brimColor}
+            onStatusChange={setCanvasStatus}
+            fitActionRef={canvasFitRef}
+            zoomActionRef={canvasZoomRef}
+            showGuides={showGuides}
+            onToggleGuides={() => setShowGuides((v) => !v)}
+            showSymbols={showSymbols}
+            onToggleSymbols={() => setShowSymbols((v) => !v)}
+            loupeEnabled={loupeEnabled}
+            onToggleLoupe={() => setLoupeEnabled((v) => !v)}
+            gridView={gridView}
           />
         </div>
 
         {showRight && (
-          <GarmentRightRail
-            layout={layout}
-            previewLayout={aiPreviewLayout}
-            garmentMode={effectiveGarment}
-            composed={composed}
-            displayComposed={displayComposed}
-            primaryDoc={primaryDoc}
-            sourcesById={sourcesById}
-            highlightedWarningId={highlightedWarning?.id ?? null}
-            baseYarns={layout.baseYarnSwatches}
-            weightEstimate={weightEstimate}
-            onAddBaseYarn={handleAddBaseYarn}
-            onRemoveBaseYarn={handleRemoveBaseYarn}
-            onResetBaseYarns={handleResetBaseYarns}
-            onPatchLayout={handlePatchLayout}
-            onHighlightWarning={setHighlightedWarning}
-            onApplyFix={handleApplyFix}
-            onSetPreviewLayout={setAiPreviewLayout}
-            onApplyAiLayout={(next) => {
-              commitLayout(next, { debounceMs: 250 });
-              setHighlightedWarning(null);
-            }}
-            beanieConstruction={constructions.beanie}
-            mittenConstruction={constructions.mittens}
-            mittenOptions={mittenOptions}
-            brimColor={trim.brimColor}
-            beaniePom={trim.beaniePom}
+          <ResizeHandle
+            side="left"
+            width={rightWidth}
+            minWidth={250}
+            maxWidth={480}
+            defaultWidth={320}
+            onWidthChange={updateRightWidth}
+            onDraggingChange={setDraggingRight}
+            label="Resize preview & checks panel"
           />
         )}
+        {/* Mobile backdrop for right rail */}
+        <div
+          className={cn(
+            'fixed inset-0 top-14 z-10 bg-ink/20 backdrop-blur-[1px] transition-opacity duration-220 ease-[cubic-bezier(0.22,1,0.36,1)] lg:hidden',
+            showRight ? 'opacity-100' : 'pointer-events-none opacity-0',
+          )}
+          onClick={() => setShowRight(false)}
+          aria-hidden="true"
+        />
+        {/* Right Sidebar with smooth slide transition */}
+        <div
+          style={{ width: showRight ? rightWidth : 0 }}
+          aria-hidden={!showRight}
+          className={cn(
+            'fixed inset-y-0 top-14 right-0 z-20 h-[calc(100%-3.5rem)] max-w-[90vw] overflow-hidden lg:static lg:top-auto lg:z-auto lg:h-full lg:max-w-none lg:shrink-0',
+            draggingRight ? 'transition-none' : 'transition-[width,opacity,transform] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)]',
+            showRight
+              ? 'translate-x-0 opacity-100 shadow-pop lg:shadow-none'
+              : 'pointer-events-none translate-x-full opacity-0 lg:translate-x-0',
+          )}
+        >
+          <div
+            style={{ width: rightWidth }}
+            className={cn(
+              'h-full max-w-[90vw] lg:max-w-none',
+              draggingRight ? 'transition-none' : 'transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)]',
+              showRight ? 'lg:translate-x-0' : 'lg:translate-x-4',
+            )}
+          >
+            <GarmentRightRail
+              width={rightWidth}
+              layout={layout}
+              previewLayout={aiPreviewLayout}
+              garmentMode={effectiveGarment}
+              composed={composed}
+              displayComposed={displayComposed}
+              primaryDoc={primaryDoc}
+              sourcesById={sourcesById}
+              highlightedWarningId={highlightedWarning?.id ?? null}
+              baseYarns={layout.baseYarnSwatches}
+              weightEstimate={weightEstimate}
+              onAddBaseYarn={handleAddBaseYarn}
+              onRemoveBaseYarn={handleRemoveBaseYarn}
+              onResetBaseYarns={handleResetBaseYarns}
+              onPatchLayout={handlePatchLayout}
+              onHighlightWarning={setHighlightedWarning}
+              onApplyFix={handleApplyFix}
+              onSetPreviewLayout={setAiPreviewLayout}
+              onApplyAiLayout={(next) => {
+                commitLayout(next, { debounceMs: 250 });
+                setHighlightedWarning(null);
+              }}
+              beanieConstruction={constructions.beanie}
+              mittenConstruction={constructions.mittens}
+              mittenOptions={mittenOptions}
+              brimColor={trim.brimColor}
+              beaniePom={trim.beaniePom}
+            />
+          </div>
+        </div>
       </div>
+
+      {/* Full-width Status Bar Footer below sidebars and canvas, matching Chart Editor */}
+      {(() => {
+        const activeMotif = layout.motifs.find((m) => m.id === layout.selectedMotifId) ?? null;
+        const warnCount = composed.warnings.filter((w) => w.severity === 'warn').length;
+        const garmentLabel =
+          effectiveGarment === 'sweater'
+            ? 'Sweater'
+            : effectiveGarment === 'beanie'
+              ? 'Beanie'
+              : effectiveGarment === 'mittens'
+                ? 'Mittens'
+                : 'Panel';
+        const rowUnit = effectiveGarment === 'beanie' || effectiveGarment === 'mittens' ? 'rnds' : 'rows';
+        const rowWord = effectiveGarment === 'beanie' || effectiveGarment === 'mittens' ? 'Rnd' : 'Row';
+        return (
+          <footer className="relative z-20 flex h-10 shrink-0 items-center justify-between gap-3 border-t border-[#e4e7ec] bg-white px-3 text-[11px] font-medium text-[#667085]">
+            <span className="flex min-w-0 items-center gap-1.5 truncate">
+              <span className="hidden shrink-0 items-center gap-1 rounded-md bg-[#161e24] px-1.5 py-0.5 text-[10.5px] font-bold text-white sm:inline-flex">
+                {activeMotif ? (
+                  <>
+                    {activeMotif.locked ? <Lock className="h-2.5 w-2.5 shrink-0" /> : <Move className="h-2.5 w-2.5 shrink-0" />}
+                    <span className="max-w-[120px] truncate">{activeMotif.label}</span>
+                  </>
+                ) : (
+                  <span>{garmentLabel}</span>
+                )}
+              </span>
+              {canvasStatus.hoverInfo ? (
+                <span className="flex min-w-0 items-center gap-1.5 truncate tabular-nums">
+                  <span
+                    className="inline-block h-3 w-3 shrink-0 rounded-[3px] border border-black/20"
+                    style={{ backgroundColor: canvasStatus.hoverInfo.colorHex }}
+                    aria-hidden="true"
+                  />
+                  <span className="font-semibold text-[#161e24]">
+                    {rowWord} {canvasStatus.hoverInfo.displayRow}, St {canvasStatus.hoverInfo.realCol + 1}
+                  </span>
+                  <span className="truncate">{canvasStatus.hoverInfo.colorName}</span>
+                  {canvasStatus.hoverInfo.motifLabel && (
+                    <span className="truncate text-[#1b5c56]">
+                      · {canvasStatus.hoverInfo.motifLabel}
+                      {canvasStatus.hoverInfo.scaleLabel ? ` (${canvasStatus.hoverInfo.scaleLabel})` : ''}
+                    </span>
+                  )}
+                </span>
+              ) : activeMotif ? (
+                <span className="truncate tabular-nums">
+                  {activeMotif.widthStitches}×{activeMotif.heightRounds} st · col {activeMotif.col + 1}, row {composed.grid.rows - activeMotif.row}
+                  {activeMotif.locked ? ' · Locked' : ''}
+                  <span className="hidden text-[#98a2b3] xl:inline"> · Drag to move · E quick edit · Double-click for chart</span>
+                </span>
+              ) : (
+                <span className="truncate text-[#98a2b3]">
+                  Hover a stitch to inspect
+                  <span className="hidden md:inline"> · Click a motif to adjust</span>
+                </span>
+              )}
+            </span>
+
+            <span className="flex shrink-0 items-center gap-1.5">
+              {canvasStatus.isBackFocused && (
+                <>
+                  <span className="hidden font-semibold text-[#1b5c56] xl:inline">Back seam</span>
+                  <span className="hidden text-[#d0d5dd] xl:inline">·</span>
+                </>
+              )}
+              <span className="hidden tabular-nums lg:inline">
+                {composed.grid.cols}×{composed.grid.rows} {rowUnit}
+              </span>
+              <span className="hidden text-[#d0d5dd] lg:inline">·</span>
+              <span className="hidden font-semibold text-[#1b5c56] tabular-nums lg:inline">
+                {composed.grid.actualWidthCm}×{composed.grid.actualHeightCm} cm
+              </span>
+              <span className="hidden text-[#d0d5dd] xl:inline">·</span>
+              <span className={cn('hidden tabular-nums xl:inline', warnCount > 0 ? 'font-semibold text-[#b45309]' : '')}>
+                {warnCount > 0
+                  ? `${warnCount} warning${warnCount === 1 ? '' : 's'}`
+                  : `${composed.doc.palette.length} color${composed.doc.palette.length === 1 ? '' : 's'}`}
+              </span>
+              <span className="hidden h-4 w-px bg-[#e4e7ec] lg:inline-block" aria-hidden="true" />
+
+              {/* Focus zoom, Guides, Symbols */}
+              <button
+                type="button"
+                onClick={() => setLoupeEnabled((v) => !v)}
+                className={cn(
+                  'hidden h-7 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition whitespace-nowrap sm:inline-flex',
+                  loupeEnabled
+                    ? 'border-[#161e24] bg-[#161e24] text-white'
+                    : 'border-[#e4e7ec] bg-white text-[#475467] hover:border-[#cfd4dc] hover:text-[#161e24]',
+                )}
+                aria-pressed={loupeEnabled}
+                aria-label="Focus zoom"
+                title="Magnify stitches under your cursor (F)"
+              >
+                <Search className="h-3 w-3" />
+                <span className="hidden md:inline">Focus</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowGuides((v) => !v)}
+                className={cn(
+                  'hidden h-7 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition whitespace-nowrap sm:inline-flex',
+                  showGuides
+                    ? 'border-teal/40 bg-teal-soft text-teal-dark'
+                    : 'border-[#e4e7ec] bg-white text-[#475467] hover:border-[#cfd4dc] hover:text-[#161e24]',
+                )}
+                aria-pressed={showGuides}
+                aria-label="Guides"
+                title="Toggle shaping & ribbing zone guides (G)"
+              >
+                <Grid3x3 className="h-3 w-3" />
+                <span className="hidden md:inline">Guides</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSymbols((v) => !v)}
+                className={cn(
+                  'hidden h-7 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition whitespace-nowrap sm:inline-flex',
+                  showSymbols
+                    ? 'border-[#161e24] bg-[#161e24] text-white'
+                    : 'border-[#e4e7ec] bg-white text-[#475467] hover:border-[#cfd4dc] hover:text-[#161e24]',
+                )}
+                aria-pressed={showSymbols}
+                aria-label="Symbols"
+                title="Show chart symbols when zoomed in (Y)"
+              >
+                {showSymbols ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                <span className="hidden md:inline">Symbols</span>
+              </button>
+
+              {/* View menu (opens upward above footer) */}
+              <div className="relative hidden sm:block">
+                <button
+                  type="button"
+                  onClick={() => setViewMenuOpen((v) => !v)}
+                  className={cn(
+                    'inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition whitespace-nowrap',
+                    viewMenuOpen
+                      ? 'border-[#161e24] bg-[#161e24] text-white'
+                      : 'border-[#e4e7ec] bg-white text-[#475467] hover:border-[#cfd4dc] hover:text-[#161e24]',
+                  )}
+                  aria-haspopup="menu"
+                  aria-expanded={viewMenuOpen}
+                  aria-label="View options"
+                  title="View — row/column numbers, direction and alternate numbering"
+                >
+                  <SlidersHorizontal className="h-3 w-3" />
+                  <span className="hidden md:inline">View</span>
+                  <ChevronUp
+                    className={cn(
+                      'hidden h-3 w-3 opacity-70 transition-transform duration-200 ease-[cubic-bezier(0.34,1.56,0.64,1)] md:inline',
+                      viewMenuOpen && 'rotate-180',
+                    )}
+                  />
+                </button>
+                <SpringPopover
+                  open={viewMenuOpen}
+                  onClose={() => setViewMenuOpen(false)}
+                  placement="up"
+                  className="absolute right-0 bottom-full mb-2 w-[264px] rounded-xl border border-[#dce1e8] bg-white p-2 shadow-[0_14px_34px_-12px_rgba(22,30,36,0.28)]"
+                >
+                      <div className="flex items-center justify-between px-1.5 pb-1.5">
+                        <span className="text-[10px] font-bold tracking-[0.08em] text-[#667085] uppercase">Grid numbering</span>
+                        <button
+                          type="button"
+                          onClick={() => updateGridView(DEFAULT_GARMENT_GRID_VIEW)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold text-[#667085] hover:bg-[#f2f4f7] hover:text-[#161e24]"
+                          title="Reset numbering view options"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" /> Reset
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1 px-1 pb-2">
+                        {([
+                          ['showColTop', 'Top cols'],
+                          ['showColBottom', 'Bottom cols'],
+                          ['showRowLeft', 'Left rows'],
+                          ['showRowRight', 'Right rows'],
+                        ] as const).map(([key, label]) => (
+                          <label
+                            key={key}
+                            className="flex cursor-pointer items-center gap-1.5 rounded-md border border-[#e4e7ec] bg-[#fafbfc] px-2 py-1 text-[11px] font-medium text-[#161e24] hover:bg-[#f2f4f7]"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={gridView[key]}
+                              onChange={(e) => updateGridView({ [key]: e.target.checked })}
+                              className="h-3.5 w-3.5 accent-[#22736c]"
+                            />
+                            {label}
+                          </label>
+                        ))}
+                      </div>
+
+                      <div className="space-y-1 border-t border-[#e4e7ec] px-1 pt-2">
+                        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-[11px] font-medium text-[#161e24] hover:bg-[#f2f4f7]">
+                          <span>Right to left columns</span>
+                          <input
+                            type="checkbox"
+                            checked={gridView.colRtl}
+                            onChange={(e) => updateGridView({ colRtl: e.target.checked })}
+                            className="h-3.5 w-3.5 accent-[#22736c]"
+                          />
+                        </label>
+                        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-[11px] font-medium text-[#161e24] hover:bg-[#f2f4f7]">
+                          <span>Bottom to top rows</span>
+                          <input
+                            type="checkbox"
+                            checked={gridView.rowBottomToTop}
+                            onChange={(e) => updateGridView({ rowBottomToTop: e.target.checked })}
+                            className="h-3.5 w-3.5 accent-[#22736c]"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="border-t border-[#e4e7ec] px-1.5 pt-2 pb-1">
+                        <label className="block">
+                          <span className="mb-1 block text-[10px] font-semibold tracking-wide text-[#667085] uppercase">
+                            Label density
+                          </span>
+                          <select
+                            value={gridView.numberMode}
+                            onChange={(e) => updateGridView({ numberMode: e.target.value as GarmentNumberMode })}
+                            className="h-7 w-full rounded-md border border-[#dce1e8] bg-white px-2 text-[11px] font-semibold text-[#161e24] outline-none focus:border-[#22736c]"
+                          >
+                            <option value="auto">Auto (zoom based)</option>
+                            <option value="all">Every stitch / row</option>
+                            <option value="alternate">Alternate (every 2nd)</option>
+                            <option value="every5">Every 5th</option>
+                            <option value="every10">Every 10th</option>
+                            <option value="hidden">Hidden</option>
+                          </select>
+                        </label>
+                        {layout.wrapX && (
+                          <p className="mt-1.5 text-[10px] leading-snug text-[#1b5c56]">
+                            Wrapped view counts stitches starting from 1 across the visible grid.
+                          </p>
+                        )}
+                      </div>
+                    </SpringPopover>
+              </div>
+
+              {/* Zoom pill */}
+              <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-[#e4e7ec] bg-white p-0.5 transition-shadow duration-200 focus-within:shadow-sm hover:border-[#cfd4dc]">
+                <button
+                  type="button"
+                  onClick={() => canvasZoomRef.current?.(-2)}
+                  disabled={canvasStatus.cellW <= GARMENT_MIN_CELL_W}
+                  className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[#667085] transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] hover:bg-[#f2f4f7] hover:text-[#161e24] active:scale-90 disabled:cursor-not-allowed disabled:opacity-35"
+                  title="Zoom out grid (-)"
+                  aria-label="Zoom out grid"
+                >
+                  <ZoomOut className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => canvasFitRef.current?.()}
+                  className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-[#161e24] tabular-nums transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] hover:bg-[#f2f4f7] active:scale-95"
+                  title="Fit garment grid to canvas (0)"
+                >
+                  <Maximize2 className="h-2.5 w-2.5 text-[#667085]" />
+                  {canvasStatus.cellW}px
+                </button>
+                <button
+                  type="button"
+                  onClick={() => canvasZoomRef.current?.(2)}
+                  disabled={canvasStatus.cellW >= GARMENT_MAX_CELL_W}
+                  className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[#667085] transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] hover:bg-[#f2f4f7] hover:text-[#161e24] active:scale-90 disabled:cursor-not-allowed disabled:opacity-35"
+                  title="Zoom in grid (+)"
+                  aria-label="Zoom in grid"
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setHelpOpen(true)}
+                title="Keyboard shortcuts (?)"
+                aria-label="Keyboard shortcuts"
+                className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg text-[#667085] transition hover:bg-[#f2f4f7] hover:text-[#161e24]"
+              >
+                <Keyboard className="h-3.5 w-3.5" />
+              </button>
+            </span>
+          </footer>
+        );
+      })()}
 
       {/* Toast / Confirmation Banner */}
       {(createdChart || createdProject || createError) && (
@@ -1418,6 +1930,7 @@ export function GarmentStudioWorkspace({
             onClose={() => setEditingMotifId(null)}
             onSavedSource={handleSavedSource}
             onSavedCopy={handleSavedCopy}
+            onOpenFullEditor={() => handleOpenMotifInChart(editingMotif.id)}
           />
         );
       })()}
@@ -1441,6 +1954,15 @@ export function GarmentStudioWorkspace({
           setPendingOversizedChart(null);
           placeMotifFromChart(chart, { widthStitches, heightRounds });
         }}
+      />
+
+      <ShortcutsHelpDialog
+        open={helpOpen}
+        onClose={() => setHelpOpen(false)}
+        groups={garmentShortcutGroups}
+        title="Garment Studio shortcuts"
+        subtitle="Move motifs, switch views, and jump to the Chart Editor from your keyboard."
+        tip="Tip: select a motif and press ⇧E (or double-click it) to edit it in the full Chart Editor."
       />
     </div>
   );

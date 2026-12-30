@@ -3,48 +3,56 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
-  Bot,
-  CheckCircle2,
   Copy,
   ExternalLink,
-  Eye,
   Grid3x3,
+  Home,
   Layers,
   Loader2,
   LogOut,
   Menu,
   Plus,
-  RotateCcw,
   Search,
   Shirt,
   Sparkles,
   Trash2,
   User,
-  Wand2,
   X,
 } from 'lucide-react';
 import type { CraftId, GarmentType } from '@stitchgrid/core';
 import { Brand } from '@/components/Brand';
 import { DevicePairDialog } from '@/components/DevicePairDialog';
-import { PixelBirdArt } from '@/components/PixelBirdArt';
 import { CreateChartPanel, type CreateChartMode } from '@/components/CreateChartPanel';
-import { McpSetup, ToolChips } from '@/components/McpSetup';
+import { LandingHomeView } from '@/components/LandingHomeView';
 import { ChartCard } from '@/components/ChartCard';
 import { ProjectCard } from '@/components/ProjectCard';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { CRAFT_META, cn } from '@/lib/utils';
 
+type HomeViewParam = 'home' | 'studio';
+
 export const Route = createFileRoute('/')({
+  validateSearch: (search: Record<string, unknown>): { view?: HomeViewParam } => {
+    if (search.view === 'home' || search.view === 'studio') return { view: search.view };
+    return {};
+  },
   component: HomePage,
 });
 
+const GARMENT_OPTIONS: ReadonlyArray<{ id: GarmentType; label: string; detail: string }> = [
+  { id: 'beanie', label: 'Beanie', detail: 'Crown shaping & brim ribbing' },
+  { id: 'sweater', label: 'Sweater', detail: 'Front, back & sleeve layout' },
+  { id: 'mittens', label: 'Mittens', detail: 'Paired cuff, hand & thumb' },
+  { id: 'free', label: 'Free size', detail: 'Custom dimensions & gauge' },
+];
+
 function HomePage() {
   const { user, authEnabled, logout } = useAuth();
+  const { view } = Route.useSearch();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [trashOpen, setTrashOpen] = useState(false);
   const [pairCode, setPairCode] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
     return new URLSearchParams(window.location.search).get('pair') ?? '';
@@ -64,9 +72,10 @@ function HomePage() {
   const [chartCraft, setChartCraft] = useState<'all' | CraftId>('all');
   const [chartSort, setChartSort] = useState<'recent' | 'name' | 'stitches' | 'size'>('recent');
   const [createMode, setCreateMode] = useState<CreateChartMode>('blank');
-  const [newGarmentOpen, setNewGarmentOpen] = useState(false);
+  const [newGarmentModalOpen, setNewGarmentModalOpen] = useState(false);
   const [confirmDeleteGarmentId, setConfirmDeleteGarmentId] = useState<string | null>(null);
   const closeMobileNav = () => setMobileNavOpen(false);
+
   const handleSignOut = async () => {
     setSigningOut(true);
     closeMobileNav();
@@ -78,6 +87,7 @@ function HomePage() {
       setSigningOut(false);
     }
   };
+
   const craftsQuery = useQuery({ queryKey: ['crafts'], queryFn: api.listCrafts, staleTime: Infinity });
   const chartsQuery = useQuery({ queryKey: ['charts'], queryFn: api.listCharts });
   const charts = chartsQuery.data?.charts ?? [];
@@ -85,21 +95,11 @@ function HomePage() {
   const projects = projectsQuery.data?.projects ?? [];
   const garmentsQuery = useQuery({ queryKey: ['garments'], queryFn: api.listGarments });
   const garments = garmentsQuery.data?.garments ?? [];
-  const trashQuery = useQuery({ queryKey: ['trash'], queryFn: api.listTrash, enabled: trashOpen });
-  const invalidateTrash = () => {
-    void queryClient.invalidateQueries({ queryKey: ['trash'] });
-    void queryClient.invalidateQueries({ queryKey: ['charts'] });
-    void queryClient.invalidateQueries({ queryKey: ['projects'] });
-  };
-  const restoreChartMut = useMutation({ mutationFn: (id: string) => api.restoreTrashChart(id), onSuccess: invalidateTrash });
-  const purgeChartMut = useMutation({ mutationFn: (id: string) => api.purgeTrashChart(id), onSuccess: invalidateTrash });
-  const restoreProjectMut = useMutation({ mutationFn: (id: string) => api.restoreTrashProject(id), onSuccess: invalidateTrash });
-  const purgeProjectMut = useMutation({ mutationFn: (id: string) => api.purgeTrashProject(id), onSuccess: invalidateTrash });
 
   const createGarmentMut = useMutation({
     mutationFn: (garment: GarmentType) => api.createGarment({ garment }),
     onSuccess: (created) => {
-      setNewGarmentOpen(false);
+      setNewGarmentModalOpen(false);
       void queryClient.invalidateQueries({ queryKey: ['garments'] });
       void navigate({ to: '/garments/$garmentId', params: { garmentId: created.id } });
     },
@@ -149,19 +149,107 @@ function HomePage() {
 
   const hasActiveChartFilter = chartCraft !== 'all' || chartSearch.trim().length > 0;
 
+  const openNewGarmentModal = () => {
+    closeMobileNav();
+    setNewGarmentModalOpen(true);
+  };
+
+  const jumpToNewChart = () => {
+    closeMobileNav();
+    if (view === 'home') {
+      void navigate({ to: '/', search: {} }).then(() => {
+        window.setTimeout(() => document.getElementById('new')?.scrollIntoView({ behavior: 'smooth' }), 60);
+      });
+      return;
+    }
+    document.getElementById('new')?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  const newGarmentModal = newGarmentModalOpen && (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-label="New garment"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) setNewGarmentModalOpen(false);
+      }}
+    >
+      <div className="animate-pop card w-full max-w-md overflow-hidden">
+        <div className="flex items-center justify-between border-b border-line px-5 py-4">
+          <div>
+            <h2 className="font-display text-xl font-semibold text-ink">New garment</h2>
+            <p className="text-xs text-ink-soft">Choose a silhouette to launch in Garment Studio.</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNewGarmentModalOpen(false)}
+            className="icon-btn"
+            aria-label="Close new garment dialog"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="grid grid-cols-1 gap-2 p-5 sm:grid-cols-2">
+          {GARMENT_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              disabled={createGarmentMut.isPending}
+              onClick={() => createGarmentMut.mutate(opt.id)}
+              className="group flex flex-col items-start gap-1 rounded-xl border border-line-strong bg-white p-3.5 text-left transition hover:-translate-y-0.5 hover:border-coral hover:bg-coral-soft/60 disabled:opacity-50"
+            >
+              <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-coral-soft text-coral-dark transition group-hover:bg-coral group-hover:text-white">
+                {createGarmentMut.isPending && createGarmentMut.variables === opt.id ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Shirt className="h-4 w-4" />
+                )}
+              </span>
+              <span className="mt-1 text-sm font-semibold text-ink">{opt.label}</span>
+              <span className="text-[11px] leading-snug text-ink-soft">{opt.detail}</span>
+            </button>
+          ))}
+        </div>
+        {createGarmentMut.isError && (
+          <p role="alert" className="mx-5 mb-4 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
+            {(createGarmentMut.error as Error)?.message || 'Could not create garment project.'}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+
+  // Segregated Homepage view when opened via /?view=home
+  if (view === 'home') {
+    return (
+      <>
+        <DevicePairDialog open={Boolean(pairCode)} code={pairCode} onClose={closePairDialog} />
+        <LandingHomeView
+          mode="authenticated"
+          userName={authEnabled ? user.name || 'Profile' : 'Profile'}
+          onOpenStudio={() => void navigate({ to: '/', search: {} })}
+          onNewGarment={openNewGarmentModal}
+          onNewChart={jumpToNewChart}
+        />
+        {newGarmentModal}
+      </>
+    );
+  }
+
   return (
     <div className="paper-dots min-h-screen overflow-x-clip">
-      {/* Header */}
+      {/* Logged-in Studio Header */}
       <header className="sticky top-0 z-30 border-b border-line-strong/80 bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:h-16 sm:gap-8 sm:px-5">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:h-16 sm:gap-6 sm:px-5">
           <Brand hideWordmarkOnTiny />
 
-          <nav className="hidden items-center gap-6 text-sm font-semibold text-ink-soft md:flex" aria-label="Primary">
+          <nav className="hidden items-center gap-5 text-sm font-semibold text-ink-soft md:flex" aria-label="Studio">
             <a href="#garment-studio" className="whitespace-nowrap shrink-0 transition hover:text-coral-dark">
-              Garment Studio
+              Garments{garments.length > 0 ? ` (${garments.length})` : ''}
             </a>
             <a href="#projects" className="whitespace-nowrap shrink-0 transition hover:text-ink">
-              Projects
+              Projects{projects.length > 0 ? ` (${projects.length})` : ''}
             </a>
             <a href="#charts" className="whitespace-nowrap shrink-0 transition hover:text-ink">
               Charts{charts.length > 0 ? ` (${charts.length})` : ''}
@@ -169,40 +257,21 @@ function HomePage() {
             <Link to="/features" className="whitespace-nowrap shrink-0 transition hover:text-teal-dark">
               Features
             </Link>
-            <a href="#agents" className="whitespace-nowrap shrink-0 transition hover:text-ink">
-              Agents
-            </a>
-            <a
-              href="/docs"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition hover:text-ink"
-            >
-              API docs <ExternalLink className="h-3 w-3 opacity-70" />
-            </a>
+            <Link to="/" search={{ view: 'home' }} className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition hover:text-ink">
+              <Home className="h-3.5 w-3.5 opacity-75" />
+              Homepage
+            </Link>
           </nav>
 
           <div className="flex shrink-0 items-center gap-2">
             <div className="hidden items-center gap-1.5 md:flex">
-              {authEnabled && (
-                <button
-                  type="button"
-                  onClick={() => setTrashOpen(true)}
-                  className="icon-btn"
-                  aria-label="Trash"
-                  title="Trash (deleted charts & projects)"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              )}
               <Link
                 to="/profile"
-                className="btn btn-outline max-w-[170px] px-3 py-2 text-[13px] whitespace-nowrap shrink-0"
-                title={authEnabled ? `Profile & account (${user.email})` : 'Profile & studio overview'}
+                className="btn btn-outline max-w-[150px] px-3 py-2 text-[13px] whitespace-nowrap shrink-0"
+                title={authEnabled ? `Profile, API keys & Trash (${user.email})` : 'Profile, Trash & studio overview'}
               >
                 <User className="h-3.5 w-3.5 shrink-0" />
-                <span className="hidden truncate lg:inline">{authEnabled ? user.name || 'Profile' : 'Profile'}</span>
-                <span className="lg:hidden">Profile</span>
+                <span className="truncate">{authEnabled ? user.name || 'Profile' : 'Profile'}</span>
               </Link>
               {authEnabled && (
                 <button
@@ -217,9 +286,20 @@ function HomePage() {
                 </button>
               )}
             </div>
+            <button
+              type="button"
+              onClick={openNewGarmentModal}
+              className="hidden btn border border-coral/40 bg-coral-soft px-3 py-2 text-[13px] text-coral-dark hover:border-coral hover:bg-coral hover:text-white whitespace-nowrap shrink-0 sm:inline-flex"
+            >
+              <Shirt className="h-3.5 w-3.5" />
+              <span>New garment</span>
+            </button>
             <a
               href="#new"
-              onClick={closeMobileNav}
+              onClick={(e) => {
+                e.preventDefault();
+                jumpToNewChart();
+              }}
               className="btn btn-dark px-3.5 py-2 text-[13px] whitespace-nowrap shrink-0"
             >
               <span className="sm:hidden">New</span>
@@ -245,7 +325,14 @@ function HomePage() {
             className="animate-pop absolute inset-x-0 top-full z-40 border-b border-line-strong bg-white p-2 shadow-pop md:hidden"
           >
             <nav className="grid grid-cols-2 gap-1 text-[13px] font-semibold text-ink">
-              <a href="#garment-studio" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 text-coral-dark transition hover:bg-coral-soft">
+              <button
+                type="button"
+                onClick={openNewGarmentModal}
+                className="rounded-xl px-3 py-2.5 text-left text-coral-dark transition hover:bg-coral-soft"
+              >
+                New garment
+              </button>
+              <a href="#garment-studio" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
                 Garment Studio
               </a>
               <a href="#projects" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
@@ -257,16 +344,12 @@ function HomePage() {
               <Link to="/features" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 text-teal-dark transition hover:bg-teal-soft">
                 Features
               </Link>
-              <a href="#agents" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
-                Agents
-              </a>
-              <a
-                href="/beanie-design"
-                onClick={closeMobileNav}
-                className="rounded-xl px-3 py-2.5 text-[#7c5506] transition hover:bg-butter-soft"
-              >
-                Beanie design
-              </a>
+              <Link to="/" search={{ view: 'home' }} onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
+                Homepage
+              </Link>
+              <Link to="/profile" search={{ section: 'trash' }} onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 text-ink-soft transition hover:bg-paper">
+                Trash
+              </Link>
               <a
                 href="/docs"
                 target="_blank"
@@ -301,230 +384,55 @@ function HomePage() {
           </div>
         )}
       </header>
+
       <DevicePairDialog open={Boolean(pairCode)} code={pairCode} onClose={closePairDialog} />
-      {trashOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-xs"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Trash"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setTrashOpen(false);
-          }}
-        >
-          <div className="animate-pop card w-full max-w-lg overflow-hidden">
-            <div className="flex items-center justify-between border-b border-line px-5 py-4">
-              <div>
-                <h2 className="font-display text-xl font-semibold text-ink">Trash</h2>
-                <p className="text-xs text-ink-soft">Deleted charts and projects stay recoverable until purged.</p>
-              </div>
-              <button type="button" onClick={() => setTrashOpen(false)} className="icon-btn" aria-label="Close trash">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="thin-scroll max-h-[65vh] space-y-4 overflow-y-auto p-5">
-              {(restoreChartMut.isError || purgeChartMut.isError || restoreProjectMut.isError || purgeProjectMut.isError) && (
-                <p role="alert" className="rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
-                  {((restoreChartMut.error || purgeChartMut.error || restoreProjectMut.error || purgeProjectMut.error) as Error)?.message || 'Trash action failed.'}
-                </p>
-              )}
-              {trashQuery.isPending ? (
-                <p className="flex items-center gap-2 py-6 text-xs text-ink-soft"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading trash…</p>
-              ) : trashQuery.isError ? (
-                <p className="text-xs text-coral-dark">Could not load trash.</p>
-              ) : (trashQuery.data?.charts.length ?? 0) + (trashQuery.data?.projects.length ?? 0) === 0 ? (
-                <p className="rounded-xl border border-dashed border-line-strong py-8 text-center text-xs text-ink-soft">Trash is empty.</p>
-              ) : (
-                <>
-                  {(trashQuery.data?.charts.length ?? 0) > 0 && (
-                    <div>
-                      <p className="mb-1.5 text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">Charts</p>
-                      <ul className="divide-y divide-line rounded-xl border border-line bg-white">
-                        {trashQuery.data!.charts.map((c) => (
-                          <li key={c.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-                            <div className="min-w-0">
-                              <p className="truncate font-semibold text-ink">{c.title}</p>
-                              <p className="text-[10.5px] text-ink-soft">{c.width}×{c.height} · deleted {c.deletedAt ? new Date(c.deletedAt).toLocaleDateString() : ''}</p>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1">
-                              <button type="button" onClick={() => restoreChartMut.mutate(c.id)} disabled={restoreChartMut.isPending} className="btn btn-outline px-2 py-1 text-[11px]">
-                                <RotateCcw className="h-3 w-3" /> Restore
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => { if (window.confirm(`Permanently delete "${c.title}"? This cannot be undone.`)) purgeChartMut.mutate(c.id); }}
-                                disabled={purgeChartMut.isPending}
-                                className="icon-btn text-coral-dark hover:bg-coral-soft"
-                                aria-label={`Permanently delete ${c.title}`}
-                                title="Delete forever"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  {(trashQuery.data?.projects.length ?? 0) > 0 && (
-                    <div>
-                      <p className="mb-1.5 text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">Projects</p>
-                      <ul className="divide-y divide-line rounded-xl border border-line bg-white">
-                        {trashQuery.data!.projects.map((pr) => (
-                          <li key={pr.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-                            <div className="min-w-0">
-                              <p className="truncate font-semibold text-ink">{pr.title}</p>
-                              <p className="text-[10.5px] text-ink-soft">{pr.partCount} part{pr.partCount === 1 ? '' : 's'} · deleted {pr.deletedAt ? new Date(pr.deletedAt).toLocaleDateString() : ''}</p>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1">
-                              <button type="button" onClick={() => restoreProjectMut.mutate(pr.id)} disabled={restoreProjectMut.isPending} className="btn btn-outline px-2 py-1 text-[11px]">
-                                <RotateCcw className="h-3 w-3" /> Restore
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => { if (window.confirm(`Permanently delete project "${pr.title}" and its part charts? This cannot be undone.`)) purgeProjectMut.mutate(pr.id); }}
-                                disabled={purgeProjectMut.isPending}
-                                className="icon-btn text-coral-dark hover:bg-coral-soft"
-                                aria-label={`Permanently delete ${pr.title}`}
-                                title="Delete forever"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {newGarmentModal}
 
       <main>
-        {/* Hero */}
-        <section className="mx-auto grid max-w-6xl items-center gap-10 px-4 pt-10 pb-14 sm:gap-12 sm:px-5 sm:pt-12 sm:pb-16 md:pt-16 lg:grid-cols-[1.05fr_0.95fr] lg:pt-20 lg:pb-24">
-          <div className="animate-rise min-w-0">
-            <span className="pill bg-teal-soft text-teal-dark">
-              <Sparkles className="h-3.5 w-3.5" />
-              Agent-native pattern studio
-            </span>
-            <h1 className="mt-4 font-display text-[38px] leading-[1.02] font-semibold tracking-[-0.02em] text-balance sm:mt-5 sm:text-6xl sm:leading-[0.98] xl:text-[68px]">
-              Design stitch charts.
-              <br />
-              <span className="relative inline-block text-coral italic">
-                Let your agent
-                <svg className="absolute -bottom-2 left-0 h-3 w-full text-butter" viewBox="0 0 200 12" preserveAspectRatio="none" aria-hidden="true">
-                  <path d="M2 8 Q 50 1 100 7 T 198 5" fill="none" stroke="currentColor" strokeWidth="4" strokeLinecap="round" />
-                </svg>
-              </span>{' '}
-              do the clicking.
-            </h1>
-            <p className="mt-5 max-w-xl text-[15.5px] leading-relaxed text-ink-soft sm:mt-7 sm:text-[17px]">
-              StitchGrid is a pattern studio for pixel art, cross-stitch, fuse beads, diamond painting, knitting and crochet — with a{' '}
-              <strong className="font-semibold text-ink">real REST API</strong> and an{' '}
-              <strong className="font-semibold text-ink">MCP server</strong> baked in. Draw it yourself, or let any AI agent build,
-              preview and refine the chart for you.
-            </p>
-            <div className="mt-7 flex flex-wrap items-center gap-2.5 sm:mt-8 sm:gap-3">
-              <a href="#new" className="btn btn-primary px-4 py-2.5 text-[14px] sm:px-5 sm:py-3 sm:text-[15px]">
-                Start a new chart
-                <ArrowRight className="h-4 w-4" strokeWidth={2.5} />
-              </a>
-              <a
-                href="#garment-studio"
-                className="btn border border-coral/40 bg-coral-soft px-4 py-2.5 text-[14px] text-coral-dark shadow-[0_3px_0_rgba(229,98,74,0.18)] transition hover:border-coral hover:bg-coral hover:text-white sm:px-5 sm:py-3 sm:text-[15px]"
-              >
-                <Shirt className="h-4 w-4" />
-                Garment Studio
-              </a>
-              <a href="#agents" className="btn btn-outline px-4 py-2.5 text-[14px] sm:px-5 sm:py-3 sm:text-[15px]">
-                <Bot className="h-4 w-4" />
-                Connect an agent
-              </a>
+        {/* Focused Workspace Header */}
+        <section className="mx-auto max-w-6xl px-4 pt-8 pb-8 sm:px-5 sm:pt-10 sm:pb-10">
+          <div className="flex flex-col gap-5 border-b border-line pb-7 lg:flex-row lg:items-end lg:justify-between">
+            <div className="min-w-0">
+              <span className="pill bg-teal-soft text-teal-dark">
+                <Sparkles className="h-3 w-3" />
+                {authEnabled ? 'Your workspace' : 'Local studio'}
+              </span>
+              <h1 className="mt-2.5 font-display text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
+                {authEnabled && user.name ? `Welcome back, ${user.name}` : 'Your StitchGrid studio'}
+              </h1>
+              <p className="mt-1.5 max-w-xl text-sm text-ink-soft">
+                Pick up a saved chart or garment, start a new pattern from scratch or image, or jump straight into your connected agent settings.
+              </p>
             </div>
-            <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 text-[12.5px] font-medium text-ink-soft sm:mt-8 sm:gap-x-5 sm:text-[13px]">
-              {['24 MCP tools', 'Image → pattern import', 'Knitting & crochet', 'PNG, SVG & PDF export'].map((t) => (
-                <span key={t} className="inline-flex items-center gap-1.5">
-                  <CheckCircle2 className="h-4 w-4 text-teal" strokeWidth={2.2} />
-                  {t}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="mr-1 hidden items-center gap-3 rounded-xl border border-line bg-cream px-3.5 py-2 text-xs text-ink-soft tabular-nums sm:flex">
+                <span>
+                  <strong className="font-semibold text-ink">{charts.length}</strong> chart{charts.length === 1 ? '' : 's'}
                 </span>
-              ))}
-            </div>
-          </div>
-
-          {/* Hero art */}
-          <div className="relative mx-auto w-full max-w-[340px] animate-rise [animation-delay:120ms] sm:max-w-[460px]">
-            <div className="absolute -inset-3 -rotate-3 rounded-[2.4rem] bg-butter/45 sm:-inset-4" aria-hidden="true" />
-            <div className="absolute -inset-1.5 rotate-2 rounded-[2.2rem] bg-teal/15 sm:-inset-2" aria-hidden="true" />
-            <div className="card relative rotate-[1.4deg] p-3 transition-transform duration-300 hover:rotate-0 sm:p-4">
-              <div className="flex items-center justify-between gap-2 px-1 pb-3">
-                <span className="pill bg-coral-soft text-coral-dark">
-                  <span className="h-1.5 w-1.5 rounded-full bg-coral" />
-                  chart preview
+                <span aria-hidden="true" className="h-3 w-px bg-line" />
+                <span>
+                  <strong className="font-semibold text-ink">{garments.length}</strong> garment{garments.length === 1 ? '' : 's'}
                 </span>
-                <span className="text-[10.5px] font-medium text-ink-soft sm:text-[11px]">20 × 20 · pixel art</span>
+                <span aria-hidden="true" className="h-3 w-px bg-line" />
+                <span>
+                  <strong className="font-semibold text-ink">{projects.length}</strong> project{projects.length === 1 ? '' : 's'}
+                </span>
               </div>
-              <div className="overflow-hidden rounded-xl border border-line bg-white p-1.5">
-                <PixelBirdArt className="h-auto w-full rounded-lg" />
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-1 pt-3 sm:pt-3.5">
-                <div className="min-w-0">
-                  <div className="font-display text-[18px] leading-tight font-semibold sm:text-[19px]">Little Bluebird</div>
-                  <div className="mt-0.5 text-[10.5px] text-ink-soft sm:text-[11px]">220 stitches · 7 colors · saved automatically</div>
-                </div>
-                <div className="flex shrink-0 -space-x-1">
-                  {['#1e88e5', '#8e24aa', '#fdd835', '#ff950a', '#12de12', '#111111'].map((hex) => (
-                    <span key={hex} className="h-4 w-4 rounded-full ring-2 ring-cream" style={{ background: hex }} />
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            <div className="card pointer-events-none absolute -top-5 -right-4 hidden rotate-[3deg] items-center gap-2 px-3 py-2 text-xs font-semibold shadow-pop sm:flex">
-              <Wand2 className="h-4 w-4 text-coral" />
-              agent draws via MCP
-            </div>
-            <div className="card pointer-events-none absolute -bottom-6 -left-5 hidden -rotate-[3deg] items-center gap-2 px-3 py-2 text-xs font-semibold shadow-pop sm:flex">
-              <Eye className="h-4 w-4 text-teal" />
-              render_chart → look → fix
+              <Link to="/profile" search={{ section: 'trash' }} className="btn btn-outline px-3 py-2 text-xs">
+                <Trash2 className="h-3.5 w-3.5" />
+                Trash
+              </Link>
+              <Link to="/" search={{ view: 'home' }} className="btn btn-outline px-3 py-2 text-xs">
+                <Home className="h-3.5 w-3.5" />
+                Overview &amp; MCP
+              </Link>
             </div>
           </div>
-        </section>
-
-        {/* Create */}
-        <section
-          id="new"
-          className={cn(
-            'mx-auto w-full scroll-mt-24 px-4 pb-14 sm:scroll-mt-20 sm:px-5 sm:pb-16',
-            createMode === 'image' ? 'max-w-[1800px]' : 'max-w-6xl',
-          )}
-        >
-          <div className="mb-5 flex flex-wrap items-end justify-between gap-3 sm:mb-6">
-            <div>
-              <div className="text-[11px] font-semibold tracking-[0.12em] text-coral uppercase">Start creating</div>
-              <h2 className="mt-1 font-display text-3xl font-semibold tracking-tight sm:text-4xl">Start a new chart</h2>
-            </div>
-            <p className="max-w-sm text-sm leading-relaxed text-ink-soft">
-              Pick a craft and draw from scratch — or upload a mockup image and let StitchGrid extract the grid, palette and empty background
-              for you. Everything auto-saves with full version history.
-            </p>
-          </div>
-          {craftsQuery.data ? (
-            <CreateChartPanel crafts={craftsQuery.data.crafts} onModeChange={setCreateMode} />
-          ) : craftsQuery.isError ? (
-            <div className="card p-6 text-sm text-coral-dark">
-              Could not reach the StitchGrid API. Start it with <code className="font-mono">bun run dev</code> and reload.
-            </div>
-          ) : (
-            <div className="card h-72 animate-pulse bg-cream/60" />
-          )}
         </section>
 
         {/* Garment Studio */}
-        <section id="garment-studio" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-14 sm:scroll-mt-20 sm:px-5 sm:pb-16">
+        <section id="garment-studio" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-12 sm:scroll-mt-20 sm:px-5 sm:pb-14">
           <div className="card overflow-hidden border-coral/25 bg-gradient-to-br from-cream via-white to-coral-soft/45 p-5 sm:p-7">
             <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
               <div className="min-w-0 max-w-xl">
@@ -536,14 +444,13 @@ function HomePage() {
                   Garment Studio
                 </h2>
                 <p className="mt-2 text-sm leading-relaxed text-ink-soft sm:text-[15px]">
-                  Create standalone garment projects that mix motifs from any charts in your library, swap colors non-destructively,
-                  add background stripe bands, and check live knit previews and yarn weight estimates.
+                  Mix motifs from any chart in your library, swap colors non-destructively, add stripe bands, and check live knit previews and yarn weight estimates.
                 </p>
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setNewGarmentOpen((v) => !v)}
+                  onClick={openNewGarmentModal}
                   className="btn btn-primary px-4 py-2.5 text-[13.5px] sm:px-5 sm:py-3"
                 >
                   <Plus className="h-4 w-4" strokeWidth={2.5} />
@@ -561,46 +468,6 @@ function HomePage() {
                 )}
               </div>
             </div>
-
-            {newGarmentOpen && (
-              <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-coral/30 bg-white/95 p-3">
-                <span className="mr-1 text-xs font-semibold text-ink">Choose silhouette:</span>
-                {([
-                  { id: 'beanie', label: 'Beanie' },
-                  { id: 'sweater', label: 'Sweater' },
-                  { id: 'mittens', label: 'Mittens' },
-                  { id: 'free', label: 'Free size' },
-                ] as const).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    disabled={createGarmentMut.isPending}
-                    onClick={() => createGarmentMut.mutate(opt.id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-line-strong bg-white px-3 py-1.5 text-xs font-semibold text-ink transition hover:border-coral hover:bg-coral-soft hover:text-coral-dark disabled:opacity-50"
-                  >
-                    {createGarmentMut.isPending && createGarmentMut.variables === opt.id ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Shirt className="h-3.5 w-3.5" />
-                    )}
-                    {opt.label}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => setNewGarmentOpen(false)}
-                  className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-soft hover:bg-paper hover:text-ink"
-                  aria-label="Cancel new garment"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-                {createGarmentMut.isError && (
-                  <p className="w-full text-xs font-medium text-coral-dark">
-                    {(createGarmentMut.error as Error)?.message || 'Could not create garment project.'}
-                  </p>
-                )}
-              </div>
-            )}
 
             {garments.length > 0 && (
               <div className="mt-5 border-t border-line/80 pt-4">
@@ -723,8 +590,36 @@ function HomePage() {
           </div>
         </section>
 
+        {/* Create Chart */}
+        <section
+          id="new"
+          className={cn(
+            'mx-auto w-full scroll-mt-24 px-4 pb-12 sm:scroll-mt-20 sm:px-5 sm:pb-14',
+            createMode === 'image' ? 'max-w-[1800px]' : 'max-w-6xl',
+          )}
+        >
+          <div className="mb-5 flex flex-wrap items-end justify-between gap-3 sm:mb-6">
+            <div>
+              <div className="text-[11px] font-semibold tracking-[0.12em] text-coral uppercase">Start creating</div>
+              <h2 className="mt-1 font-display text-3xl font-semibold tracking-tight sm:text-4xl">Start a new chart</h2>
+            </div>
+            <p className="max-w-sm text-sm leading-relaxed text-ink-soft">
+              Pick a craft and draw from scratch — or upload a mockup image and let StitchGrid extract the grid, palette and empty background for you.
+            </p>
+          </div>
+          {craftsQuery.data ? (
+            <CreateChartPanel crafts={craftsQuery.data.crafts} onModeChange={setCreateMode} />
+          ) : craftsQuery.isError ? (
+            <div className="card p-6 text-sm text-coral-dark">
+              Could not reach the StitchGrid API. Start it with <code className="font-mono">bun run dev</code> and reload.
+            </div>
+          ) : (
+            <div className="card h-72 animate-pulse bg-cream/60" />
+          )}
+        </section>
+
         {/* Projects */}
-        <section id="projects" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-14 sm:scroll-mt-20 sm:px-5 sm:pb-16">
+        <section id="projects" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-12 sm:scroll-mt-20 sm:px-5 sm:pb-14">
           <div className="mb-5 flex flex-wrap items-end justify-between gap-3 sm:mb-6">
             <div>
               <div className="text-[11px] font-semibold tracking-[0.12em] text-coral uppercase">Multi-part studio</div>
@@ -736,8 +631,7 @@ function HomePage() {
               </h2>
             </div>
             <p className="max-w-md text-sm leading-relaxed text-ink-soft">
-              Mockups with different stitch gauges — like a 50-column cap and an 80-column cuff — live as one project with separate,
-              editable charts. Open a project to edit everything together on a composite canvas.
+              Mockups with different stitch gauges live as one project with separate, editable charts on a composite canvas.
             </p>
           </div>
 
@@ -758,8 +652,7 @@ function HomePage() {
                 <div>
                   <h3 className="font-display text-xl font-semibold">No projects yet</h3>
                   <p className="mt-0.5 max-w-xl text-sm leading-relaxed text-ink-soft">
-                    Choose <strong className="font-semibold text-ink">Multi-part import</strong> above, upload a mockup, and review the proposed
-                    crop boxes, labels and grids before creating your project.
+                    Choose <strong className="font-semibold text-ink">Multi-part import</strong> above, upload a mockup, and review the proposed crop boxes and grids.
                   </p>
                 </div>
               </div>
@@ -780,7 +673,7 @@ function HomePage() {
         <section id="charts" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-16 sm:scroll-mt-20 sm:px-5 sm:pb-20">
           <div className="mb-5 flex flex-wrap items-end justify-between gap-3 sm:mb-6">
             <div>
-              <div className="text-[11px] font-semibold tracking-[0.12em] text-teal uppercase">Your studio</div>
+              <div className="text-[11px] font-semibold tracking-[0.12em] text-teal uppercase">Your library</div>
               <h2 className="mt-1 flex items-center gap-3 font-display text-3xl font-semibold tracking-tight sm:text-4xl">
                 Your charts
                 {charts.length > 0 && (
@@ -803,7 +696,8 @@ function HomePage() {
             <div className="card p-8 text-center">
               <p className="font-display text-xl font-semibold">The studio is offline</p>
               <p className="mx-auto mt-1 max-w-md text-sm text-ink-soft">
-                The web app is up, but the API on port 3001 didn’t answer. Start both with <code className="rounded bg-ink/5 px-1.5 py-0.5 font-mono text-xs">bun run dev</code>.
+                The web app is up, but the API on port 3001 didn’t answer. Start both with{' '}
+                <code className="rounded bg-ink/5 px-1.5 py-0.5 font-mono text-xs">bun run dev</code>.
               </p>
               {(chartsQuery.error as Error)?.message && (
                 <p className="mt-3 text-xs text-coral-dark">{(chartsQuery.error as Error).message}</p>
@@ -819,15 +713,15 @@ function HomePage() {
               </span>
               <h3 className="mt-4 font-display text-2xl font-semibold">No charts yet</h3>
               <p className="mt-1 max-w-md text-sm leading-relaxed text-ink-soft">
-                Create your first chart above — or connect your agent over MCP and ask it to draw something. It will show up right here.
+                Create your first chart above — or connect your agent over MCP and ask it to draw something.
               </p>
               <div className="mt-5 flex flex-wrap justify-center gap-2">
                 <a href="#new" className="btn btn-primary">
                   Create a chart
                 </a>
-                <a href="#agents" className="btn btn-outline">
-                  <Bot className="h-4 w-4" /> Agent setup
-                </a>
+                <Link to="/" search={{ view: 'home' }} className="btn btn-outline">
+                  Agent setup
+                </Link>
               </div>
             </div>
           ) : (
@@ -919,9 +813,7 @@ function HomePage() {
               {filteredCharts.length === 0 ? (
                 <div className="card flex flex-col items-center justify-center border-dashed px-6 py-10 text-center">
                   <p className="font-display text-lg font-semibold text-ink">No matching charts</p>
-                  <p className="mt-1 max-w-sm text-xs text-ink-soft">
-                    No charts matched your current search or craft filter.
-                  </p>
+                  <p className="mt-1 max-w-sm text-xs text-ink-soft">No charts matched your current search or craft filter.</p>
                   <button
                     type="button"
                     onClick={() => {
@@ -943,114 +835,31 @@ function HomePage() {
             </div>
           )}
         </section>
-
-        {/* For agents */}
-        <section id="agents" className="scroll-mt-24 bg-forest py-14 text-[#f4f0e5] sm:scroll-mt-20 sm:py-16 md:py-20">
-          <div className="mx-auto grid max-w-6xl gap-10 px-4 sm:gap-12 sm:px-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)] lg:items-start">
-            <div className="min-w-0">
-              <span className="pill bg-white/10 text-butter">
-                <Bot className="h-3.5 w-3.5" />
-                Built for AI agents
-              </span>
-              <h2 className="mt-4 font-display text-[32px] leading-[1.04] font-semibold tracking-tight text-balance sm:mt-5 sm:text-5xl sm:leading-[1.02]">
-                Your agent can <span className="text-butter italic">see</span> what it draws.
-              </h2>
-              <p className="mt-5 max-w-lg text-[15px] leading-relaxed text-[#c9d6d0]">
-                No pixel hunting, no 220 blind clicks. Every chart operation is a logical <code className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[13px]">(row, col)</code>{' '}
-                call you can batch, and <code className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[13px]">render_chart</code> hands the
-                agent a PNG to look at between rounds.
-              </p>
-
-              <ol className="mt-8 space-y-5">
-                {[
-                  {
-                    title: '1 · Connect',
-                    body: 'Add the StitchGrid MCP server to Claude Desktop, Claude Code, Cursor or any MCP client — or call the REST API directly. 24 tools cover creating, image/grid import, multi-part projects, drawing, copying/mirroring sections, palettes, pattern checks, history and export.',
-                  },
-                  {
-                    title: '2 · Create, import & draw',
-                    body: 'import_image turns a PNG/JPG mockup or a Stitch Fiddle SVG export into a chart (auto grid, palette and background removal, or exact SVG Grid parsing, with a dry-run preview), import_grid takes symbol-grid rows, stamp_pattern pastes ASCII pixel art, and draw_cells / fill_region / draw_rect / draw_line handle details. Everything is atomic and versioned.',
-                  },
-                  {
-                    title: '3 · Look, fix, repeat',
-                    body: 'render_chart returns the rendered PNG back to the agent, so it critiques its own work — proportions, eyes, outlines — and refines until it’s right. Then get_instructions writes the pattern sheet.',
-                  },
-                ].map((s) => (
-                  <li key={s.title} className="rounded-2xl border border-white/10 bg-white/[0.04] p-4">
-                    <div className="text-sm font-semibold text-butter">{s.title}</div>
-                    <p className="mt-1 text-sm leading-relaxed text-[#c9d6d0]">{s.body}</p>
-                  </li>
-                ))}
-              </ol>
-
-              <div className="mt-7">
-                <div className="mb-2 text-[11px] font-semibold tracking-[0.12em] text-[#9fb5ad] uppercase">MCP tools</div>
-                <ToolChips />
-              </div>
-
-              <div className="mt-7 flex flex-wrap gap-3">
-                <a href="/llms.txt" target="_blank" rel="noreferrer" className="btn bg-butter px-4 py-2.5 text-ink hover:bg-white">
-                  <Bot className="h-4 w-4" /> Agent quickstart <span className="font-mono text-xs opacity-70">/llms.txt</span>
-                </a>
-                <a href="/docs" target="_blank" rel="noreferrer" className="btn bg-cream px-4 py-2.5 text-ink hover:bg-white">
-                  Open API reference <ExternalLink className="h-3.5 w-3.5" />
-                </a>
-              </div>
-            </div>
-
-            <div className="min-w-0 space-y-4">
-              <McpSetup />
-              <div className="min-w-0 rounded-2xl border border-white/10 bg-white/[0.04] p-4 sm:p-5">
-                <div className="mb-3 text-[11px] font-semibold tracking-[0.12em] text-[#9fb5ad] uppercase">REST endpoints</div>
-                <ul className="grid grid-cols-1 gap-x-6 gap-y-2 font-mono text-[12px] text-[#d7e3de] sm:grid-cols-2">
-                  {[
-                    ['GET', '/api/charts'],
-                    ['POST', '/api/charts'],
-                    ['POST', '/api/charts/import'],
-                    ['POST', '/api/import/image'],
-                    ['GET', '/api/projects'],
-                    ['POST', '/api/projects'],
-                    ['POST', '/api/projects/:id/ops'],
-                    ['POST', '/api/charts/:id/ops'],
-                    ['GET', '/api/charts/:id/render'],
-                    ['GET', '/api/charts/:id/instructions'],
-                    ['GET', '/api/charts/:id/versions'],
-                    ['POST', '/api/charts/:id/restore/:version'],
-                    ['GET', '/docs'],
-                  ].map(([method, path]) => (
-                    <li key={`${method} ${path}`} className="flex min-w-0 items-center gap-2">
-                      <span
-                        className={cn(
-                          'inline-block w-11 shrink-0 rounded px-1 py-0.5 text-center text-[10px] font-bold',
-                          method === 'GET' && 'bg-teal/35 text-[#b7efe8]',
-                          method === 'POST' && 'bg-coral/35 text-[#ffc9b8]',
-                        )}
-                      >
-                        {method}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate">{path}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          </div>
-        </section>
       </main>
 
       <footer className="border-t border-line/70">
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-2 px-4 py-6 text-center text-xs text-ink-soft sm:flex-row sm:px-5 sm:py-7 sm:text-left">
-          <span>StitchGrid — local-first pattern studio.</span>
+          <span>StitchGrid — local-first pattern &amp; garment studio.</span>
           <div className="flex flex-wrap items-center justify-center gap-3">
+            <Link to="/" search={{ view: 'home' }} className="transition hover:text-ink">
+              Homepage &amp; MCP
+            </Link>
+            <span aria-hidden="true">·</span>
             <Link to="/features" className="transition hover:text-ink">
               Features guide
+            </Link>
+            <span aria-hidden="true">·</span>
+            <Link to="/profile" search={{ section: 'trash' }} className="transition hover:text-ink">
+              Trash
             </Link>
             <span aria-hidden="true">·</span>
             <a href="/beanie-design" className="transition hover:text-ink">
               Beanie design
             </a>
             <span aria-hidden="true">·</span>
-            <span>Bun · Elysia · Drizzle · SQLite · TanStack · MCP</span>
+            <a href="/docs" target="_blank" rel="noreferrer" className="transition hover:text-ink">
+              API docs
+            </a>
           </div>
         </div>
       </footer>

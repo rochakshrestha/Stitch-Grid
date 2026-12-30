@@ -17,11 +17,13 @@ export function AuthGate({
   inviteRequired = false,
   passwordResetEmailEnabled = false,
   onAuthenticated,
+  onBackToHome,
 }: {
   allowSignup?: boolean;
   inviteRequired?: boolean;
   passwordResetEmailEnabled?: boolean;
   onAuthenticated: (user: AuthUser) => void;
+  onBackToHome?: () => void;
 }) {
   const [resetToken, setResetToken] = useState<string | null>(() => readInitialResetToken());
   const [mode, setMode] = useState<AuthMode>(() => (readInitialResetToken() ? 'reset' : 'login'));
@@ -158,6 +160,18 @@ export function AuthGate({
   return (
     <div className="paper-dots flex min-h-screen items-center justify-center px-4 py-10">
       <div className="animate-rise w-full max-w-[420px]">
+        {onBackToHome && (
+          <div className="mb-3 flex justify-start">
+            <button
+              type="button"
+              onClick={onBackToHome}
+              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-semibold text-ink-soft transition hover:bg-white/70 hover:text-ink"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back to homepage
+            </button>
+          </div>
+        )}
         <div className="mb-6 flex flex-col items-center text-center">
           <div className="inline-flex items-center gap-2.5">
             <BrandMark className="h-10 w-10" />

@@ -3,17 +3,15 @@ import { Check, Copy, KeyRound, Loader2, Terminal } from 'lucide-react';
 import { api } from '@/lib/api';
 import { cn, copyText } from '@/lib/utils';
 
-const TOOLS = [
+export const TOOLS = [
+  'list_crafts',
   'create_chart',
+  'create_qr_chart',
   'import_grid',
   'import_image',
-  'import_project',
-  'list_projects',
-  'get_project',
-  'edit_project',
-  'list_crafts',
   'list_charts',
   'get_chart',
+  'preview_render',
   'draw_cells',
   'fill_region',
   'draw_rect',
@@ -23,10 +21,42 @@ const TOOLS = [
   'transform_region',
   'render_chart',
   'get_instructions',
+  'check_chart',
   'list_versions',
+  'get_version_diff',
   'restore_version',
   'delete_chart',
+  'list_projects',
+  'get_project',
+  'edit_project',
+  'import_project',
+  'get_garment_schema',
+  'list_garments',
+  'get_garment',
+  'create_garment',
+  'edit_garment',
+  'render_garment',
+  'garment_instructions',
+  'fit_chart_to_garment',
+  'delete_garment',
+  'create_project',
+  'add_project_part',
+  'update_project_part',
+  'remove_project_part',
+  'render_project',
+  'project_instructions',
+  'delete_project',
+  'list_drafts',
+  'create_draft',
+  'get_draft',
+  'diff_draft',
+  'edit_draft',
+  'render_draft',
+  'merge_draft',
+  'discard_draft',
 ];
+
+export const MCP_TOOL_COUNT = TOOLS.length;
 
 type TabId = 'mcp' | 'claude' | 'curl';
 
@@ -55,7 +85,13 @@ export function mcpConfigJson(entry = __MCP_ENTRY__, apiUrl = defaultApiUrl(), a
   );
 }
 
-export function McpSetup() {
+export function McpSetup({
+  isAuthenticated = true,
+  onSignIn,
+}: {
+  isAuthenticated?: boolean;
+  onSignIn?: () => void;
+} = {}) {
   const [tab, setTab] = useState<TabId>('mcp');
   const [copied, setCopied] = useState(false);
   const [apiKey, setApiKey] = useState('');
@@ -130,14 +166,22 @@ export function McpSetup() {
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-paper/60 px-4 py-2.5 text-[11.5px] text-ink-soft">
         <span className="inline-flex items-center gap-1.5">
           <KeyRound className="h-3.5 w-3.5 text-teal" />
-          {apiKey
-            ? 'API key ready — it is filled into the snippets below and only shown now.'
-            : 'Agents need an API key. Create one to fill it into the snippets.'}
+          {!isAuthenticated
+            ? 'Sign in to generate a scoped API key directly inside your Profile.'
+            : apiKey
+              ? 'API key ready — it is filled into the snippets below and only shown now.'
+              : 'Agents need an API key. Create one to fill it into the snippets.'}
         </span>
-        <button type="button" onClick={() => void createKey()} disabled={creating} className="btn btn-outline px-2.5 py-1.5 text-[11.5px]">
-          {creating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
-          {creating ? 'Creating…' : apiKey ? 'Create another key' : 'Create API key'}
-        </button>
+        {isAuthenticated ? (
+          <button type="button" onClick={() => void createKey()} disabled={creating} className="btn btn-outline px-2.5 py-1.5 text-[11.5px]">
+            {creating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
+            {creating ? 'Creating…' : apiKey ? 'Create another key' : 'Create API key'}
+          </button>
+        ) : onSignIn ? (
+          <button type="button" onClick={onSignIn} className="btn btn-outline px-2.5 py-1.5 text-[11.5px]">
+            Sign in for API key
+          </button>
+        ) : null}
       </div>
       {keyError && <p className="border-b border-coral/25 bg-coral-soft px-4 py-2 text-xs text-coral-dark">{keyError}</p>}
       <div className="relative min-w-0 max-w-full">

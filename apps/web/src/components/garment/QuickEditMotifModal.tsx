@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as
 import {
   Copy,
   Eraser,
+  ExternalLink,
   Loader2,
   PaintBucket,
   Paintbrush,
@@ -27,6 +28,7 @@ interface QuickEditMotifModalProps {
   onClose: () => void;
   onSavedSource: (updated: ChartRecord) => void;
   onSavedCopy: (motifId: string, created: ChartRecord) => void;
+  onOpenFullEditor?: () => void;
 }
 
 const SYMBOLS = '●▲■◆★♦♣♠♥○△□◇☆+×=/\\*#%&@ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -76,6 +78,7 @@ export function QuickEditMotifModal({
   onClose,
   onSavedSource,
   onSavedCopy,
+  onOpenFullEditor,
 }: QuickEditMotifModalProps) {
   const [cells, setCells] = useState<number[][]>(() => cloneCells(source.cells));
   const [palette, setPalette] = useState<PaletteColor[]>(() => source.palette.map((p) => ({ ...p })));
@@ -144,7 +147,7 @@ export function QuickEditMotifModal({
     setHistoryTick((t) => t + 1);
   }, []);
 
-  // Keyboard shortcuts (Esc to close, Cmd/Ctrl+Z for undo/redo)
+  // Keyboard shortcuts (Esc close, Undo/Redo, Tools B/E/G/I, Zoom + / - / 0, Cycle colors [ / ])
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -154,16 +157,38 @@ export function QuickEditMotifModal({
         if (!savingMode) onClose();
         return;
       }
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+      const key = e.key.toLowerCase();
+      if ((e.metaKey || e.ctrlKey) && key === 'z') {
         e.preventDefault();
         if (e.shiftKey) handleRedo();
         else handleUndo();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && key === 'y') {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (key === 'b') setTool('paint');
+      else if (key === 'e') setTool('erase');
+      else if (key === 'g') setTool('fill');
+      else if (key === 'i') setTool('eyedropper');
+      else if (e.key === '+' || e.key === '=') setCellSize((s) => Math.min(36, s + 3));
+      else if (e.key === '-' || e.key === '_') setCellSize((s) => Math.max(6, s - 3));
+      else if (e.key === '0') fitZoom();
+      else if (e.key === '[' && palette.length > 0) {
+        setActiveColor((idx) => (idx <= 0 ? palette.length - 1 : idx - 1));
+        setTool('paint');
+      } else if (e.key === ']' && palette.length > 0) {
+        setActiveColor((idx) => (idx + 1) % palette.length);
+        setTool('paint');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo, onClose, savingMode]);
+  }, [handleUndo, handleRedo, onClose, savingMode, fitZoom, palette.length]);
 
   // Draw crisp pixel canvas with checkerboard background for empty cells
   useEffect(() => {
@@ -368,12 +393,12 @@ export function QuickEditMotifModal({
     }
   };
 
-  const toolButtons: Array<{ id: QuickTool; label: string; icon: typeof Paintbrush }> = useMemo(
+  const toolButtons: Array<{ id: QuickTool; label: string; shortcut: string; icon: typeof Paintbrush }> = useMemo(
     () => [
-      { id: 'paint', label: 'Paint', icon: Paintbrush },
-      { id: 'erase', label: 'Erase', icon: Eraser },
-      { id: 'fill', label: 'Fill', icon: PaintBucket },
-      { id: 'eyedropper', label: 'Pick', icon: Pipette },
+      { id: 'paint', label: 'Paint', shortcut: 'B', icon: Paintbrush },
+      { id: 'erase', label: 'Erase', shortcut: 'E', icon: Eraser },
+      { id: 'fill', label: 'Fill', shortcut: 'G', icon: PaintBucket },
+      { id: 'eyedropper', label: 'Pick', shortcut: 'I', icon: Pipette },
     ],
     [],
   );
@@ -427,21 +452,25 @@ export function QuickEditMotifModal({
             <div>
               <div className="mb-1.5 text-[11px] font-semibold text-ink-soft">Tool</div>
               <div className="grid grid-cols-4 gap-1">
-                {toolButtons.map(({ id, label, icon: Icon }) => (
+                {toolButtons.map(({ id, label, shortcut, icon: Icon }) => (
                   <button
                     key={id}
                     type="button"
                     onClick={() => setTool(id)}
                     aria-pressed={tool === id}
+                    title={`${label} (${shortcut})`}
                     className={cn(
-                      'flex flex-col items-center gap-1 rounded-xl border px-1.5 py-2 text-[10.5px] font-semibold transition',
+                      'flex flex-col items-center gap-0.5 rounded-xl border px-1.5 py-2 text-[10.5px] font-semibold transition',
                       tool === id
                         ? 'border-ink bg-ink text-cream'
                         : 'border-line bg-white text-ink-soft hover:border-ink/30 hover:text-ink',
                     )}
                   >
                     <Icon className="h-3.5 w-3.5" />
-                    {label}
+                    <span>{label}</span>
+                    <span className={cn('font-mono text-[9px]', tool === id ? 'text-cream/65' : 'text-ink-soft/65')}>
+                      {shortcut}
+                    </span>
                   </button>
                 ))}
               </div>
@@ -601,6 +630,50 @@ export function QuickEditMotifModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onOpenFullEditor && (
+              <button
+                type="button"
+                disabled={Boolean(savingMode)}
+                onClick={async () => {
+                  if (dirty) {
+                    setError(null);
+                    setSavingMode('source');
+                    try {
+                      const updated = await api.replaceState(
+                        source.id,
+                        {
+                          width,
+                          height,
+                          cells,
+                          palette: palette.map((c) => ({
+                            id: c.id,
+                            name: c.name,
+                            hex: c.hex,
+                            symbol: c.symbol,
+                            ...(c.stitch ? { stitch: c.stitch } : {}),
+                          })),
+                          note: 'Quick edit before opening full chart editor',
+                          gauge: source.gauge ?? null,
+                        },
+                        source.version,
+                      );
+                      onSavedSource(updated);
+                      onOpenFullEditor();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Could not save before opening editor.');
+                      setSavingMode(null);
+                    }
+                    return;
+                  }
+                  onOpenFullEditor();
+                }}
+                className="btn btn-outline px-3 py-1.5 text-xs text-teal-dark hover:border-teal/50"
+                title={dirty ? 'Save quick edits and open full Chart Editor' : 'Open motif in full Chart Editor for layers, shapes & resizing'}
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                {dirty ? 'Save & open editor' : 'Open in Chart Editor'}
+              </button>
+            )}
             <button
               type="button"
               disabled={Boolean(savingMode)}

@@ -374,7 +374,7 @@ export const DEFAULT_PANEL_PREFS: StoredPanelPrefs = {
   leftPresets: false,
   leftMotifs: false,
   leftStripes: false,
-  rightPreview: true,
+  rightPreview: false,
   rightAiFit: false,
   rightChecks: false,
   rightYarn: false,

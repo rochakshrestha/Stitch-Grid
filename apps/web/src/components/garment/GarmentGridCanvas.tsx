@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { ChevronDown, Eye, EyeOff, Grid3x3, Maximize2, Move, RotateCcw, Search, SlidersHorizontal, ZoomIn, ZoomOut } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
+import { Copy, ExternalLink, FlipHorizontal2, FlipVertical2, Lock, Move, Pencil, Trash2, Unlock } from 'lucide-react';
 import {
   motifHeightForWidth,
   placementColumnSegments,
@@ -41,10 +41,38 @@ interface GarmentGridCanvasProps {
   onPatchLayout?: (patch: Partial<GarmentLayoutState>) => void;
   onBeginDrag?: () => void;
   onClearHighlight?: () => void;
+  onEditMotif?: (id: string) => void;
+  onOpenMotifInChart?: (id: string) => void;
+  onDuplicateMotif?: (id: string) => void;
+  onDeleteMotif?: (id: string) => void;
   beanieConstruction?: BeanieConstruction;
   mittenConstruction?: MittenConstruction;
   mittenOptions?: StoredMittenOptions;
   brimColor?: string | null;
+  onStatusChange?: (status: GarmentCanvasFooterStatus) => void;
+  fitActionRef?: MutableRefObject<(() => void) | null>;
+  zoomActionRef?: MutableRefObject<((delta: number) => void) | null>;
+  showGuides?: boolean;
+  onToggleGuides?: () => void;
+  showSymbols?: boolean;
+  onToggleSymbols?: () => void;
+  loupeEnabled?: boolean;
+  onToggleLoupe?: () => void;
+  gridView?: GarmentGridViewPrefs;
+}
+
+export interface GarmentCanvasFooterStatus {
+  hoverInfo: {
+    row: number;
+    realCol: number;
+    displayRow: number;
+    colorName: string;
+    colorHex: string;
+    motifLabel?: string;
+    scaleLabel?: string;
+  } | null;
+  cellW: number;
+  isBackFocused: boolean;
 }
 
 const GUTTER_LEFT = 34;
@@ -53,13 +81,15 @@ const GUTTER_BOTTOM_SIZE = 22;
 const ZONE_STRIP_H = 22;
 const COL_NUM_H = 22;
 const GUTTER_TOP_BASE = ZONE_STRIP_H;
-const MIN_CELL_W = 5;
-const MAX_CELL_W = 34;
+export const GARMENT_MIN_CELL_W = 5;
+export const GARMENT_MAX_CELL_W = 34;
+const MIN_CELL_W = GARMENT_MIN_CELL_W;
+const MAX_CELL_W = GARMENT_MAX_CELL_W;
 const LOUPE_RADIUS = 5; // 11x11 stitch window
 const LOUPE_CELL = 16;
 
-type GarmentNumberMode = 'auto' | 'all' | 'alternate' | 'every5' | 'every10' | 'hidden';
-interface GarmentGridViewPrefs {
+export type GarmentNumberMode = 'auto' | 'all' | 'alternate' | 'every5' | 'every10' | 'hidden';
+export interface GarmentGridViewPrefs {
   showColTop: boolean;
   showColBottom: boolean;
   showRowLeft: boolean;
@@ -69,7 +99,7 @@ interface GarmentGridViewPrefs {
   numberMode: GarmentNumberMode;
 }
 
-const DEFAULT_GARMENT_GRID_VIEW: GarmentGridViewPrefs = {
+export const DEFAULT_GARMENT_GRID_VIEW: GarmentGridViewPrefs = {
   showColTop: true,
   showColBottom: true,
   showRowLeft: true,
@@ -81,7 +111,7 @@ const DEFAULT_GARMENT_GRID_VIEW: GarmentGridViewPrefs = {
 
 const GARMENT_GRID_VIEW_KEY = 'stitchgrid:garment-grid-view';
 
-function loadGarmentGridView(): GarmentGridViewPrefs {
+export function loadGarmentGridView(): GarmentGridViewPrefs {
   try {
     const raw = window.localStorage.getItem(GARMENT_GRID_VIEW_KEY);
     if (!raw) return { ...DEFAULT_GARMENT_GRID_VIEW };
@@ -101,7 +131,7 @@ function loadGarmentGridView(): GarmentGridViewPrefs {
   }
 }
 
-function saveGarmentGridView(prefs: GarmentGridViewPrefs): void {
+export function saveGarmentGridView(prefs: GarmentGridViewPrefs): void {
   try {
     window.localStorage.setItem(GARMENT_GRID_VIEW_KEY, JSON.stringify(prefs));
   } catch {
@@ -210,10 +240,24 @@ export function GarmentGridCanvas({
   onPatchLayout,
   onBeginDrag,
   onClearHighlight,
+  onEditMotif,
+  onOpenMotifInChart,
+  onDuplicateMotif,
+  onDeleteMotif,
   beanieConstruction = 'cuffed',
   mittenConstruction = 'fingerless',
   mittenOptions,
   brimColor = null,
+  onStatusChange,
+  fitActionRef,
+  zoomActionRef,
+  showGuides: showGuidesProp,
+  onToggleGuides,
+  showSymbols: showSymbolsProp,
+  onToggleSymbols,
+  loupeEnabled: loupeEnabledProp,
+  onToggleLoupe,
+  gridView: gridViewProp,
 }: GarmentGridCanvasProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -235,18 +279,26 @@ export function GarmentGridCanvas({
 
   const [cellW, setCellW] = useState<number>(12);
   const [hasAutoFit, setHasAutoFit] = useState(false);
-  const [showGuides, setShowGuides] = useState(true);
-  const [showSymbols, setShowSymbols] = useState(false);
-  const [loupeEnabled, setLoupeEnabled] = useState(false);
-  const [viewMenuOpen, setViewMenuOpen] = useState(false);
-  const [gridView, setGridView] = useState<GarmentGridViewPrefs>(() => loadGarmentGridView());
-  const updateGridView = useCallback((patch: Partial<GarmentGridViewPrefs>) => {
-    setGridView((prev) => {
-      const next = { ...prev, ...patch };
-      saveGarmentGridView(next);
-      return next;
-    });
-  }, []);
+  const [internalShowGuides, setInternalShowGuides] = useState(true);
+  const [internalShowSymbols, setInternalShowSymbols] = useState(false);
+  const [internalLoupeEnabled, setInternalLoupeEnabled] = useState(false);
+  const [internalGridView] = useState<GarmentGridViewPrefs>(() => loadGarmentGridView());
+  const showGuides = showGuidesProp ?? internalShowGuides;
+  const showSymbols = showSymbolsProp ?? internalShowSymbols;
+  const loupeEnabled = loupeEnabledProp ?? internalLoupeEnabled;
+  const gridView = gridViewProp ?? internalGridView;
+  const toggleGuides = useCallback(() => {
+    if (onToggleGuides) onToggleGuides();
+    else setInternalShowGuides((v) => !v);
+  }, [onToggleGuides]);
+  const toggleSymbols = useCallback(() => {
+    if (onToggleSymbols) onToggleSymbols();
+    else setInternalShowSymbols((v) => !v);
+  }, [onToggleSymbols]);
+  const toggleLoupe = useCallback(() => {
+    if (onToggleLoupe) onToggleLoupe();
+    else setInternalLoupeEnabled((v) => !v);
+  }, [onToggleLoupe]);
   const GUTTER_TOP = GUTTER_TOP_BASE + (gridView.showColTop ? COL_NUM_H : 0);
   const gutterLeft = gridView.showRowLeft ? GUTTER_LEFT : 0;
   const gutterRight = gridView.showRowRight ? GUTTER_RIGHT_SIZE : 0;
@@ -350,10 +402,73 @@ export function GarmentGridCanvas({
   }, [grid.cols, grid.rows, grid.cellAspect, gutterLeft, gutterRight, GUTTER_TOP, gutterBottom]);
 
   useEffect(() => {
+    if (!fitActionRef) return;
+    fitActionRef.current = () => setCellW(computeFit());
+  }, [fitActionRef, computeFit]);
+
+  useEffect(() => {
+    if (!zoomActionRef) return;
+    zoomActionRef.current = (delta: number) =>
+      setCellW((w) => Math.max(MIN_CELL_W, Math.min(MAX_CELL_W, w + delta)));
+  }, [zoomActionRef]);
+
+  useEffect(() => {
+    if (!onStatusChange) return;
+    onStatusChange({
+      hoverInfo: hoverInfo
+        ? {
+            row: hoverInfo.row,
+            realCol: hoverInfo.realCol,
+            displayRow: hoverInfo.displayRow,
+            colorName: hoverInfo.colorName,
+            colorHex: hoverInfo.colorHex,
+            motifLabel: hoverInfo.motifLabel,
+            scaleLabel: hoverInfo.scaleLabel,
+          }
+        : null,
+      cellW,
+      isBackFocused,
+    });
+  }, [onStatusChange, hoverInfo, cellW, isBackFocused]);
+
+  useEffect(() => {
     if (hasAutoFit) return;
     setCellW(computeFit());
     setHasAutoFit(true);
   }, [computeFit, hasAutoFit]);
+
+  // Canvas view & zoom keyboard shortcuts (G guides, Y symbols, F focus zoom, +/-/0 zoom & fit)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName ?? '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+      if (document.querySelector('[role="dialog"], [aria-modal="true"]')) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'g' && !e.shiftKey) {
+        e.preventDefault();
+        toggleGuides();
+      } else if (key === 'y') {
+        e.preventDefault();
+        toggleSymbols();
+      } else if (key === 'f') {
+        e.preventDefault();
+        toggleLoupe();
+      } else if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        setCellW((w) => Math.min(MAX_CELL_W, w + 2));
+      } else if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        setCellW((w) => Math.max(MIN_CELL_W, w - 2));
+      } else if (e.key === '0') {
+        e.preventDefault();
+        setCellW(computeFit());
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [computeFit, toggleGuides, toggleSymbols, toggleLoupe]);
 
   const highlightRowSet = useMemo(() => new Set(highlightedWarning?.rows ?? []), [highlightedWarning]);
   const highlightCellSet = useMemo(() => {
@@ -2234,261 +2349,36 @@ export function GarmentGridCanvas({
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#f4f5f7]">
-      {/* Crisp white studio canvas toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e4e7ec] bg-white px-3.5 py-2">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-[#667085] tabular-nums">
-          <span className="font-semibold text-[#161e24]">
-            {grid.cols} st × {grid.rows} {garmentMode === 'beanie' || garmentMode === 'mittens' ? 'rnds' : 'rows'}
-          </span>
-          {constructionLabel && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="font-medium text-teal-dark">{constructionLabel}</span>
-            </>
-          )}
-          <span aria-hidden="true">·</span>
-          <span>
-            {grid.actualWidthCm} × {grid.actualHeightCm} cm
-          </span>
-          {(layout.gridOverrides.cols !== null || layout.gridOverrides.rows !== null) && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="inline-flex items-center gap-1.5 font-medium text-[#b45309]">
-                <span>
-                  {grid.cols !== grid.plannedCols || grid.rows !== grid.plannedRows
-                    ? 'Out of sync with gauge'
-                    : 'Grid count locked'}
-                </span>
-                {onPatchLayout && (
-                  <button
-                    type="button"
-                    onClick={() => onPatchLayout({ gridOverrides: { cols: null, rows: null } })}
-                    className="font-semibold underline hover:text-[#7c3f0c]"
-                    title={`Sync grid back to gauge (${grid.plannedCols}×${grid.plannedRows} st)`}
-                  >
-                    Sync
-                  </button>
-                )}
-              </span>
-            </>
-          )}
-          {hoverInfo && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="font-medium text-[#161e24]">
-                {garmentMode === 'beanie' || garmentMode === 'mittens' ? 'Rnd' : 'Row'} {hoverInfo.displayRow}, St {hoverInfo.realCol + 1}
-                {hoverInfo.motifLabel ? ` · ${hoverInfo.motifLabel}` : ''}
-                {hoverInfo.scaleLabel ? ` (${hoverInfo.scaleLabel})` : ''}
-              </span>
-            </>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          {layout.wrapX && onPatchLayout && (
-            <div className="flex rounded-lg bg-[#f2f4f7] p-0.5" role="group" aria-label="Center view">
-              <button
-                type="button"
-                onClick={() => onPatchLayout({ borShiftCols: 0 })}
-                className={cn(
-                  'rounded-md px-2.5 py-1 text-[10.5px] font-semibold transition whitespace-nowrap',
-                  !isBackFocused && shiftCols === 0 ? 'bg-white text-[#161e24] shadow-sm' : 'text-[#667085] hover:text-[#161e24]',
-                )}
-                title="Keep Beginning of Round (back seam) at left/right edges"
-              >
-                Front
-              </button>
-              <button
-                type="button"
-                onClick={() => onPatchLayout({ borShiftCols: Math.round(grid.cols / 2) })}
-                className={cn(
-                  'rounded-md px-2.5 py-1 text-[10.5px] font-semibold transition whitespace-nowrap',
-                  isBackFocused ? 'bg-[#161e24] text-white shadow-sm' : 'text-[#667085] hover:text-[#161e24]',
-                )}
-                title="Bring Beginning of Round (back seam) into the center to inspect wraps"
-              >
-                Back seam
-              </button>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setLoupeEnabled((v) => !v)}
-            className={cn(
-              'inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition whitespace-nowrap',
-              loupeEnabled ? 'border-[#161e24] bg-[#161e24] text-white' : 'border-[#e4e7ec] bg-white text-[#475467] hover:border-[#cfd4dc] hover:text-[#161e24]',
-            )}
-            aria-pressed={loupeEnabled}
-            title="Magnify stitches under your cursor (handy for large patterns)"
-          >
-            <Search className="h-3.5 w-3.5" /> Focus zoom
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowGuides((v) => !v)}
-            className={cn(
-              'inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition whitespace-nowrap',
-              showGuides ? 'border-teal/40 bg-teal-soft text-teal-dark' : 'border-[#e4e7ec] bg-white text-[#475467] hover:border-[#cfd4dc] hover:text-[#161e24]',
-            )}
-            aria-pressed={showGuides}
-            title="Toggle shaping & ribbing zone guides"
-          >
-            <Grid3x3 className="h-3.5 w-3.5" /> Guides
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowSymbols((v) => !v)}
-            className={cn(
-              'inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition whitespace-nowrap',
-              showSymbols ? 'border-[#161e24] bg-[#161e24] text-white' : 'border-[#e4e7ec] bg-white text-[#475467] hover:border-[#cfd4dc] hover:text-[#161e24]',
-            )}
-            aria-pressed={showSymbols}
-            title="Show chart symbols when zoomed in"
-          >
-            {showSymbols ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-            Symbols
-          </button>
-
-          {/* Grid numbering View menu */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setViewMenuOpen((v) => !v)}
-              className={cn(
-                'inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition whitespace-nowrap',
-                viewMenuOpen
-                  ? 'border-[#161e24] bg-[#161e24] text-white'
-                  : 'border-[#e4e7ec] bg-white text-[#475467] hover:border-[#cfd4dc] hover:text-[#161e24]',
-              )}
-              aria-haspopup="menu"
-              aria-expanded={viewMenuOpen}
-              title="View — row/column numbers, direction and alternate numbering"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              View
-              <ChevronDown className="h-3 w-3 opacity-75" />
-            </button>
-
-            {viewMenuOpen && (
+      {/* Show slim top strip only when gauge override is out of sync */}
+      {(layout.gridOverrides.cols !== null || layout.gridOverrides.rows !== null) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e4e7ec] bg-white px-3.5 py-1.5 text-[11.5px] text-[#667085] tabular-nums">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {constructionLabel && (
               <>
-                <div className="fixed inset-0 z-30" onClick={() => setViewMenuOpen(false)} />
-                <div className="absolute right-0 z-40 mt-1.5 w-[264px] rounded-xl border border-[#dce1e8] bg-white p-2 shadow-[0_14px_34px_-12px_rgba(22,30,36,0.28)]">
-                  <div className="flex items-center justify-between px-1.5 pb-1.5">
-                    <span className="text-[10px] font-bold tracking-[0.08em] text-[#667085] uppercase">Grid numbering</span>
-                    <button
-                      type="button"
-                      onClick={() => updateGridView(DEFAULT_GARMENT_GRID_VIEW)}
-                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold text-[#667085] hover:bg-[#f2f4f7] hover:text-[#161e24]"
-                      title="Reset numbering view options"
-                    >
-                      <RotateCcw className="h-2.5 w-2.5" /> Reset
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-1 px-1 pb-2">
-                    {([
-                      ['showColTop', 'Top cols'],
-                      ['showColBottom', 'Bottom cols'],
-                      ['showRowLeft', 'Left rows'],
-                      ['showRowRight', 'Right rows'],
-                    ] as const).map(([key, label]) => (
-                      <label
-                        key={key}
-                        className="flex cursor-pointer items-center gap-1.5 rounded-md border border-[#e4e7ec] bg-[#fafbfc] px-2 py-1 text-[11px] font-medium text-[#161e24] hover:bg-[#f2f4f7]"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={gridView[key]}
-                          onChange={(e) => updateGridView({ [key]: e.target.checked })}
-                          className="h-3.5 w-3.5 accent-[#22736c]"
-                        />
-                        {label}
-                      </label>
-                    ))}
-                  </div>
-
-                  <div className="space-y-1 border-t border-[#e4e7ec] pt-2 px-1">
-                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-[11px] font-medium text-[#161e24] hover:bg-[#f2f4f7]">
-                      <span>Right to left columns</span>
-                      <input
-                        type="checkbox"
-                        checked={gridView.colRtl}
-                        onChange={(e) => updateGridView({ colRtl: e.target.checked })}
-                        className="h-3.5 w-3.5 accent-[#22736c]"
-                      />
-                    </label>
-                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-[11px] font-medium text-[#161e24] hover:bg-[#f2f4f7]">
-                      <span>Bottom to top rows</span>
-                      <input
-                        type="checkbox"
-                        checked={gridView.rowBottomToTop}
-                        onChange={(e) => updateGridView({ rowBottomToTop: e.target.checked })}
-                        className="h-3.5 w-3.5 accent-[#22736c]"
-                      />
-                    </label>
-                  </div>
-
-                  <div className="border-t border-[#e4e7ec] pt-2 px-1.5 pb-1">
-                    <label className="block">
-                      <span className="mb-1 block text-[10px] font-semibold text-[#667085] uppercase tracking-wide">
-                        Label density
-                      </span>
-                      <select
-                        value={gridView.numberMode}
-                        onChange={(e) => updateGridView({ numberMode: e.target.value as GarmentNumberMode })}
-                        className="h-7 w-full rounded-md border border-[#dce1e8] bg-white px-2 text-[11px] font-semibold text-[#161e24] outline-none focus:border-[#22736c]"
-                      >
-                        <option value="auto">Auto (zoom based)</option>
-                        <option value="all">Every stitch / row</option>
-                        <option value="alternate">Alternate (every 2nd)</option>
-                        <option value="every5">Every 5th</option>
-                        <option value="every10">Every 10th</option>
-                        <option value="hidden">Hidden</option>
-                      </select>
-                    </label>
-                    {layout.wrapX && (
-                      <p className="mt-1.5 text-[10px] leading-snug text-[#1b5c56]">
-                        Wrapped view counts stitches starting from 1 across the visible grid.
-                      </p>
-                    )}
-                  </div>
-                </div>
+                <span className="font-semibold text-[#161e24]">{constructionLabel}</span>
+                <span aria-hidden="true">·</span>
               </>
             )}
-          </div>
-          <div className="inline-flex shrink-0 items-center gap-0.5 rounded-lg bg-[#f2f4f7] p-0.5">
-            <button
-              type="button"
-              onClick={() => setCellW((w) => Math.max(MIN_CELL_W, w - 2))}
-              disabled={cellW <= MIN_CELL_W}
-              className="icon-btn h-7 w-7 sm:h-7 sm:w-7"
-              aria-label="Zoom out grid"
-            >
-              <ZoomOut className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setCellW(computeFit())}
-              className="inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-[#161e24] tabular-nums hover:bg-white"
-              title="Fit garment grid to canvas"
-            >
-              <Maximize2 className="h-3 w-3 text-[#667085]" />
-              {cellW}px
-            </button>
-            <button
-              type="button"
-              onClick={() => setCellW((w) => Math.min(MAX_CELL_W, w + 2))}
-              disabled={cellW >= MAX_CELL_W}
-              className="icon-btn h-7 w-7 sm:h-7 sm:w-7"
-              aria-label="Zoom in grid"
-            >
-              <ZoomIn className="h-3.5 w-3.5" />
-            </button>
+            <span className="inline-flex items-center gap-1.5 font-medium text-[#b45309]">
+              <span>
+                {grid.cols !== grid.plannedCols || grid.rows !== grid.plannedRows
+                  ? 'Out of sync with gauge'
+                  : 'Grid count locked'}
+              </span>
+              {onPatchLayout && (
+                <button
+                  type="button"
+                  onClick={() => onPatchLayout({ gridOverrides: { cols: null, rows: null } })}
+                  className="font-semibold underline hover:text-[#7c3f0c]"
+                  title={`Sync grid back to gauge (${grid.plannedCols}×${grid.plannedRows} st)`}
+                >
+                  Sync
+                </button>
+              )}
+            </span>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Scrollable neutral drafting viewport */}
       <div
@@ -2538,6 +2428,13 @@ export function GarmentGridCanvas({
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerUp}
               onPointerCancel={handlePointerUp}
+              onDoubleClick={(e) => {
+                if (!onOpenMotifInChart) return;
+                const pt = pointToCell(e.clientX, e.clientY);
+                if (!pt || pt.row < 0 || pt.row >= grid.rows || pt.realCol < 0 || pt.realCol >= grid.cols) return;
+                const mId = owner[pt.row]?.[pt.realCol];
+                if (mId) onOpenMotifInChart(mId);
+              }}
               onPointerLeave={() => {
                 lastHoverKeyRef.current = '';
                 setHoverInfo(null);
@@ -2560,6 +2457,106 @@ export function GarmentGridCanvas({
           </div>
         </div>
       </div>
+
+      {/* Contextual quick-action bar when a motif is selected */}
+      {selectedMotif && !isDragging && (
+        <div
+          className="animate-pop pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center px-3"
+          aria-live="polite"
+        >
+          <div className="pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-[#d8dde5] bg-white/95 px-2 py-1.5 shadow-[0_12px_28px_-10px_rgba(22,30,36,0.28)] backdrop-blur-xs">
+            <span className="max-w-[140px] truncate px-1.5 text-[11.5px] font-semibold text-[#161e24]">
+              {selectedMotif.label}
+            </span>
+            <span className="h-4 w-px shrink-0 bg-[#e4e7ec]" aria-hidden="true" />
+            {onEditMotif && (
+              <button
+                type="button"
+                onClick={() => onEditMotif(selectedMotif.id)}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-semibold text-[#161e24] transition hover:bg-[#f2f4f7] whitespace-nowrap"
+                title="Quick-edit motif pixels in popup (E)"
+              >
+                <Pencil className="h-3 w-3 text-[#22736c]" />
+                <span>Quick edit</span>
+                <kbd className="hidden rounded border border-[#dce1e8] bg-[#f6f7f9] px-1 font-mono text-[9.5px] text-[#667085] sm:inline">E</kbd>
+              </button>
+            )}
+            {onOpenMotifInChart && (
+              <button
+                type="button"
+                onClick={() => onOpenMotifInChart(selectedMotif.id)}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-[#e6f2f0] px-2.5 text-[11px] font-semibold text-[#143733] transition hover:bg-[#d8ece9] whitespace-nowrap"
+                title="Open motif in full Chart Editor (⇧E)"
+              >
+                <ExternalLink className="h-3 w-3 text-[#22736c]" />
+                <span>Edit in chart</span>
+                <kbd className="hidden rounded border border-[#b9dad5] bg-white/80 px-1 font-mono text-[9.5px] text-[#1b5c56] sm:inline">⇧E</kbd>
+              </button>
+            )}
+            <span className="h-4 w-px shrink-0 bg-[#e4e7ec]" aria-hidden="true" />
+            <button
+              type="button"
+              disabled={selectedMotif.locked}
+              onClick={() => onUpdateMotif(selectedMotif.id, { flipX: !selectedMotif.flipX })}
+              className={cn(
+                'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition disabled:opacity-35',
+                selectedMotif.flipX ? 'bg-[#161e24] text-white' : 'text-[#475467] hover:bg-[#f2f4f7] hover:text-[#161e24]',
+              )}
+              title="Mirror horizontally (H)"
+              aria-label="Mirror motif horizontally"
+            >
+              <FlipHorizontal2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={selectedMotif.locked}
+              onClick={() => onUpdateMotif(selectedMotif.id, { flipY: !selectedMotif.flipY })}
+              className={cn(
+                'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition disabled:opacity-35',
+                selectedMotif.flipY ? 'bg-[#161e24] text-white' : 'text-[#475467] hover:bg-[#f2f4f7] hover:text-[#161e24]',
+              )}
+              title="Mirror vertically (V)"
+              aria-label="Mirror motif vertically"
+            >
+              <FlipVertical2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateMotif(selectedMotif.id, { locked: !selectedMotif.locked })}
+              className={cn(
+                'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition',
+                selectedMotif.locked ? 'bg-[#fef3f0] text-[#b43d22]' : 'text-[#475467] hover:bg-[#f2f4f7] hover:text-[#161e24]',
+              )}
+              title={selectedMotif.locked ? 'Unlock motif (L)' : 'Lock motif (L)'}
+              aria-label={selectedMotif.locked ? 'Unlock motif' : 'Lock motif'}
+            >
+              {selectedMotif.locked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+            </button>
+            {onDuplicateMotif && (
+              <button
+                type="button"
+                onClick={() => onDuplicateMotif(selectedMotif.id)}
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#475467] transition hover:bg-[#f2f4f7] hover:text-[#161e24]"
+                title="Duplicate motif (⌘D)"
+                aria-label="Duplicate motif"
+              >
+                <Copy className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {onDeleteMotif && (
+              <button
+                type="button"
+                onClick={() => onDeleteMotif(selectedMotif.id)}
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#475467] transition hover:bg-[#fef3f0] hover:text-[#b43d22]"
+                title="Delete motif (Delete)"
+                aria-label="Delete motif"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Floating Hover Focus / Magnifier Loupe */}
       {loupeEnabled && hoverInfo && !isDragging && (

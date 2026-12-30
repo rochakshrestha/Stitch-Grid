@@ -16,6 +16,7 @@ import {
   LogOut,
   Plus,
   RefreshCw,
+  RotateCcw,
   RotateCw,
   Shield,
   Trash2,
@@ -26,9 +27,9 @@ import { api, type ApiKeyActivity, type AuthMe } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { cn, copyText, relativeTime } from '@/lib/utils';
 
-type SectionId = 'profile' | 'password' | 'keys' | 'clients' | 'status';
+type SectionId = 'profile' | 'trash' | 'password' | 'keys' | 'clients' | 'status';
 
-const VALID_SECTIONS: readonly SectionId[] = ['profile', 'password', 'keys', 'clients', 'status'];
+const VALID_SECTIONS: readonly SectionId[] = ['profile', 'trash', 'password', 'keys', 'clients', 'status'];
 
 const KEY_SCOPES = ['read', 'write', 'delete', 'ai', 'plugins'] as const;
 const SCOPE_LABELS: Record<(typeof KEY_SCOPES)[number], string> = {
@@ -101,6 +102,10 @@ function ProfilePage() {
   const [copiedPairCmd, setCopiedPairCmd] = useState(false);
   const [copiedMcpUrl, setCopiedMcpUrl] = useState(false);
 
+  // Trash state
+  const [confirmPurge, setConfirmPurge] = useState<{ kind: 'chart' | 'project'; id: string } | null>(null);
+  const [trashMsg, setTrashMsg] = useState<string | null>(null);
+
   useEffect(() => {
     setName(user.name ?? '');
   }, [user.name]);
@@ -123,6 +128,46 @@ function ProfilePage() {
     queryKey: ['system', 'status'],
     queryFn: api.systemStatus,
     enabled: authEnabled,
+  });
+  const trashQuery = useQuery({
+    queryKey: ['trash'],
+    queryFn: api.listTrash,
+  });
+
+  const invalidateTrash = () => {
+    void queryClient.invalidateQueries({ queryKey: ['trash'] });
+    void queryClient.invalidateQueries({ queryKey: ['charts'] });
+    void queryClient.invalidateQueries({ queryKey: ['projects'] });
+  };
+  const restoreChartMut = useMutation({
+    mutationFn: (id: string) => api.restoreTrashChart(id),
+    onSuccess: () => {
+      setTrashMsg('Chart restored to your studio.');
+      invalidateTrash();
+    },
+  });
+  const purgeChartMut = useMutation({
+    mutationFn: (id: string) => api.purgeTrashChart(id),
+    onSuccess: () => {
+      setConfirmPurge(null);
+      setTrashMsg('Chart permanently deleted.');
+      invalidateTrash();
+    },
+  });
+  const restoreProjectMut = useMutation({
+    mutationFn: (id: string) => api.restoreTrashProject(id),
+    onSuccess: () => {
+      setTrashMsg('Project restored to your studio.');
+      invalidateTrash();
+    },
+  });
+  const purgeProjectMut = useMutation({
+    mutationFn: (id: string) => api.purgeTrashProject(id),
+    onSuccess: () => {
+      setConfirmPurge(null);
+      setTrashMsg('Project permanently deleted.');
+      invalidateTrash();
+    },
   });
 
   const profileMut = useMutation({
@@ -301,9 +346,13 @@ function ProfilePage() {
   const chartsCount = chartsQuery.data?.charts.length ?? 0;
   const projectsCount = projectsQuery.data?.projects.length ?? 0;
   const garmentsCount = garmentsQuery.data?.garments.length ?? 0;
+  const trashCharts = trashQuery.data?.charts ?? [];
+  const trashProjects = trashQuery.data?.projects ?? [];
+  const trashCount = trashCharts.length + trashProjects.length;
 
   const sections: Array<{ id: SectionId; label: string; icon: typeof User; count?: number }> = [
     { id: 'profile', label: 'Profile & account', icon: User },
+    { id: 'trash', label: 'Trash', icon: Trash2, count: trashCount },
     ...(authEnabled
       ? ([
           { id: 'password', label: 'Password & security', icon: Lock },
@@ -629,7 +678,217 @@ function ProfilePage() {
                     </div>
                   </section>
                 )}
+
+                <section className="card p-5 sm:p-6">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-lg font-semibold text-ink">Trash &amp; recovery</h2>
+                      <p className="mt-0.5 text-xs text-ink-soft tabular-nums">
+                        {trashCount === 0
+                          ? 'No deleted charts or projects waiting in trash.'
+                          : `${trashCount} deleted item${trashCount === 1 ? '' : 's'} can be restored or permanently purged.`}
+                      </p>
+                    </div>
+                    <button type="button" onClick={() => setSection('trash')} className="btn btn-outline px-3 py-1.5 text-xs">
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Open trash{trashCount > 0 ? ` (${trashCount})` : ''}
+                    </button>
+                  </div>
+                </section>
               </>
+            )}
+
+            {activeSection === 'trash' && (
+              <section className="card p-5 sm:p-6">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-4">
+                  <div>
+                    <h2 className="font-display text-xl font-semibold text-ink">Trash</h2>
+                    <p className="mt-1 text-xs text-ink-soft">
+                      Deleted charts and projects stay recoverable here until permanently removed.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void trashQuery.refetch()}
+                    disabled={trashQuery.isFetching}
+                    className="btn btn-outline px-3 py-1.5 text-xs"
+                  >
+                    <RefreshCw className={cn('h-3.5 w-3.5', trashQuery.isFetching && 'animate-spin')} />
+                    Refresh
+                  </button>
+                </div>
+
+                {(restoreChartMut.isError || purgeChartMut.isError || restoreProjectMut.isError || purgeProjectMut.isError) && (
+                  <p role="alert" className="mt-4 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
+                    {((restoreChartMut.error || purgeChartMut.error || restoreProjectMut.error || purgeProjectMut.error) as Error)?.message ||
+                      'Trash action failed.'}
+                  </p>
+                )}
+                {trashMsg && (
+                  <p role="status" className="mt-4 flex items-center gap-1.5 rounded-xl border border-teal/30 bg-teal-soft px-3 py-2 text-xs font-medium text-teal-dark">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    {trashMsg}
+                  </p>
+                )}
+
+                <div className="mt-5 space-y-5">
+                  {trashQuery.isPending ? (
+                    <div className="flex items-center gap-2 py-8 text-xs text-ink-soft">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading trash…
+                    </div>
+                  ) : trashQuery.isError ? (
+                    <p role="alert" className="rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
+                      Could not load trash.
+                    </p>
+                  ) : trashCount === 0 ? (
+                    <div className="rounded-xl border border-dashed border-line-strong bg-white/60 px-6 py-12 text-center">
+                      <Trash2 className="mx-auto h-6 w-6 text-ink-soft/60" />
+                      <p className="mt-2 font-display text-lg font-semibold text-ink">Trash is empty</p>
+                      <p className="mt-1 text-xs text-ink-soft">Deleted charts and projects will appear here for recovery.</p>
+                    </div>
+                  ) : (
+                    <>
+                      {trashCharts.length > 0 && (
+                        <div>
+                          <div className="mb-2 text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">
+                            Charts ({trashCharts.length})
+                          </div>
+                          <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-white">
+                            {trashCharts.map((c) => {
+                              const confirming = confirmPurge?.kind === 'chart' && confirmPurge.id === c.id;
+                              return (
+                                <li key={c.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate text-sm font-semibold text-ink">{c.title}</p>
+                                    <p className="mt-0.5 text-[11px] text-ink-soft tabular-nums">
+                                      {c.width}×{c.height} · deleted {c.deletedAt ? relativeTime(c.deletedAt) : 'recently'}
+                                    </p>
+                                  </div>
+                                  {confirming ? (
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                      <span className="text-[11px] font-medium text-coral-dark">Delete forever?</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => purgeChartMut.mutate(c.id)}
+                                        disabled={purgeChartMut.isPending}
+                                        className="btn bg-coral-dark px-2.5 py-1 text-[11px] text-white"
+                                      >
+                                        {purgeChartMut.isPending ? 'Deleting…' : 'Confirm'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmPurge(null)}
+                                        className="btn btn-outline px-2.5 py-1 text-[11px]"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setTrashMsg(null);
+                                          restoreChartMut.mutate(c.id);
+                                        }}
+                                        disabled={restoreChartMut.isPending}
+                                        className="btn btn-outline px-2.5 py-1.5 text-[11.5px]"
+                                      >
+                                        <RotateCcw className="h-3 w-3" /> Restore
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setTrashMsg(null);
+                                          setConfirmPurge({ kind: 'chart', id: c.id });
+                                        }}
+                                        className="icon-btn text-coral-dark hover:bg-coral-soft"
+                                        aria-label={`Permanently delete ${c.title}`}
+                                        title="Delete forever"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
+                                  )}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      )}
+
+                      {trashProjects.length > 0 && (
+                        <div>
+                          <div className="mb-2 text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">
+                            Projects ({trashProjects.length})
+                          </div>
+                          <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-white">
+                            {trashProjects.map((pr) => {
+                              const confirming = confirmPurge?.kind === 'project' && confirmPurge.id === pr.id;
+                              return (
+                                <li key={pr.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-xs">
+                                  <div className="min-w-0 flex-1">
+                                    <p className="truncate text-sm font-semibold text-ink">{pr.title}</p>
+                                    <p className="mt-0.5 text-[11px] text-ink-soft tabular-nums">
+                                      {pr.partCount} part{pr.partCount === 1 ? '' : 's'} · deleted {pr.deletedAt ? relativeTime(pr.deletedAt) : 'recently'}
+                                    </p>
+                                  </div>
+                                  {confirming ? (
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                      <span className="text-[11px] font-medium text-coral-dark">Delete project &amp; parts?</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => purgeProjectMut.mutate(pr.id)}
+                                        disabled={purgeProjectMut.isPending}
+                                        className="btn bg-coral-dark px-2.5 py-1 text-[11px] text-white"
+                                      >
+                                        {purgeProjectMut.isPending ? 'Deleting…' : 'Confirm'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmPurge(null)}
+                                        className="btn btn-outline px-2.5 py-1 text-[11px]"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setTrashMsg(null);
+                                          restoreProjectMut.mutate(pr.id);
+                                        }}
+                                        disabled={restoreProjectMut.isPending}
+                                        className="btn btn-outline px-2.5 py-1.5 text-[11.5px]"
+                                      >
+                                        <RotateCcw className="h-3 w-3" /> Restore
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setTrashMsg(null);
+                                          setConfirmPurge({ kind: 'project', id: pr.id });
+                                        }}
+                                        className="icon-btn text-coral-dark hover:bg-coral-soft"
+                                        aria-label={`Permanently delete ${pr.title}`}
+                                        title="Delete forever"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </button>
+                                    </div>
+                                  )}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              </section>
             )}
 
             {activeSection === 'password' && authEnabled && (

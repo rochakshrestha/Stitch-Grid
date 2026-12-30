@@ -31,6 +31,7 @@ export const editorShortcutGroups: ShortcutGroup[] = [
   {
     title: 'Edit & clipboard',
     items: [
+      { label: 'Save chart', keys: ['Mod+S'] },
       { label: 'Undo', keys: ['Mod+Z'] },
       { label: 'Redo', keys: ['Mod+Shift+Z', 'Mod+Y'] },
       { label: 'Copy selection', keys: ['Mod+C'] },
@@ -42,22 +43,27 @@ export const editorShortcutGroups: ShortcutGroup[] = [
     ],
   },
   {
-    title: 'Move & mirror selection',
+    title: 'Move & mirror',
     items: [
       { label: 'Nudge one cell', keys: ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'] },
       { label: 'Nudge five cells', keys: ['Shift+ArrowUp', 'Shift+ArrowDown', 'Shift+ArrowLeft', 'Shift+ArrowRight'] },
-      { label: 'Mirror horizontally', keys: ['H'] },
-      { label: 'Mirror vertically', keys: ['V'] },
+      { label: 'Mirror selection horizontally', keys: ['H'] },
+      { label: 'Mirror selection vertically', keys: ['V'] },
+      { label: 'Toggle live mirror draw (L↔R)', keys: ['M'] },
+      { label: 'Toggle live mirror draw (T↕B)', keys: ['Shift+M'] },
     ],
   },
   {
-    title: 'View & help',
+    title: 'View, panels & navigation',
     items: [
-      { label: 'Zoom in', keys: ['+', '='] },
-      { label: 'Zoom out', keys: ['-', '_'] },
+      { label: 'Zoom in / out', keys: ['+', '-'] },
       { label: 'Fit to screen', keys: ['0'] },
-      { label: 'Zoom in / out / fit (browser keys)', keys: ['Mod+=', 'Mod+-', 'Mod+0'] },
-      { label: 'Show this shortcuts panel', keys: ['?'] },
+      { label: 'Toggle grid lines', keys: ['Shift+G'] },
+      { label: 'Toggle stitch symbols', keys: ['T'] },
+      { label: 'Toggle details panel', keys: ['\\'] },
+      { label: 'Quick actions command palette', keys: ['Mod+K'] },
+      { label: 'Open / return to Garment Studio', keys: ['Mod+Shift+G'] },
+      { label: 'Show this shortcuts panel', keys: ['?', 'Mod+/'] },
     ],
   },
   {
@@ -71,6 +77,62 @@ export const editorShortcutGroups: ShortcutGroup[] = [
       { label: 'Subtract from a wand selection', text: 'Alt-click a color with the wand or pixel-set selection active' },
       { label: 'Select whole rows or columns', text: 'Click or drag row/column numbers' },
       { label: 'Select the whole chart', text: 'Click a corner square' },
+    ],
+  },
+];
+
+export const garmentShortcutGroups: ShortcutGroup[] = [
+  {
+    title: 'Motif editing & transition',
+    items: [
+      { label: 'Quick-edit selected motif pixels', keys: ['E'] },
+      { label: 'Open selected motif in Chart Editor', keys: ['Shift+E'] },
+      { label: 'Select previous / next motif', keys: ['[', ']'] },
+      { label: 'Duplicate selected motif', keys: ['Mod+D'] },
+      { label: 'Delete selected motif', keys: ['Delete', 'Backspace'] },
+      { label: 'Lock / unlock selected motif', keys: ['L'] },
+      { label: 'Mirror motif horizontally', keys: ['H'] },
+      { label: 'Mirror motif vertically', keys: ['V'] },
+      { label: 'Deselect motif / close menus', keys: ['Escape'] },
+    ],
+  },
+  {
+    title: 'Position & save',
+    items: [
+      { label: 'Nudge motif one stitch / row', keys: ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'] },
+      { label: 'Nudge motif five stitches / rows', keys: ['Shift+ArrowUp', 'Shift+ArrowDown', 'Shift+ArrowLeft', 'Shift+ArrowRight'] },
+      { label: 'Save layout now', keys: ['Mod+S'] },
+      { label: 'Undo', keys: ['Mod+Z'] },
+      { label: 'Redo', keys: ['Mod+Shift+Z', 'Mod+Y'] },
+    ],
+  },
+  {
+    title: 'Canvas & view',
+    items: [
+      { label: 'Zoom in / out', keys: ['+', '-'] },
+      { label: 'Fit garment grid to canvas', keys: ['0'] },
+      { label: 'Toggle shaping & rib guides', keys: ['G'] },
+      { label: 'Toggle stitch symbols', keys: ['Y'] },
+      { label: 'Toggle focus zoom loupe', keys: ['F'] },
+      { label: 'Toggle front / back seam view', keys: ['B'] },
+    ],
+  },
+  {
+    title: 'Garment & panels',
+    items: [
+      { label: 'Switch to Beanie / Sweater / Mittens / Free', keys: ['1', '2', '3', '4'] },
+      { label: 'Toggle setup & motifs panel', keys: ['M'] },
+      { label: 'Toggle preview & checks panel', keys: ['P'] },
+      { label: 'Show this shortcuts panel', keys: ['?', 'Mod+/'] },
+    ],
+  },
+  {
+    title: 'Pointer gestures',
+    items: [
+      { label: 'Move motif on garment grid', text: 'Click & drag a motif' },
+      { label: 'Resize motif proportionally', text: 'Drag the orange corner dot' },
+      { label: 'Snap motif to center', text: 'Drag near the center line' },
+      { label: 'Open motif in full editor', text: 'Double-click motif or press ⇧E' },
     ],
   },
 ];

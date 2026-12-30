@@ -1107,15 +1107,17 @@ export function PaletteRail({
 
   return (
     <>
-      <aside className="hidden w-[60px] shrink-0 flex-col border-r border-line bg-cream/90 sm:flex md:w-[68px] lg:w-[64px]">
-        <div className="thin-scroll flex min-h-0 flex-1 flex-col items-center gap-1.5 overflow-y-auto px-1.5 py-2 [-webkit-overflow-scrolling:touch]">
+      <aside className="hidden w-[62px] shrink-0 flex-col overflow-x-hidden border-r border-line bg-cream/90 sm:flex md:w-[68px] lg:w-[64px]">
+        <div className="thin-scroll flex min-h-0 flex-1 flex-col items-center gap-2 overflow-x-hidden overflow-y-auto px-1.5 py-2.5 [-webkit-overflow-scrolling:touch]">
           {doc.palette.map((c) => {
             const active = c.id === selectedColorId;
             const visibleCount = visibleCountById.get(c.id) ?? 0;
             const allCount = allLayerCountById.get(c.id) ?? 0;
             const unused = allCount === 0;
+            const compactCount =
+              visibleCount >= 1000 ? `${(visibleCount / 1000).toFixed(visibleCount >= 10000 ? 0 : 1)}k` : String(visibleCount);
             return (
-              <div key={c.id} className="group relative flex w-full flex-col items-center">
+              <div key={c.id} className="group relative flex w-full shrink-0 items-center justify-center">
                 <button
                   type="button"
                   onClick={(e) => handleSwatchClick(c, e.currentTarget)}
@@ -1123,9 +1125,9 @@ export function PaletteRail({
                   aria-label={`${c.name} (${c.symbol}), ${allCount} stitches`}
                   aria-pressed={active}
                   className={cn(
-                    'relative flex h-9 w-9 touch-manipulation items-center justify-center rounded-xl border text-[10.5px] font-bold transition active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/45 lg:h-8 lg:w-8 lg:rounded-lg lg:text-[10px]',
+                    'relative flex h-9 w-9 touch-manipulation items-center justify-center rounded-xl border text-[10.5px] font-bold transition-[transform,box-shadow,opacity,border-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/45 lg:h-8 lg:w-8 lg:rounded-lg lg:text-[10px]',
                     active
-                      ? 'border-ink ring-2 ring-coral/65 scale-105'
+                      ? 'border-ink ring-2 ring-coral/65'
                       : unused
                         ? 'border-dashed border-line-strong opacity-80 hover:opacity-100 hover:scale-105'
                         : 'border-line-strong hover:scale-105',
@@ -1134,8 +1136,14 @@ export function PaletteRail({
                 >
                   <span className="opacity-75">{c.symbol}</span>
                 </button>
-                <span className={cn('mt-0.5 text-[9.5px] font-medium tabular-nums lg:text-[9px]', unused ? 'text-ink-soft/55' : 'text-ink-soft')}>
-                  {visibleCount}
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'pointer-events-none absolute -top-1.5 left-0 z-10 min-w-[15px] rounded-full border border-line bg-cream px-1 text-center text-[8.5px] leading-[12px] font-bold shadow-xs tabular-nums transition-opacity duration-150 group-hover:opacity-0',
+                    unused ? 'text-ink-soft/60' : 'text-ink',
+                  )}
+                >
+                  {compactCount}
                 </span>
                 <button
                   type="button"
@@ -1146,7 +1154,7 @@ export function PaletteRail({
                   }}
                   title={`Edit ${c.name}`}
                   aria-label={`Edit ${c.name}`}
-                  className="absolute -top-1 -left-0.5 hidden h-4 w-4 items-center justify-center rounded-full border border-line bg-cream text-ink shadow-xs group-hover:flex cursor-pointer"
+                  className="absolute -top-1.5 left-0 z-20 hidden h-4 w-4 items-center justify-center rounded-full border border-line bg-cream text-ink shadow-xs transition-transform duration-150 hover:scale-105 group-hover:flex cursor-pointer"
                 >
                   <Pencil className="h-2.5 w-2.5" />
                 </button>
@@ -1159,7 +1167,7 @@ export function PaletteRail({
                     }}
                     title={`Select all ${c.name} stitches`}
                     aria-label={`Select all ${c.name} stitches`}
-                    className="absolute -top-1 -right-0.5 hidden h-4 w-4 items-center justify-center rounded-full border border-line bg-cream text-ink shadow-xs group-hover:flex cursor-pointer"
+                    className="absolute -top-1.5 right-0 z-20 hidden h-4 w-4 items-center justify-center rounded-full border border-line bg-cream text-ink shadow-xs transition-transform duration-150 hover:scale-105 group-hover:flex cursor-pointer"
                   >
                     <MousePointer2 className="h-2.5 w-2.5" />
                   </button>

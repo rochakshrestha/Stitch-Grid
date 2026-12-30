@@ -1,9 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
-  ChevronUp,
   Info,
   Maximize2,
   Sparkles,
@@ -12,6 +11,7 @@ import type { ChartRecord, GarmentLayoutState } from '@stitchgrid/core';
 import { KnitwearStage } from '@/components/editor/KnitwearStage';
 import { GarmentLivePreviewModal } from '@/components/garment/GarmentLivePreviewModal';
 import { GarmentAiFitPanel } from '@/components/garment/GarmentAiFitPanel';
+import { SmoothCollapse } from '@/components/SmoothCollapse';
 import {
   SWEATER_CONSTRUCTION_OPTIONS,
   type ComposedGarmentResult,
@@ -21,7 +21,6 @@ import {
 import {
   BEANIE_CONSTRUCTION_OPTIONS,
   MITTEN_CONSTRUCTION_OPTIONS,
-  loadPanelPrefs,
   savePanelPrefs,
   type BaseYarnSwatch,
   type BeanieConstruction,
@@ -56,6 +55,7 @@ interface GarmentRightRailProps {
   mittenOptions?: StoredMittenOptions;
   brimColor?: string | null;
   beaniePom?: boolean | null;
+  width?: number;
 }
 
 function AccordionHeading({
@@ -114,11 +114,12 @@ function AccordionHeading({
       </span>
       <span className="flex shrink-0 items-center gap-1.5">
         {open && <span className="text-[9.5px] font-semibold tracking-[0.04em] text-[#22736c] uppercase">Editing</span>}
-        {open ? (
-          <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#22736c]" />
-        ) : (
-          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8c95a3]" />
-        )}
+        <ChevronDown
+          className={cn(
+            'h-3.5 w-3.5 shrink-0 transition-transform duration-220 ease-[cubic-bezier(0.22,1,0.36,1)]',
+            open ? 'rotate-180 text-[#22736c]' : 'text-[#8c95a3]',
+          )}
+        />
       </span>
     </button>
   );
@@ -157,11 +158,12 @@ export function GarmentRightRail({
   mittenOptions,
   brimColor = null,
   beaniePom = null,
+  width = 320,
 }: GarmentRightRailProps) {
-  const [openPreview, setOpenPreview] = useState(() => loadPanelPrefs().rightPreview);
-  const [openAiFit, setOpenAiFit] = useState(() => loadPanelPrefs().rightAiFit);
-  const [openChecks, setOpenChecks] = useState(() => loadPanelPrefs().rightChecks);
-  const [openYarn, setOpenYarn] = useState(() => loadPanelPrefs().rightYarn);
+  const [openPreview, setOpenPreview] = useState(false);
+  const [openAiFit, setOpenAiFit] = useState(false);
+  const [openChecks, setOpenChecks] = useState(false);
+  const [openYarn, setOpenYarn] = useState(false);
 
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
 
@@ -211,11 +213,12 @@ export function GarmentRightRail({
 
   return (
     <aside
-      className="thin-scroll flex h-full w-full shrink-0 flex-col overflow-y-auto border-l border-[#e4e7ec] bg-white lg:w-[320px]"
+      style={{ '--rail-w': `${width}px` } as CSSProperties}
+      className="thin-scroll flex h-full w-full shrink-0 flex-col overflow-x-hidden overflow-y-auto border-l border-[#e4e7ec] bg-white lg:[width:var(--rail-w)]"
       aria-label="Live knit preview and checks"
     >
       {/* 1. Live Knit Preview */}
-      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors', openPreview ? 'border-l-[#22736c]' : 'border-l-transparent')}>
+      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors duration-200', openPreview ? 'border-l-[#22736c]' : 'border-l-transparent')}>
         <AccordionHeading
           title="Live knit preview"
           open={openPreview}
@@ -227,7 +230,7 @@ export function GarmentRightRail({
           }
           meta={previewMeta}
         />
-        {openPreview && (
+        <SmoothCollapse open={openPreview} lazy>
           <div className="space-y-3 bg-[#f3f9f8] px-4 pb-4 pt-2">
             <KnitwearStage
               doc={debouncedDoc}
@@ -297,7 +300,7 @@ export function GarmentRightRail({
             )}
 
           </div>
-        )}
+        </SmoothCollapse>
       </section>
 
       <GarmentLivePreviewModal
@@ -317,7 +320,7 @@ export function GarmentRightRail({
       />
 
       {/* 2. AI Fit */}
-      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors', openAiFit ? 'border-l-[#22736c]' : 'border-l-transparent')}>
+      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors duration-200', openAiFit ? 'border-l-[#22736c]' : 'border-l-transparent')}>
         <AccordionHeading
           title="AI fit"
           open={openAiFit}
@@ -330,7 +333,7 @@ export function GarmentRightRail({
           meta={previewLayout ? 'Previewing' : 'Beta'}
           metaTone={previewLayout ? 'ok' : 'muted'}
         />
-        {openAiFit && (
+        <SmoothCollapse open={openAiFit} lazy>
           <GarmentAiFitPanel
             layout={layout}
             composed={composed}
@@ -340,11 +343,11 @@ export function GarmentRightRail({
             onSetPreviewLayout={onSetPreviewLayout}
             onApplyLayout={onApplyAiLayout}
           />
-        )}
+        </SmoothCollapse>
       </section>
 
       {/* 3. Fit & Knit Check */}
-      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors', openChecks ? 'border-l-[#22736c]' : 'border-l-transparent')}>
+      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors duration-200', openChecks ? 'border-l-[#22736c]' : 'border-l-transparent')}>
         <AccordionHeading
           title="Fit & knit check"
           open={openChecks}
@@ -357,7 +360,7 @@ export function GarmentRightRail({
           meta={checksMeta}
           metaTone={warnings.length === 0 ? 'ok' : warnCount > 0 ? 'warn' : 'muted'}
         />
-        {openChecks && (
+        <SmoothCollapse open={openChecks}>
           <div className="space-y-3 bg-[#f3f9f8] px-4 pb-4 pt-2">
             {/* Quick stats strip */}
             <div className="grid grid-cols-3 gap-2 border-y border-[#e4e7ec] py-2 text-[11px] tabular-nums">
@@ -437,11 +440,11 @@ export function GarmentRightRail({
               </div>
             )}
           </div>
-        )}
+        </SmoothCollapse>
       </section>
 
       {/* 3. Estimated Yarn Weight Breakdown */}
-      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors', openYarn ? 'border-l-[#22736c]' : 'border-l-transparent')}>
+      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors duration-200', openYarn ? 'border-l-[#22736c]' : 'border-l-transparent')}>
         <AccordionHeading
           title="Estimated yarn"
           open={openYarn}
@@ -453,7 +456,7 @@ export function GarmentRightRail({
           }
           meta={yarnMeta}
         />
-        {openYarn && (
+        <SmoothCollapse open={openYarn}>
           <div className="space-y-3 bg-[#f3f9f8] px-4 pb-4 pt-2">
             {!weightEstimate ? (
               <p className="text-[11px] leading-relaxed text-[#667085]">
@@ -489,7 +492,7 @@ export function GarmentRightRail({
               </>
             )}
           </div>
-        )}
+        </SmoothCollapse>
       </section>
     </aside>
   );
