@@ -16,16 +16,15 @@ import {
   Plus,
   RotateCcw,
   Search,
-  Settings,
   Shirt,
   Sparkles,
   Trash2,
+  User,
   Wand2,
   X,
 } from 'lucide-react';
 import type { CraftId, GarmentType } from '@stitchgrid/core';
 import { Brand } from '@/components/Brand';
-import { AccountSettingsDialog } from '@/components/AccountSettingsDialog';
 import { DevicePairDialog } from '@/components/DevicePairDialog';
 import { PixelBirdArt } from '@/components/PixelBirdArt';
 import { CreateChartPanel, type CreateChartMode } from '@/components/CreateChartPanel';
@@ -45,7 +44,6 @@ function HomePage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [accountOpen, setAccountOpen] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
   const [pairCode, setPairCode] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
@@ -185,8 +183,8 @@ function HomePage() {
           </nav>
 
           <div className="flex shrink-0 items-center gap-2">
-            {authEnabled && (
-              <div className="hidden items-center gap-1.5 md:flex">
+            <div className="hidden items-center gap-1.5 md:flex">
+              {authEnabled && (
                 <button
                   type="button"
                   onClick={() => setTrashOpen(true)}
@@ -196,16 +194,17 @@ function HomePage() {
                 >
                   <Trash2 className="h-4 w-4" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setAccountOpen(true)}
-                  className="btn btn-outline max-w-[170px] px-3 py-2 text-[13px] whitespace-nowrap shrink-0"
-                  title={`Account settings (${user.email})`}
-                >
-                  <Settings className="h-3.5 w-3.5 shrink-0" />
-                  <span className="hidden truncate lg:inline">{user.name || 'Account'}</span>
-                  <span className="lg:hidden">Account</span>
-                </button>
+              )}
+              <Link
+                to="/profile"
+                className="btn btn-outline max-w-[170px] px-3 py-2 text-[13px] whitespace-nowrap shrink-0"
+                title={authEnabled ? `Profile & account (${user.email})` : 'Profile & studio overview'}
+              >
+                <User className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden truncate lg:inline">{authEnabled ? user.name || 'Profile' : 'Profile'}</span>
+                <span className="lg:hidden">Profile</span>
+              </Link>
+              {authEnabled && (
                 <button
                   type="button"
                   onClick={() => void handleSignOut()}
@@ -216,8 +215,8 @@ function HomePage() {
                 >
                   <LogOut className="h-4 w-4" />
                 </button>
-              </div>
-            )}
+              )}
+            </div>
             <a
               href="#new"
               onClick={closeMobileNav}
@@ -278,19 +277,16 @@ function HomePage() {
                 API docs <ExternalLink className="h-3 w-3" />
               </a>
             </nav>
-            {authEnabled && (
-              <div className="mt-2 flex items-center justify-between gap-2 border-t border-line px-1 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    closeMobileNav();
-                    setAccountOpen(true);
-                  }}
-                  className="btn btn-outline min-w-0 flex-1 justify-start truncate px-3 py-1.5 text-xs"
-                >
-                  <Settings className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">{user.name || user.email}</span>
-                </button>
+            <div className="mt-2 flex items-center justify-between gap-2 border-t border-line px-1 pt-2">
+              <Link
+                to="/profile"
+                onClick={closeMobileNav}
+                className="btn btn-outline min-w-0 flex-1 justify-start truncate px-3 py-1.5 text-xs"
+              >
+                <User className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{authEnabled ? user.name || user.email : 'Profile'}</span>
+              </Link>
+              {authEnabled && (
                 <button
                   type="button"
                   onClick={() => void handleSignOut()}
@@ -300,12 +296,11 @@ function HomePage() {
                   <LogOut className="h-3.5 w-3.5" />
                   Sign out
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         )}
       </header>
-      {authEnabled && <AccountSettingsDialog open={accountOpen} onClose={() => setAccountOpen(false)} />}
       <DevicePairDialog open={Boolean(pairCode)} code={pairCode} onClose={closePairDialog} />
       {trashOpen && (
         <div

@@ -1,6 +1,15 @@
 import { finalizePalette, normalizeHex } from './chart.ts';
+import {
+  consolidateGradientBuckets,
+  gradientLabDistSq,
+  labDistSq,
+  packBucketEdge,
+  rgbToLab,
+  type Lab,
+} from './clarity-color.ts';
 import { ChartError, LIMITS } from './types.ts';
 import type { PaletteColor } from './types.ts';
+import { detectPartsFromGridBands } from './graph-grid.ts';
 
 /* ------------------------------------------------------------------ */
 /* Raw RGBA images & cropping                                          */
@@ -626,10 +635,22 @@ function detectBackgroundColor(image: RgbaImage): BgInfo | null {
 }
 
 interface ColorBucket {
+  key: number;
   r: number;
   g: number;
   b: number;
   n: number;
+}
+
+interface HistogramData {
+  hist: Map<number, ColorBucket>;
+  spatialEdges: Map<number, number>;
+}
+
+function addSpatialEdge(spatialEdges: Map<number, number>, k1: number, k2: number): void {
+  if (k1 < 0 || k2 < 0 || k1 === k2) return;
+  const packed = packBucketEdge(k1, k2);
+  spatialEdges.set(packed, (spatialEdges.get(packed) ?? 0) + 1);
 }
 
 function collectHistogram(
@@ -638,27 +659,49 @@ function collectHistogram(
   alphaThreshold: number,
   bg: BgInfo | null,
   bgTolSq: number,
-): Map<number, ColorBucket> {
+): HistogramData {
   const { width: w, height: h, data } = image;
   const hist = new Map<number, ColorBucket>();
+  const spatialEdges = new Map<number, number>();
   // Sample at most ~256 pixels per cell so huge uploads stay fast.
   const cw = Math.max(1, Math.ceil(grid.cellWidth));
   const ch = Math.max(1, Math.ceil(grid.cellHeight));
   const stride = Math.max(1, Math.floor(Math.sqrt((cw * ch) / 256)));
+  const cellKeys = new Int32Array(grid.rows * grid.cols).fill(-1);
+  const prevRowSampleKeys = new Int32Array(256).fill(-1);
+
   for (let r = 0; r < grid.rows; r++) {
     const y0 = Math.max(0, Math.floor(grid.offsetY + r * grid.cellHeight));
     const y1 = Math.min(h, Math.ceil(grid.offsetY + (r + 1) * grid.cellHeight));
     for (let c = 0; c < grid.cols; c++) {
       const x0 = Math.max(0, Math.floor(grid.offsetX + c * grid.cellWidth));
       const x1 = Math.min(w, Math.ceil(grid.offsetX + (c + 1) * grid.cellWidth));
+      let cr = 0;
+      let cg = 0;
+      let cb = 0;
+      let cn = 0;
+      let firstRowInCell = true;
+
       for (let y = y0; y < y1; y += stride) {
+        let prevXKey = -1;
+        let xi = 0;
         for (let x = x0; x < x1; x += stride) {
           const i = (y * w + x) * 4;
-          if (data[i + 3]! < alphaThreshold) continue;
+          if (data[i + 3]! < alphaThreshold) {
+            prevXKey = -1;
+            if (xi < prevRowSampleKeys.length) prevRowSampleKeys[xi] = -1;
+            xi++;
+            continue;
+          }
           const rr = data[i]!;
           const gg = data[i + 1]!;
           const bb = data[i + 2]!;
-          if (bg && colorDistSq(rr, gg, bb, bg.rgb[0], bg.rgb[1], bg.rgb[2]) <= bgTolSq) continue;
+          if (bg && colorDistSq(rr, gg, bb, bg.rgb[0], bg.rgb[1], bg.rgb[2]) <= bgTolSq) {
+            prevXKey = -1;
+            if (xi < prevRowSampleKeys.length) prevRowSampleKeys[xi] = -1;
+            xi++;
+            continue;
+          }
           const key = ((rr >> 3) << 10) | ((gg >> 3) << 5) | (bb >> 3);
           const cur = hist.get(key);
           if (cur) {
@@ -666,12 +709,36 @@ function collectHistogram(
             cur.g += gg;
             cur.b += bb;
             cur.n++;
-          } else hist.set(key, { r: rr, g: gg, b: bb, n: 1 });
+          } else hist.set(key, { key, r: rr, g: gg, b: bb, n: 1 });
+          cr += rr;
+          cg += gg;
+          cb += bb;
+          cn++;
+
+          if (prevXKey >= 0) addSpatialEdge(spatialEdges, prevXKey, key);
+          if (!firstRowInCell && xi < prevRowSampleKeys.length && prevRowSampleKeys[xi]! >= 0) {
+            addSpatialEdge(spatialEdges, prevRowSampleKeys[xi]!, key);
+          }
+          prevXKey = key;
+          if (xi < prevRowSampleKeys.length) prevRowSampleKeys[xi] = key;
+          xi++;
         }
+        firstRowInCell = false;
+      }
+
+      if (cn > 0) {
+        const mr = Math.round(cr / cn);
+        const mg = Math.round(cg / cn);
+        const mb = Math.round(cb / cn);
+        const ck = ((mr >> 3) << 10) | ((mg >> 3) << 5) | (mb >> 3);
+        const cellIdx = r * grid.cols + c;
+        cellKeys[cellIdx] = ck;
+        if (c > 0) addSpatialEdge(spatialEdges, cellKeys[cellIdx - 1]!, ck);
+        if (r > 0) addSpatialEdge(spatialEdges, cellKeys[cellIdx - grid.cols]!, ck);
       }
     }
   }
-  return hist;
+  return { hist, spatialEdges };
 }
 
 interface Cluster {
@@ -681,73 +748,205 @@ interface Cluster {
   n: number;
 }
 
-function detectColorClusters(hist: Map<number, ColorBucket>, maxColors: number, clarity = 0): Cluster[] {
+function detectColorClusters(
+  hist: Map<number, ColorBucket>,
+  spatialEdges: Map<number, number>,
+  maxColors: number,
+  clarity = 0,
+): Cluster[] {
   const buckets = [...hist.values()].sort((a, b) => b.n - a.n);
   if (buckets.length === 0) return [];
-  const samples = buckets.slice(0, 384).map((b) => ({ r: b.r / b.n, g: b.g / b.n, b: b.b / b.n, n: b.n }));
-  let totalWeight = 0;
-  for (const s of samples) totalWeight += s.n;
 
-  // Greedy merge of near-identical colors (absorbs antialiasing / gradient noise around flat fills).
-  // Clarity widens the merge radius and raises the minimum share so subtle gradients collapse.
+  const samples = buckets.slice(0, 1536).map((b) => {
+    const r = b.r / b.n;
+    const g = b.g / b.n;
+    const bVal = b.b / b.n;
+    return { key: b.key, r, g, b: bVal, lab: rgbToLab(r, g, bVal), weight: b.n };
+  });
+  let totalWeight = 0;
+  for (const s of samples) totalWeight += s.weight;
+
+  // Step 1: Detect and consolidate smooth spatial gradients and near-identical shades in CIE Lab.
   const clarityNorm = Math.max(0, Math.min(1, clarity / 100));
-  const mergeRadius = 26 + clarityNorm * 66;
-  const mergeTolSq = mergeRadius * mergeRadius;
-  const minShare = 0.002 + clarityNorm * 0.018;
-  const clusters: Cluster[] = [];
-  for (const s of samples) {
-    let target: Cluster | null = null;
-    let bestD = mergeTolSq;
-    for (const c of clusters) {
-      const d = colorDistSq(s.r, s.g, s.b, c.r / c.n, c.g / c.n, c.b / c.n);
-      if (d < bestD) {
-        bestD = d;
-        target = c;
+  const consolidated = consolidateGradientBuckets(samples, spatialEdges, clarity, 5.0);
+  if (consolidated.length === 0) return [];
+
+  // Step 2: Select up to `maxColors` diverse centroids via frequency-weighted farthest-point seeding.
+  const seedTarget = Math.min(maxColors, consolidated.length);
+  const seedIndices: number[] = [0];
+  while (seedIndices.length < seedTarget) {
+    let bestIdx = -1;
+    let bestScore = -1;
+    for (let i = 0; i < consolidated.length; i++) {
+      const c = consolidated[i]!;
+      let minD = Number.POSITIVE_INFINITY;
+      for (const si of seedIndices) {
+        const d = labDistSq(c.lab, consolidated[si]!.lab);
+        if (d < minD) minD = d;
+      }
+      if (minD <= 1e-6) continue;
+      const score = minD * Math.sqrt(c.weight);
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = i;
       }
     }
-    if (target) {
-      target.r += s.r * s.n;
-      target.g += s.g * s.n;
-      target.b += s.b * s.n;
-      target.n += s.n;
-    } else if (clusters.length < maxColors * 4) {
-      clusters.push({ r: s.r * s.n, g: s.g * s.n, b: s.b * s.n, n: s.n });
-    }
+    if (bestIdx < 0) break;
+    seedIndices.push(bestIdx);
   }
 
-  // K-means refine weighted by pixel counts.
-  for (let iter = 0; iter < 6; iter++) {
-    const sums = clusters.map(() => ({ r: 0, g: 0, b: 0, n: 0 }));
-    for (const s of samples) {
+  const centers: Lab[] = seedIndices.map((idx) => [...consolidated[idx]!.lab] as Lab);
+  const seedMeta = seedIndices.map((idx) => consolidated[idx]!);
+
+  // Step 3: Perceptual Lab K-means refinement weighted by pixel counts.
+  const assign = new Int32Array(samples.length);
+  for (let iter = 0; iter < 8; iter++) {
+    let changed = false;
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i]!;
       let best = 0;
       let bestD = Infinity;
-      for (let k = 0; k < clusters.length; k++) {
-        const c = clusters[k]!;
-        const d = colorDistSq(s.r, s.g, s.b, c.r / c.n, c.g / c.n, c.b / c.n);
+      for (let k = 0; k < centers.length; k++) {
+        const d = labDistSq(s.lab, centers[k]!);
         if (d < bestD) {
           bestD = d;
           best = k;
         }
       }
-      const t = sums[best]!;
-      t.r += s.r * s.n;
-      t.g += s.g * s.n;
-      t.b += s.b * s.n;
-      t.n += s.n;
+      if (assign[i] !== best) {
+        assign[i] = best;
+        changed = true;
+      }
     }
-    for (let k = 0; k < clusters.length; k++) {
-      const t = sums[k]!;
-      if (t.n > 0) clusters[k] = t;
+    if (!changed && iter > 0) break;
+
+    const sumL = new Float64Array(centers.length);
+    const sumA = new Float64Array(centers.length);
+    const sumB = new Float64Array(centers.length);
+    const sumW = new Float64Array(centers.length);
+    for (let i = 0; i < samples.length; i++) {
+      const k = assign[i]!;
+      const s = samples[i]!;
+      sumL[k]! += s.lab[0] * s.weight;
+      sumA[k]! += s.lab[1] * s.weight;
+      sumB[k]! += s.lab[2] * s.weight;
+      sumW[k]! += s.weight;
+    }
+    for (let k = 0; k < centers.length; k++) {
+      const w = sumW[k]!;
+      if (w > 0) centers[k] = [sumL[k]! / w, sumA[k]! / w, sumB[k]! / w];
     }
   }
 
-  // Drop tiny clusters (antialiasing fringes) and cap to maxColors, keeping the most common colors.
-  const kept = clusters
-    .filter((c) => c.n >= totalWeight * minShare)
-    .sort((a, b) => b.n - a.n)
-    .slice(0, maxColors);
-  if (kept.length > 0) return kept;
-  return clusters.sort((a, b) => b.n - a.n).slice(0, 1);
+  const rawClusters: Array<{ r: number; g: number; b: number; n: number; lab: Lab; gradScore: number }> = [];
+  for (let k = 0; k < centers.length; k++) {
+    let sr = 0;
+    let sg = 0;
+    let sb = 0;
+    let sn = 0;
+    for (let i = 0; i < samples.length; i++) {
+      if (assign[i] !== k) continue;
+      const s = samples[i]!;
+      sr += s.r * s.weight;
+      sg += s.g * s.weight;
+      sb += s.b * s.weight;
+      sn += s.weight;
+    }
+    if (sn > 0) {
+      rawClusters.push({
+        r: sr,
+        g: sg,
+        b: sb,
+        n: sn,
+        lab: rgbToLab(sr / sn, sg / sn, sb / sn),
+        gradScore: seedMeta[k]!.gradScore,
+      });
+    }
+  }
+  rawClusters.sort((a, b) => b.n - a.n);
+
+  // Step 4: Post-K-means perceptual close merge when clarity > 0 so drifting gradient stops consolidate cleanly.
+  const refined = clarityNorm > 0 ? [] as typeof rawClusters : rawClusters;
+  if (clarityNorm > 0) {
+    const postRadiusSq = (3 + clarityNorm * 14) ** 2;
+    for (const c of rawClusters) {
+      let target: (typeof rawClusters)[number] | null = null;
+      let bestD = postRadiusSq;
+      for (const m of refined) {
+        const d = gradientLabDistSq(c.lab, m.lab, clarityNorm);
+        if (d <= bestD) {
+          bestD = d;
+          target = m;
+        }
+      }
+      if (target) {
+        target.r += c.r;
+        target.g += c.g;
+        target.b += c.b;
+        target.n += c.n;
+        target.gradScore = Math.max(target.gradScore, c.gradScore);
+        target.lab = rgbToLab(target.r / target.n, target.g / target.n, target.b / target.n);
+      } else {
+        refined.push({ ...c });
+      }
+    }
+    refined.sort((a, b) => b.n - a.n);
+  }
+
+  // Step 5: Prune anti-aliasing / gradient tail fringes while preserving crisp high-contrast accent details.
+  const hardFloor = totalWeight * 0.0008;
+  const minShare = totalWeight * (0.002 + clarityNorm * 0.018);
+  const kept: Cluster[] = [];
+  const keptLabs: Lab[] = [];
+  for (const c of refined) {
+    if (c.n >= minShare) {
+      kept.push({ r: c.r, g: c.g, b: c.b, n: c.n });
+      keptLabs.push(c.lab);
+      continue;
+    }
+    if (c.n < hardFloor) continue;
+    let minLabDistSq = Infinity;
+    for (const kl of keptLabs) {
+      const d = labDistSq(c.lab, kl);
+      if (d < minLabDistSq) minLabDistSq = d;
+    }
+    // Keep small crisp non-gradient accents that contrast clearly with existing palette colors.
+    if (minLabDistSq > 26 * 26 && c.gradScore <= 0.35) {
+      kept.push({ r: c.r, g: c.g, b: c.b, n: c.n });
+      keptLabs.push(c.lab);
+    }
+  }
+
+  const finalList = kept.slice(0, maxColors);
+  if (finalList.length > 0) return finalList;
+  const fallback = refined[0];
+  return fallback ? [{ r: fallback.r, g: fallback.g, b: fallback.b, n: fallback.n }] : [];
+}
+
+interface PaletteMatcher {
+  paletteRgb: Rgb[];
+  paletteLab: Lab[];
+  lut: Int16Array | null;
+}
+
+function createPaletteMatcher(paletteRgb: Rgb[]): PaletteMatcher {
+  const paletteLab = paletteRgb.map(([r, g, b]) => rgbToLab(r, g, b));
+  let minRgbDistSq = Infinity;
+  for (let i = 0; i < paletteRgb.length; i++) {
+    for (let j = i + 1; j < paletteRgb.length; j++) {
+      const d = colorDistSq(
+        paletteRgb[i]![0],
+        paletteRgb[i]![1],
+        paletteRgb[i]![2],
+        paletteRgb[j]![0],
+        paletteRgb[j]![1],
+        paletteRgb[j]![2],
+      );
+      if (d < minRgbDistSq) minRgbDistSq = d;
+    }
+  }
+  const lut = paletteRgb.length > 0 && minRgbDistSq > 256 ? new Int16Array(32768).fill(-2) : null;
+  return { paletteRgb, paletteLab, lut };
 }
 
 function pixelToCellVote(
@@ -757,7 +956,7 @@ function pixelToCellVote(
   alphaThreshold: number,
   bg: BgInfo | null,
   bgTolSq: number,
-  paletteRgb: Rgb[],
+  matcher: PaletteMatcher,
 ): number {
   const i = (y * image.width + x) * 4;
   const data = image.data;
@@ -766,12 +965,30 @@ function pixelToCellVote(
   const g = data[i + 1]!;
   const b = data[i + 2]!;
   if (bg && colorDistSq(r, g, b, bg.rgb[0], bg.rgb[1], bg.rgb[2]) <= bgTolSq) return -1;
-  if (paletteRgb.length === 0) return -1;
+  const { paletteLab, lut } = matcher;
+  if (paletteLab.length === 0) return -1;
+  if (lut) {
+    const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+    const cached = lut[key]!;
+    if (cached >= 0) return cached;
+    const lab = rgbToLab(r, g, b);
+    let best = 0;
+    let bestD = Infinity;
+    for (let k = 0; k < paletteLab.length; k++) {
+      const d = labDistSq(lab, paletteLab[k]!);
+      if (d < bestD) {
+        bestD = d;
+        best = k;
+      }
+    }
+    lut[key] = best;
+    return best;
+  }
+  const lab = rgbToLab(r, g, b);
   let best = 0;
   let bestD = Infinity;
-  for (let k = 0; k < paletteRgb.length; k++) {
-    const p = paletteRgb[k]!;
-    const d = colorDistSq(r, g, b, p[0], p[1], p[2]);
+  for (let k = 0; k < paletteLab.length; k++) {
+    const d = labDistSq(lab, paletteLab[k]!);
     if (d < bestD) {
       bestD = d;
       best = k;
@@ -827,8 +1044,8 @@ export function analyzeImage(source: RgbaImage, options: AnalyzeImageOptions = {
   if (target) {
     paletteColors = target;
   } else {
-    const hist = collectHistogram(source, grid, alphaThreshold, bg, bgTolSq);
-    const clusters = detectColorClusters(hist, maxColors, clarity);
+    const { hist, spatialEdges } = collectHistogram(source, grid, alphaThreshold, bg, bgTolSq);
+    const clusters = detectColorClusters(hist, spatialEdges, maxColors, clarity);
     if (clusters.length === 0) {
       paletteColors = finalizePalette([{ name: 'Gray', hex: '#9e9e9e' }]);
     } else {
@@ -845,6 +1062,7 @@ export function analyzeImage(source: RgbaImage, options: AnalyzeImageOptions = {
     }
   }
   const paletteRgb = paletteColors.map((c) => hexToRgb(c.hex));
+  const paletteMatcher = createPaletteMatcher(paletteRgb);
 
   const cells: number[][] = [];
   for (let r = 0; r < grid.rows; r++) {
@@ -860,7 +1078,7 @@ export function analyzeImage(source: RgbaImage, options: AnalyzeImageOptions = {
           // Nearest-center sampling: classify the pixel under the cell's midpoint.
           const cx = Math.max(x0, Math.min(x1 - 1, Math.floor(grid.offsetX + (c + 0.5) * grid.cellWidth)));
           const cy = Math.max(y0, Math.min(y1 - 1, Math.floor(grid.offsetY + (r + 0.5) * grid.cellHeight)));
-          result = pixelToCellVote(source, cx, cy, alphaThreshold, bg, bgTolSq, paletteRgb);
+          result = pixelToCellVote(source, cx, cy, alphaThreshold, bg, bgTolSq, paletteMatcher);
         } else {
           // Majority-area sampling: classify every (sub)sampled pixel in the cell and take the mode.
           const area = (x1 - x0) * (y1 - y0);
@@ -869,7 +1087,7 @@ export function analyzeImage(source: RgbaImage, options: AnalyzeImageOptions = {
           let total = 0;
           for (let y = y0; y < y1; y += stride) {
             for (let x = x0; x < x1; x += stride) {
-              const idx = pixelToCellVote(source, x, y, alphaThreshold, bg, bgTolSq, paletteRgb);
+              const idx = pixelToCellVote(source, x, y, alphaThreshold, bg, bgTolSq, paletteMatcher);
               votes[idx + 1]!++;
               total++;
             }
@@ -1498,5 +1716,9 @@ export function detectParts(image: RgbaImage, opts: DetectPartsOptions = {}): Pa
     });
   }
   regions.sort((a, b) => a.crop.y - b.crop.y);
+  if (regions.length < 2) {
+    const bandParts = detectPartsFromGridBands(image, { maxParts });
+    if (bandParts.length >= 2) return bandParts;
+  }
   return regions.slice(0, maxParts);
 }

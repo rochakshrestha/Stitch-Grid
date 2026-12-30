@@ -10,8 +10,10 @@ import {
   createChartDoc,
   cropRgba,
   describeColor,
+  detectBandTiles,
   detectGrid,
   detectRepeatingTile,
+  detectShiftedBands,
   finalizePalette,
   generateInstructions,
   gridFromInput,
@@ -534,6 +536,52 @@ describe('image import helpers', () => {
     expect(genericCleaned.palette.length).toBe(1);
   });
 
+  test('clarity collapses smooth shading gradients while preserving crisp accents and distinct hues', () => {
+    // 40x40 image: smooth blue shading gradient across X + crisp ~1.5% red motif dot.
+    const shadedWithAccent = makeImage(40, 40, (x, y) => {
+      if (x >= 30 && x < 34 && y >= 17 && y < 23) return [225, 36, 48];
+      const t = x / 39;
+      return [
+        Math.round(28 + t * 90),
+        Math.round(62 + t * 95),
+        Math.round(135 + t * 95),
+      ];
+    });
+    const grid = { offsetX: 0, offsetY: 0, cellWidth: 1, cellHeight: 1, cols: 40, rows: 40 };
+    const gridRaw = analyzeImage(shadedWithAccent, { grid, sample: 'center', maxColors: 10, background: 'none', clarity: 0 });
+    const gridSmooth = analyzeImage(shadedWithAccent, { grid, sample: 'center', maxColors: 10, background: 'none', clarity: 85 });
+    expect(gridSmooth.palette.length).toBeLessThan(gridRaw.palette.length);
+    expect(gridSmooth.palette.some((c) => {
+      const n = Number.parseInt(c.hex.slice(1), 16);
+      const r = (n >> 16) & 255;
+      const b = n & 255;
+      return r > 180 && b < 80;
+    })).toBe(true);
+
+    const genericRaw = convertGenericImage(shadedWithAccent, { targetWidth: 40, targetHeight: 40, maxColors: 10, background: 'none', clarity: 0 });
+    const genericSmooth = convertGenericImage(shadedWithAccent, { targetWidth: 40, targetHeight: 40, maxColors: 10, background: 'none', clarity: 85 });
+    expect(genericSmooth.palette.length).toBeLessThan(genericRaw.palette.length);
+    expect(genericSmooth.palette.some((c) => {
+      const n = Number.parseInt(c.hex.slice(1), 16);
+      const r = (n >> 16) & 255;
+      const b = n & 255;
+      return r > 180 && b < 80;
+    })).toBe(true);
+
+    // Multi-hue gradient (red -> yellow -> blue) must not collapse distinct hues into one muddy color at clarity 100.
+    const rainbow = makeImage(36, 12, (x) => {
+      const t = x / 35;
+      if (t < 0.5) {
+        const u = t * 2;
+        return [230, Math.round(50 + u * 165), Math.round(60 + u * 10)];
+      }
+      const u = (t - 0.5) * 2;
+      return [Math.round(230 - u * 185), Math.round(215 - u * 105), Math.round(70 + u * 145)];
+    });
+    const rainbowClean = convertGenericImage(rainbow, { targetWidth: 18, targetHeight: 6, maxColors: 8, background: 'none', clarity: 100 });
+    expect(rainbowClean.palette.length).toBeGreaterThanOrEqual(3);
+  });
+
   test('refineGridFromSampleBox derives cell pitch from a multi-cell reference box', () => {
     const img = makeImage(100, 80, (x, y) => ((Math.floor(x / 10) + Math.floor(y / 10)) % 2 === 0 ? [255, 0, 0] : [0, 0, 255]));
     const fromArea = refineGridFromSampleBox(img, { x: 20, y: 30, width: 40, height: 20 }, { snap: false, cols: 4, rows: 2 });
@@ -852,5 +900,143 @@ describe('repeating pattern detection', () => {
     const rebuilt = reconstructRepeatingPattern(cells);
     expect(rebuilt.applied).toBe(true);
     expect(rebuilt.cells[9]![4]).toBe(rows[1]![4]);
+  });
+
+  test('extends primary tile across body, detects short checker stripes and sparse-background cuff without spurious period', () => {
+    const W = 40;
+    // Rows 0..31 (32 rows): 8x8 repeating body pattern with outer crown -1 margins in top rows
+    const bodyTile = Array.from({ length: 8 }, (_, r) =>
+      Array.from({ length: 8 }, (__, c) => ((r === c || r + c === 7) ? 1 : 0)),
+    );
+    const cells: number[][] = [];
+    for (let r = 0; r < 32; r++) {
+      const margin = r < 3 ? (3 - r) * 3 : 0;
+      const row = Array.from({ length: W }, (_, c) =>
+        c < margin || c >= W - margin ? -1 : bodyTile[r % 8]![c % 8]!,
+      );
+      cells.push(row);
+    }
+    // Inject stray noise in body rows (including rows 26..30 which are past 72% of 45 rows)
+    cells[10]![15] = 2;
+    cells[28]![20] = 2;
+
+    // Rows 32..34 (3 rows): checker stripe band
+    for (let r = 0; r < 3; r++) {
+      cells.push(Array.from({ length: W }, (_, c) => ((r + c) % 2 === 0 ? 1 : 2)));
+    }
+    cells[33]![17] = 0;
+
+    // Rows 35..44 (10 rows): sparse cuff band with -1 background and period-13 V motif
+    const vTile = [
+      '.............',
+      '.3.........3.',
+      '..3.......3..',
+      '...3.....3...',
+      '....3...3....',
+      '.....3.3.....',
+      '......3......',
+      '.............',
+      '.2.........2.',
+      '.............',
+    ];
+    for (let r = 0; r < 10; r++) {
+      cells.push(
+        Array.from({ length: W }, (_, c) => {
+          const ch = vTile[r]![c % 13]!;
+          return ch === '.' ? -1 : Number(ch);
+        }),
+      );
+    }
+    // Add a stray speck inside the cuff
+    cells[37]![18] = 2;
+
+    const sampleBands = [
+      {
+        startRow: 32,
+        endRow: 35,
+        y0: 32 * 12,
+        y1: 35 * 12,
+        offsetX: 0,
+        offsetY: 0,
+        cellWidth: 12,
+        cellHeight: 12,
+        isShifted: false,
+        shiftX: 0,
+        shiftY: 0,
+      },
+      {
+        startRow: 35,
+        endRow: 45,
+        y0: 35 * 12,
+        y1: 45 * 12,
+        offsetX: 6,
+        offsetY: 0,
+        cellWidth: 12,
+        cellHeight: 12,
+        isShifted: true,
+        shiftX: 6,
+        shiftY: 0,
+      },
+    ];
+    const bandTiles = detectBandTiles(cells, { bands: sampleBands });
+    expect(bandTiles.length).toBeGreaterThanOrEqual(2);
+    const bodyBand = bandTiles.find((b) => b.startRow === 0);
+    expect(bodyBand).toBeTruthy();
+    expect(bodyBand!.endRow).toBeGreaterThanOrEqual(31);
+    expect(bodyBand!.periodX).toBe(8);
+    expect(bodyBand!.periodY).toBe(8);
+
+    const cuffBand = bandTiles.find((b) => b.startRow >= 35 && b.endRow <= 44);
+    expect(cuffBand).toBeTruthy();
+    expect(cuffBand!.periodX).toBe(13);
+
+    const rebuilt = reconstructRepeatingPattern(cells, { bands: sampleBands });
+    expect(rebuilt.applied).toBe(true);
+    expect(rebuilt.cells[28]![20]).toBe(bodyTile[28 % 8]![20 % 8]);
+    expect(rebuilt.cells[33]![17]).toBe(1);
+    expect(rebuilt.cells[37]![18]).toBe(-1);
+  });
+
+  test('detectShiftedBands preserves consistent positive phase for half-cell offset motifs', () => {
+    const cols = 16;
+    const rows = 10;
+    const cw = 12;
+    const ch = 12;
+    const data = new Uint8ClampedArray(cols * cw * rows * ch * 4);
+    const fillRect = (x0: number, y0: number, w: number, h: number, r: number, g: number, b: number) => {
+      for (let y = Math.max(0, y0); y < Math.min(rows * ch, y0 + h); y++) {
+        for (let x = Math.max(0, x0); x < Math.min(cols * cw, x0 + w); x++) {
+          const i = (y * cols * cw + x) * 4;
+          data[i] = r;
+          data[i + 1] = g;
+          data[i + 2] = b;
+          data[i + 3] = 255;
+        }
+      }
+    };
+    // White background with light gray grid lines on standard grid, plus a 2-row pink band offset by +0.5*cw
+    fillRect(0, 0, cols * cw, rows * ch, 240, 240, 240);
+    for (let r = 0; r < rows; r++) {
+      const shifted = r === 6 || r === 7;
+      const offset = shifted ? Math.round(cw * 0.5) : 0;
+      for (let c = 0; c < cols; c++) {
+        const x = c * cw + offset;
+        const y = r * ch;
+        const fill = shifted ? (c % 2 === 0 ? [220, 90, 140] : [35, 50, 80]) : ((r + c) % 2 === 0 ? [35, 50, 80] : [180, 200, 180]);
+        fillRect(x + 1, y + 1, cw - 2, ch - 2, fill[0]!, fill[1]!, fill[2]!);
+        // Dark cell edge
+        fillRect(x, y, 1, ch, 20, 20, 20);
+      }
+      fillRect(0, r * ch, cols * cw, 1, 20, 20, 20);
+    }
+
+    const bands = detectShiftedBands(
+      { width: cols * cw, height: rows * ch, data },
+      { offsetX: 0, offsetY: 0, cellWidth: cw, cellHeight: ch, cols, rows },
+    );
+    expect(bands.length).toBeGreaterThanOrEqual(1);
+    const pinkBand = bands.find((b) => b.startRow <= 6 && b.endRow >= 8 && b.isShifted);
+    expect(pinkBand).toBeTruthy();
+    expect(pinkBand!.shiftX).toBeGreaterThan(cw * 0.25);
   });
 });

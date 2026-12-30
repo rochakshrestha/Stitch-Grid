@@ -54,6 +54,61 @@ describe('detectParts', () => {
   test('returns an empty list for tiny images', () => {
     expect(detectParts({ width: 4, height: 4, data: new Uint8ClampedArray(64) })).toEqual([]);
   });
+
+  test('proposes parts for subtle-pitch and half-cell-offset cuff bands without false-splitting uniform grids', () => {
+    const w = 240;
+    const h = 360;
+    const fillBeanie = (shiftedCuff: boolean): RgbaImage => {
+      const data = new Uint8ClampedArray(w * h * 4);
+      const fillRect = (x0: number, y0: number, rw: number, rh: number, r: number, g: number, b: number) => {
+        for (let y = Math.max(0, y0); y < Math.min(h, y0 + rh); y++) {
+          for (let x = Math.max(0, x0); x < Math.min(w, x0 + rw); x++) {
+            const i = (y * w + x) * 4;
+            data[i] = r;
+            data[i + 1] = g;
+            data[i + 2] = b;
+            data[i + 3] = 255;
+          }
+        }
+      };
+      fillRect(0, 0, w, h, 255, 255, 255);
+      // Body: rows 0..19 (20 rows) at 12 px pitch
+      for (let r = 0; r < 20; r++) {
+        for (let c = 0; c < 18; c++) {
+          const x = 12 + c * 12;
+          const y = 12 + r * 12;
+          const fill = (r + c) % 2 === 0 ? [30, 50, 90] : [200, 210, 195];
+          fillRect(x, y, 12, 12, fill[0]!, fill[1]!, fill[2]!);
+          fillRect(x, y, 1, 12, 20, 20, 20);
+        }
+        fillRect(12, 12 + r * 12, 18 * 12, 1, 20, 20, 20);
+      }
+      // Cuff: 7 rows below body, same or +0.5 cell phase shift on alternating motif rows
+      for (let r = 0; r < 7; r++) {
+        const y = 12 + 20 * 12 + r * 12;
+        const shift = shiftedCuff && r >= 2 && r <= 4 ? 6 : 0;
+        for (let c = 0; c < 18; c++) {
+          const x = 12 + c * 12 + shift;
+          const fill = shiftedCuff
+            ? (c % 2 === 0 ? [225, 110, 155] : [30, 50, 90])
+            : ((r + c) % 2 === 0 ? [30, 50, 90] : [200, 210, 195]);
+          fillRect(x, y, 12, 12, fill[0]!, fill[1]!, fill[2]!);
+          fillRect(x, y, 1, 12, 20, 20, 20);
+        }
+        fillRect(12, y, 18 * 12, 1, 20, 20, 20);
+      }
+      return { width: w, height: h, data };
+    };
+
+    const uniformParts = detectParts(fillBeanie(false));
+    expect(uniformParts.length).toBeLessThan(2);
+
+    const shiftedParts = detectParts(fillBeanie(true));
+    expect(shiftedParts).toHaveLength(2);
+    expect(shiftedParts[0]!.label).toBe('Part 1');
+    expect(shiftedParts[1]!.label).toBe('Part 2');
+    expect(shiftedParts[1]!.crop.y).toBeGreaterThan(shiftedParts[0]!.crop.y);
+  });
 });
 
 describe('projects', () => {

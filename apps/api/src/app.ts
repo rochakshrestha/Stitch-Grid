@@ -70,7 +70,8 @@ import * as knitCalibration from './knitCalibration.ts';
 import * as projects from './projects.ts';
 import * as drafts from './drafts.ts';
 import { agentGuide } from './agent-guide.ts';
-import { analyzeImportRequest, IMPORT_FIELDS_DOC } from './image-import.ts';
+import { analyzeImportRequest, analyzePartRegion, IMPORT_FIELDS_DOC } from './image-import.ts';
+import { handleMcpHttpRequest } from '../../mcp/src/http.ts';
 import { loadEmailConfig, sendEmail } from './email.ts';
 import { loadS3BackupConfig, runS3Backup } from './backup.ts';
 import { createZip } from './zip.ts';
@@ -473,15 +474,15 @@ export function createApi(opts: ApiOptions = {}) {
       cors({
         origin: (request) => auth.isAllowedCorsOrigin(request),
         credentials: true,
-        allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'If-Match', 'X-Actor', 'X-Source', 'X-Client-Id', 'X-Client-Name', 'Idempotency-Key', 'Prefer'],
-        exposeHeaders: ['ETag', 'Retry-After'],
+        allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'If-Match', 'X-Actor', 'X-Source', 'X-Client-Id', 'X-Client-Name', 'Idempotency-Key', 'Prefer', 'Mcp-Session-Id', 'MCP-Protocol-Version', 'Last-Event-ID'],
+        exposeHeaders: ['ETag', 'Retry-After', 'Mcp-Session-Id'],
         methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       }),
     )
     .use(
       swagger({
         path: '/docs',
-        exclude: ['/', '/favicon.svg', '/garment-fit', '/beanie-design', '/llms.txt', '/agent.md', /^\/charts\//, /^\/make\//, /^\/assets\//],
+        exclude: ['/', '/favicon.svg', '/garment-fit', '/beanie-design', '/llms.txt', '/agent.md', '/mcp', /^\/charts\//, /^\/make\//, /^\/assets\//],
         documentation: {
           info: {
             title: 'StitchGrid API',
@@ -531,7 +532,13 @@ export function createApi(opts: ApiOptions = {}) {
           pathname === '/api/auth/logout' ||
           pathname === '/api/auth/forgot-password' ||
           pathname === '/api/auth/reset-password';
-        if (isAuthCookieRoute || authCtx?.via === 'session') {
+        if (
+          isAuthCookieRoute ||
+          (authCtx?.via === 'session' &&
+            (pathname !== '/mcp' ||
+              Boolean(request.headers.get('cookie')) ||
+              request.headers.get('origin') !== null))
+        ) {
           if (!auth.verifySameOrigin(request)) {
             set.status = 403;
             return { error: 'Cross-origin request blocked.' };
@@ -574,6 +581,9 @@ export function createApi(opts: ApiOptions = {}) {
         '/api/auth/device/token',
       ]);
       if (publicPaths.has(pathname)) return;
+      // /mcp is a JSON-RPC transport whose tool calls dispatch back into /api/* with the
+      // same Authorization header, so scopes and chartIds are enforced per inner tool call.
+      if (pathname === '/mcp') return;
       if (
         pathname === '/api/auth/api-keys' ||
         pathname.startsWith('/api/auth/api-keys/') ||
@@ -1522,12 +1532,12 @@ export function createApi(opts: ApiOptions = {}) {
                 ? (analysis.background ?? 'none')
                 : parsed.analyze.background;
             result.parts = regions.map((region) => {
-              const partAnalysis = analyzeImage(baseImage, {
-                ...parsed.analyze,
-                crop: region.crop,
-                grid: region.grid,
-                background: autoBg,
-              });
+              const { analysis: partAnalysis, diagnostics: partDiag } = analyzePartRegion(
+                baseImage,
+                region,
+                parsed,
+                autoBg,
+              );
               return {
                 id: region.id,
                 label: region.label,
@@ -1541,6 +1551,7 @@ export function createApi(opts: ApiOptions = {}) {
                 background: partAnalysis.background,
                 stats: partAnalysis.stats,
                 confidence: region.confidence,
+                diagnostics: partDiag,
               };
             });
           }
@@ -3892,7 +3903,19 @@ export function createApi(opts: ApiOptions = {}) {
         query: t.Object({ expectedVersion: t.Optional(t.String()) }),
         detail: { tags: ['History'], summary: 'Restore a previous version (creates a new version on top; supports If-Match / expectedVersion)' },
       },
-    );
+    )
+    .all('/mcp', async ({ request, body, authCtx, set }) => {
+      try {
+        requireAuthCtx(authCtx);
+        return await handleMcpHttpRequest(
+          request,
+          (innerReq) => app.handle(innerReq),
+          request.method.toUpperCase() === 'POST' ? body : undefined,
+        );
+      } catch (err) {
+        return handleError(set, err);
+      }
+    });
 
   // Serve the built web editor when available (single-port production mode).
   if (serveWeb && existsSync(join(webDist, 'index.html'))) {

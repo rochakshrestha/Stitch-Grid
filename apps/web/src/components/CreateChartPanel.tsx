@@ -7,6 +7,7 @@ import { createQrChartDoc, generateQrMatrix, type CraftDef, type CraftId, type Q
 import { ImageImportStudio, type ImportedImagePayload } from '@/components/ImageImportStudio';
 import { ProjectImportStudio } from '@/components/ProjectImportStudio';
 import { api } from '@/lib/api';
+import type { MultiPartTransferPayload } from '@/lib/multi-part-detect';
 import { CRAFT_META, cn } from '@/lib/utils';
 
 const CRAFT_ICONS: Record<CraftId, typeof Grid3x3> = {
@@ -42,6 +43,7 @@ export function CreateChartPanel({
   onModeChange?: (mode: CreateChartMode) => void;
 }) {
   const [mode, setMode] = useState<CreateChartMode>('blank');
+  const [transferredMultiPart, setTransferredMultiPart] = useState<MultiPartTransferPayload | null>(null);
   const selectMode = (next: CreateChartMode) => {
     setMode(next);
     onModeChange?.(next);
@@ -135,17 +137,33 @@ export function CreateChartPanel({
       {mode === 'blank' ? (
         <BlankChartForm crafts={crafts} />
       ) : mode === 'image' ? (
-        <ImageImportPanel crafts={crafts} />
+        <ImageImportPanel
+          crafts={crafts}
+          onTransferToMultiPart={(payload) => {
+            setTransferredMultiPart(payload);
+            selectMode('project');
+          }}
+        />
       ) : mode === 'qr' ? (
         <QrChartPanel crafts={crafts} />
       ) : (
-        <ProjectImportStudio crafts={crafts} />
+        <ProjectImportStudio
+          crafts={crafts}
+          initialTransfer={transferredMultiPart}
+          onResetTransfer={() => setTransferredMultiPart(null)}
+        />
       )}
     </div>
   );
 }
 
-function ImageImportPanel({ crafts }: { crafts: CraftDef[] }) {
+function ImageImportPanel({
+  crafts,
+  onTransferToMultiPart,
+}: {
+  crafts: CraftDef[];
+  onTransferToMultiPart?: (payload: MultiPartTransferPayload) => void;
+}) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [title, setTitle] = useState('');
@@ -229,6 +247,16 @@ function ImageImportPanel({ crafts }: { crafts: CraftDef[] }) {
       error={error}
       onClearError={() => setError(null)}
       onSubmit={submit}
+      onTransferToMultiPart={
+        onTransferToMultiPart
+          ? (payload) =>
+              onTransferToMultiPart({
+                ...payload,
+                title: title.trim() || payload.title,
+                craft,
+              })
+          : undefined
+      }
     />
   );
 }

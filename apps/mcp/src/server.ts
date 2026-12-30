@@ -2,7 +2,13 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { apiBinary, apiJson, apiText } from './api.ts';
+import { apiBinary as defaultApiBinary, apiJson as defaultApiJson, apiText as defaultApiText } from './api.ts';
+
+export interface McpApiClient {
+  apiJson: typeof defaultApiJson;
+  apiText: typeof defaultApiText;
+  apiBinary: typeof defaultApiBinary;
+}
 
 /** Encode a caller-supplied path/query value so it cannot escape its URL segment. */
 const enc = (value: string | number): string => encodeURIComponent(String(value)).replace(/\./g, '%2E');
@@ -50,7 +56,9 @@ interface ImageAnalysis {
     shiftedBandCount?: number;
     lowConfidenceCount?: number;
     cleanedCells?: number;
-    tile?: { periodX: number; periodY: number; confidence: number; applied: boolean; changedCells: number } | null;
+    tile?: { periodX: number; periodY: number; startRow?: number; endRow?: number; confidence: number; applied: boolean; changedCells: number } | null;
+    bandTiles?: Array<{ periodX: number; periodY: number; startRow: number; endRow: number; confidence: number; applied: boolean; changedCells: number }>;
+    warnings?: Array<{ code: string; severity: string; startRow?: number; endRow?: number; message: string; suggestedFlags?: string[]; actionTaken?: string }>;
   };
 }
 
@@ -156,21 +164,33 @@ function analysisText(a: ImageAnalysis, lead: string): string {
   const palette = a.palette.map((c, i) => `${c.symbol}=${c.id} "${c.name}" ${c.hex}${counts[i] !== undefined ? ` ×${counts[i]}` : ''}`).join(', ');
   const rows = a.symbolRows.map((line, i) => `${String(i + 1).padStart(String(a.height).length, ' ')} | ${line}`).join('\n');
   const diagParts: string[] = [];
+  const warningLines: string[] = [];
   if (a.diagnostics) {
     const d = a.diagnostics;
     if (d.matchedKind) diagParts.push(`kind=${d.matchedKind}`);
     if (typeof d.confidence === 'number') diagParts.push(`conf=${Math.round(d.confidence * 100)}%`);
     if (d.shiftedBandCount) diagParts.push(`shiftedBands=${d.shiftedBandCount}`);
-    if (d.tile?.periodX && d.tile?.periodY) {
+    if (d.bandTiles && d.bandTiles.length > 0) {
+      diagParts.push(
+        `tiles=[${d.bandTiles
+          .map((t) => `r${t.startRow}-${t.endRow - 1}:${t.periodX}×${t.periodY}${t.applied ? `(${t.changedCells})` : ''}`)
+          .join(', ')}]`,
+      );
+    } else if (d.tile?.periodX && d.tile?.periodY) {
       diagParts.push(`tile=${d.tile.periodX}×${d.tile.periodY}${d.tile.applied ? ` (snapped ${d.tile.changedCells})` : ''}`);
     }
     if (d.cleanedCells) diagParts.push(`cleaned=${d.cleanedCells}`);
     if (d.lowConfidenceCount) diagParts.push(`noisyCells=${d.lowConfidenceCount}`);
+    for (const w of d.warnings ?? []) {
+      const flags = w.suggestedFlags?.length ? ` [try: ${w.suggestedFlags.join(', ')}]` : '';
+      warningLines.push(`- [${w.severity}] ${w.message}${flags}`);
+    }
   }
   return [
     lead,
     `Grid: ${a.width} columns × ${a.height} rows · cell ${a.grid.cellWidth}×${a.grid.cellHeight}px · offset (${a.grid.offsetX}, ${a.grid.offsetY})px`,
     ...(diagParts.length > 0 ? [`Diagnostics: ${diagParts.join(' · ')}`] : []),
+    ...(warningLines.length > 0 ? ['Warnings:', ...warningLines] : []),
     `Background: ${a.background ? `${a.background} → empty cells` : 'kept as stitches'}`,
     `Stats: ${a.stats.filledCells} filled cells · ${a.stats.emptyCells} empty · ${a.stats.colorsUsed} colors · ${a.palette.length} in palette`,
     `Palette: ${palette}`,
@@ -218,19 +238,6 @@ async function run(fn: () => Promise<ToolResult>): Promise<ToolResult> {
 
 const text = (t: string): ToolResult => ({ content: [{ type: 'text', text: t }] });
 
-async function stateText(chart: ChartRecord, lead: string): Promise<string> {
-  const filled = chart.cells.flat().filter((v) => v >= 0).length;
-  const ascii = await apiText(`/api/charts/${enc(chart.id)}/ascii`);
-  const layers = chart.layers ?? [];
-  const layerLine =
-    layers.length > 1
-      ? `\nLayers (bottom→top): ${layers
-          .map((l) => `${l.id} "${l.name}"${l.id === chart.activeLayerId ? ' [active]' : ''}${l.visible ? '' : ' [hidden]'}${l.locked ? ' [locked]' : ''}`)
-          .join(', ')}.`
-      : '';
-  return `${lead}\nChart "${chart.title}" (${chart.id}) — ${chart.width}x${chart.height} ${chart.craft} — version ${chart.version} — ${filled} stitches.${layerLine}\n\n${ascii}`;
-}
-
 function projectText(project: ProjectView, lead: string): string {
   const parts = project.parts
     .map(
@@ -264,7 +271,24 @@ function proposalText(proposal: ProjectProposal, index: number): string {
   );
 }
 
-export function createMcpServer(): McpServer {
+export function createMcpServer(client?: McpApiClient): McpServer {
+  const apiJson = client?.apiJson ?? defaultApiJson;
+  const apiText = client?.apiText ?? defaultApiText;
+  const apiBinary = client?.apiBinary ?? defaultApiBinary;
+
+  async function stateText(chart: ChartRecord, lead: string): Promise<string> {
+    const filled = chart.cells.flat().filter((v) => v >= 0).length;
+    const ascii = await apiText(`/api/charts/${enc(chart.id)}/ascii`);
+    const layers = chart.layers ?? [];
+    const layerLine =
+      layers.length > 1
+        ? `\nLayers (bottom→top): ${layers
+            .map((l) => `${l.id} "${l.name}"${l.id === chart.activeLayerId ? ' [active]' : ''}${l.visible ? '' : ' [hidden]'}${l.locked ? ' [locked]' : ''}`)
+            .join(', ')}.`
+        : '';
+    return `${lead}\nChart "${chart.title}" (${chart.id}) — ${chart.width}x${chart.height} ${chart.craft} — version ${chart.version} — ${filled} stitches.${layerLine}\n\n${ascii}`;
+  }
+
   const server = new McpServer(
     { name: 'stitchgrid', version: '0.1.0' },
     {

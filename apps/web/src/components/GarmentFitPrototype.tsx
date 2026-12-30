@@ -962,25 +962,37 @@ export function GarmentFitPrototype() {
                 />
               </div>
 
-              <div className="mt-2.5 flex flex-wrap gap-1.5">
+              <div className="stagger-preset-cards mt-3 grid grid-cols-2 gap-2">
                 {GAUGE_PRESETS.map((preset) => {
                   const active = gauge.stitches === preset.stitches && gauge.rows === preset.rows;
                   return (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => setGauge((g) => ({ ...g, swatchWidthCm: 10, swatchHeightCm: 10, stitches: preset.stitches, rows: preset.rows }))}
-                      className={cn(
-                        'rounded-full border px-2.5 py-1 text-[11px] font-semibold transition cursor-pointer',
-                        active ? 'border-ink bg-ink text-cream' : 'border-line bg-white/60 text-ink-soft hover:border-line-strong hover:text-ink',
-                      )}
-                      title={`${preset.stitches} stitches × ${preset.rows} rows over 10 × 10 cm`}
-                    >
-                      {preset.label}{' '}
-                      <span className="font-normal opacity-75">
-                        {preset.stitches}×{preset.rows}
-                      </span>
-                    </button>
+                    <div key={preset.label} className="h-full">
+                      <button
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setGauge((g) => ({ ...g, swatchWidthCm: 10, swatchHeightCm: 10, stitches: preset.stitches, rows: preset.rows }))}
+                        className={cn(
+                          'group flex h-full w-full flex-col items-start rounded-xl border px-3 py-2 text-left transition-[transform,box-shadow,border-color,background-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-safe:hover:-translate-y-0.5 motion-safe:active:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 cursor-pointer',
+                          active
+                            ? 'border-ink bg-ink text-cream shadow-[0_8px_18px_-8px_rgba(10,21,23,0.48)] hover:shadow-[0_12px_22px_-8px_rgba(10,21,23,0.55)]'
+                            : 'border-line bg-white/75 text-ink shadow-[0_1px_2px_rgba(29,43,47,0.05)] hover:border-line-strong hover:bg-white hover:shadow-[0_8px_18px_-8px_rgba(29,43,47,0.22)]',
+                        )}
+                        title={`${preset.stitches} stitches × ${preset.rows} rows over 10 × 10 cm`}
+                      >
+                        <span className="flex w-full items-center justify-between gap-1 text-[11.5px] font-semibold">
+                          <span>{preset.label}</span>
+                          {active && <Check className="h-3 w-3 shrink-0 text-butter" strokeWidth={2.5} />}
+                        </span>
+                        <span
+                          className={cn(
+                            'mt-0.5 font-mono text-[10.5px] tabular-nums transition-colors duration-200',
+                            active ? 'text-cream/80' : 'text-ink-soft group-hover:text-ink',
+                          )}
+                        >
+                          {preset.stitches}×{preset.rows} · 10 cm
+                        </span>
+                      </button>
+                    </div>
                   );
                 })}
               </div>

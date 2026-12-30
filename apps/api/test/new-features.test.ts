@@ -1,5 +1,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
+import sharp from 'sharp';
 import { createApi } from '../src/app.ts';
+import { cookieForNewUser } from './auth-helper.ts';
 
 const { app, sqlite } = createApi({
   dbPath: ':memory:',
@@ -311,5 +313,184 @@ describe('Option 3: deterministic garment fit and render/instructions/export/off
     const html = await offline.text();
     expect(html).toContain('<!doctype html>');
     expect(html).toContain('Flat stitch chart');
+  });
+});
+
+describe('Image import diagnostics warnings, multi-band snapToTile, and HTTP /mcp transport', () => {
+  test('POST /api/import/image returns structured diagnostics.warnings, bandTiles, and proposes parts on half-cell shifted cuff', async () => {
+    const w = 240;
+    const h = 360;
+    const raw = Buffer.alloc(w * h * 4);
+    const fillRect = (x0: number, y0: number, rw: number, rh: number, r: number, g: number, b: number) => {
+      for (let y = Math.max(0, y0); y < Math.min(h, y0 + rh); y++) {
+        for (let x = Math.max(0, x0); x < Math.min(w, x0 + rw); x++) {
+          const i = (y * w + x) * 4;
+          raw[i] = r;
+          raw[i + 1] = g;
+          raw[i + 2] = b;
+          raw[i + 3] = 255;
+        }
+      }
+    };
+    fillRect(0, 0, w, h, 255, 255, 255);
+    // Body rows 0..19: repeating 4x4 motif at 12 px pitch
+    for (let r = 0; r < 20; r++) {
+      for (let c = 0; c < 18; c++) {
+        const x = 12 + c * 12;
+        const y = 12 + r * 12;
+        const fill = (r % 4 === c % 4) ? [30, 50, 90] : [200, 210, 195];
+        fillRect(x, y, 12, 12, fill[0]!, fill[1]!, fill[2]!);
+        fillRect(x, y, 1, 12, 20, 20, 20);
+      }
+      fillRect(12, 12 + r * 12, 18 * 12, 1, 20, 20, 20);
+    }
+    // Cuff rows 20..26: half-cell offset motifs in middle cuff rows
+    for (let r = 0; r < 7; r++) {
+      const y = 12 + 20 * 12 + r * 12;
+      const shift = r >= 2 && r <= 4 ? 6 : 0;
+      for (let c = 0; c < 18; c++) {
+        const x = 12 + c * 12 + shift;
+        const fill = c % 2 === 0 ? [225, 110, 155] : [30, 50, 90];
+        fillRect(x, y, 12, 12, fill[0]!, fill[1]!, fill[2]!);
+        fillRect(x, y, 1, 12, 20, 20, 20);
+      }
+      fillRect(12, y, 18 * 12, 1, 20, 20, 20);
+    }
+    const png = await sharp(raw, { raw: { width: w, height: h, channels: 4 } }).png().toBuffer();
+
+    const res = await req('/api/import/image', {
+      method: 'POST',
+      body: JSON.stringify({
+        image: `data:image/png;base64,${png.toString('base64')}`,
+        maxColors: 6,
+        snapToTile: true,
+        proposeParts: true,
+      }),
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      diagnostics: {
+        bandTiles?: Array<{ startRow: number; endRow: number; periodX: number; periodY: number }>;
+        warnings?: Array<{ code: string; severity: string; startRow?: number; endRow?: number; message: string; suggestedFlags?: Record<string, unknown> }>;
+      };
+      parts?: Array<{ label: string; diagnostics: unknown }>;
+    };
+    expect(Array.isArray(body.diagnostics.warnings)).toBe(true);
+    expect(body.diagnostics.warnings!.length).toBeGreaterThan(0);
+    expect(body.diagnostics.warnings!.every((wItem) => typeof wItem.code === 'string' && typeof wItem.message === 'string')).toBe(true);
+    expect(Array.isArray(body.diagnostics.bandTiles)).toBe(true);
+    expect(body.diagnostics.bandTiles!.length).toBeGreaterThanOrEqual(1);
+    expect(Array.isArray(body.parts)).toBe(true);
+    expect(body.parts!.length).toBe(2);
+    expect(body.parts![0]!.diagnostics).toBeDefined();
+    expect(body.parts![1]!.diagnostics).toBeDefined();
+
+    const llms = await (await req('/llms.txt')).text();
+    expect(llms).toContain('/mcp');
+    expect(llms).toContain('diagnostics.warnings');
+  });
+
+  test('Streamable HTTP /mcp supports initialize, tools/list, and tools/call, and enforces auth + API key scopes', async () => {
+    const mcpPost = async (payload: unknown, targetApp = app, headers: Record<string, string> = {}) => {
+      return targetApp.handle(
+        new Request('http://localhost:3000/mcp', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+            ...headers,
+          },
+          body: JSON.stringify(payload),
+        }),
+      );
+    };
+
+    const initRes = await mcpPost({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'test-client', version: '1.0.0' },
+      },
+    });
+    expect(initRes.status).toBe(200);
+    const initJson = (await initRes.json()) as { result?: { serverInfo?: { name: string } } };
+    expect(initJson.result?.serverInfo?.name).toBe('stitchgrid');
+
+    const listRes = await mcpPost({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} });
+    expect(listRes.status).toBe(200);
+    const listJson = (await listRes.json()) as { result?: { tools?: Array<{ name: string }> } };
+    const toolNames = (listJson.result?.tools ?? []).map((t) => t.name);
+    expect(toolNames).toContain('list_crafts');
+    expect(toolNames).toContain('create_chart');
+    expect(toolNames).toContain('import_image');
+
+    const craftsRes = await mcpPost({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'list_crafts', arguments: {} },
+    });
+    expect(craftsRes.status).toBe(200);
+    const craftsJson = (await craftsRes.json()) as { result?: { content?: Array<{ text?: string }>; isError?: boolean } };
+    expect(craftsJson.result?.isError).toBeUndefined();
+    expect(craftsJson.result?.content?.[0]?.text).toContain('pixel');
+
+    const createChartRes = await mcpPost({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'create_chart', arguments: { title: 'Via HTTP MCP', craft: 'pixel', width: 4, height: 4 } },
+    });
+    expect(createChartRes.status).toBe(200);
+    const createChartJson = (await createChartRes.json()) as { result?: { content?: Array<{ text?: string }>; isError?: boolean } };
+    expect(createChartJson.result?.isError).toBeUndefined();
+    expect(createChartJson.result?.content?.[0]?.text).toContain('Via HTTP MCP');
+
+    // Auth-enabled instance must reject unauthenticated /mcp and enforce scoped API keys on tool calls
+    const authed = createApi({ dbPath: ':memory:', authEnabled: true, serveWeb: false });
+    try {
+      const unauthRes = await mcpPost({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, authed.app);
+      expect(unauthRes.status).toBe(401);
+
+      const cookie = await cookieForNewUser(authed);
+      const roKeyRes = await authed.app.handle(
+        new Request('http://localhost/api/auth/api-keys', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-requested-with': 'StitchGrid', cookie },
+          body: JSON.stringify({ name: 'ReadOnlyMCP', scopes: ['read'] }),
+        }),
+      );
+      expect(roKeyRes.status).toBe(201);
+      const { key: readOnlyKey } = (await roKeyRes.json()) as { key: string };
+
+      const roCrafts = await mcpPost(
+        { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'list_crafts', arguments: {} } },
+        authed.app,
+        { authorization: `Bearer ${readOnlyKey}` },
+      );
+      expect(roCrafts.status).toBe(200);
+      const roCraftsJson = (await roCrafts.json()) as { result?: { isError?: boolean } };
+      expect(roCraftsJson.result?.isError).toBeUndefined();
+
+      const roCreate = await mcpPost(
+        {
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'create_chart', arguments: { title: 'Blocked', craft: 'pixel', width: 4, height: 4 } },
+        },
+        authed.app,
+        { authorization: `Bearer ${readOnlyKey}` },
+      );
+      expect(roCreate.status).toBe(200);
+      const roCreateJson = (await roCreate.json()) as { result?: { isError?: boolean; content?: Array<{ text?: string }> } };
+      expect(roCreateJson.result?.isError).toBe(true);
+      expect(roCreateJson.result?.content?.[0]?.text).toContain('lacks the "write" scope');
+    } finally {
+      authed.sqlite.close();
+    }
   });
 });

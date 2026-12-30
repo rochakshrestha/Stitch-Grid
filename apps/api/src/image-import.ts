@@ -7,6 +7,7 @@ import {
   convertGenericImage,
   cropRgba,
   describeColor,
+  detectBandTiles,
   detectGraphGrid,
   detectRepeatingTile,
   detectShiftedBands,
@@ -21,12 +22,14 @@ import {
   sampleCleanCellRaster,
   suggestSafeBackgroundMode,
   type AnalyzeImageOptions,
+  type BandTileSummary,
   type DitherMode,
   type GaugeSpec,
   type GraphGridKind,
   type ImageCrop,
   type ImportAnalysis,
   type PaletteInputColor,
+  type PartRegion,
   type PatternBand,
   type PatternSettings,
   type RgbaImage,
@@ -186,6 +189,23 @@ function parseMapping(value: unknown): Record<string, string | null> | undefined
 
 export type ImportMode = 'auto' | 'grid' | 'generic';
 
+export interface ImportWarning {
+  code:
+    | 'shifted_band'
+    | 'half_cell_offset'
+    | 'low_confidence_cells'
+    | 'tile_reconstructed'
+    | 'tile_detected'
+    | 'off_grid_band'
+    | 'specks_cleaned';
+  severity: 'info' | 'warning';
+  startRow?: number;
+  endRow?: number;
+  message: string;
+  suggestedFlags?: string[];
+  actionTaken?: string;
+}
+
 export interface ImportDiagnostics {
   mode: ImportMode;
   matchedKind: GraphGridKind | 'svg' | 'generic';
@@ -202,8 +222,10 @@ export interface ImportDiagnostics {
     applied: boolean;
     changedCells: number;
   } | null;
+  bandTiles?: BandTileSummary[];
   cleanedCells?: number;
   lowConfidenceCount?: number;
+  warnings?: ImportWarning[];
 }
 
 export interface ParsedImportPayload {
@@ -519,6 +541,8 @@ export async function analyzeImportRequest(rawBody: unknown): Promise<{
   let analysis: ImportAnalysis;
   let diagnostics: ImportDiagnostics;
 
+  let confMap: number[][] | null = null;
+
   if (!hasExplicitGrid) {
     const sourceRegion = parsed.analyze.crop ? cropRgba(image, parsed.analyze.crop) : image;
     const match = detectGraphGrid(sourceRegion);
@@ -565,7 +589,7 @@ export async function analyzeImportRequest(rawBody: unknown): Promise<{
         });
       }
 
-      const confMap = computeCellConfidenceMap(cropped, match.grid);
+      confMap = computeCellConfidenceMap(cropped, match.grid);
       let lowConfidenceCount = 0;
       for (const row of confMap) {
         for (const v of row) {
@@ -591,9 +615,9 @@ export async function analyzeImportRequest(rawBody: unknown): Promise<{
     diagnostics = { mode: parsed.mode, matchedKind: 'none' };
   }
 
-  // Optional pattern reconstruction passes (tile consensus + isolated speck cleanup).
+  // Optional pattern reconstruction passes (per-band tile consensus + isolated speck cleanup).
   if (parsed.snapToTile) {
-    const recon = reconstructRepeatingPattern(analysis.cells);
+    const recon = reconstructRepeatingPattern(analysis.cells, { bands: diagnostics.bands });
     if (recon.applied) {
       analysis = recomputeAnalysisStats(analysis, recon.cells);
     }
@@ -606,18 +630,46 @@ export async function analyzeImportRequest(rawBody: unknown): Promise<{
       applied: recon.applied,
       changedCells: recon.changedCells,
     };
+    if (recon.bandTiles && recon.bandTiles.length > 0) {
+      diagnostics.bandTiles = recon.bandTiles;
+    }
   } else {
-    const detectedTile = detectRepeatingTile(analysis.cells);
-    if (detectedTile) {
+    const detectedBands = detectBandTiles(analysis.cells, { bands: diagnostics.bands });
+    if (detectedBands.length > 0) {
+      const primary = detectedBands.reduce((best, b) =>
+        b.endRow - b.startRow > best.endRow - best.startRow ? b : best,
+      );
       diagnostics.tile = {
-        periodX: detectedTile.periodX,
-        periodY: detectedTile.periodY,
-        startRow: detectedTile.startRow,
-        endRow: detectedTile.endRow,
-        confidence: detectedTile.confidence,
+        periodX: primary.periodX,
+        periodY: primary.periodY,
+        startRow: primary.startRow,
+        endRow: primary.endRow,
+        confidence: primary.confidence,
         applied: false,
         changedCells: 0,
       };
+      diagnostics.bandTiles = detectedBands.map((b) => ({
+        periodX: b.periodX,
+        periodY: b.periodY,
+        startRow: b.startRow,
+        endRow: b.endRow,
+        confidence: b.confidence,
+        applied: false,
+        changedCells: 0,
+      }));
+    } else {
+      const detectedTile = detectRepeatingTile(analysis.cells);
+      if (detectedTile) {
+        diagnostics.tile = {
+          periodX: detectedTile.periodX,
+          periodY: detectedTile.periodY,
+          startRow: detectedTile.startRow,
+          endRow: detectedTile.endRow,
+          confidence: detectedTile.confidence,
+          applied: false,
+          changedCells: 0,
+        };
+      }
     }
   }
 
@@ -629,7 +681,234 @@ export async function analyzeImportRequest(rawBody: unknown): Promise<{
     diagnostics.cleanedCells = cleaned.cleaned;
   }
 
+  diagnostics.warnings = buildImportWarnings(diagnostics, confMap, parsed);
+
   return { parsed, bytes, analysis, image, diagnostics };
+}
+
+function rowRangeLabel(startRow: number, endRow: number): string {
+  const last = Math.max(startRow, endRow - 1);
+  return startRow === last ? `row ${startRow}` : `rows ${startRow}–${last}`;
+}
+
+export function buildImportWarnings(
+  diagnostics: ImportDiagnostics,
+  confMap: number[][] | null,
+  parsed: Pick<ParsedImportPayload, 'bandAware' | 'snapToTile' | 'cleanSpecks' | 'proposeParts'>,
+): ImportWarning[] {
+  const warnings: ImportWarning[] = [];
+
+  for (const band of diagnostics.bands ?? []) {
+    if (!band.isShifted) continue;
+    const isHalfCell =
+      Math.abs(band.shiftX) >= band.cellWidth * 0.35 || Math.abs(band.shiftY) >= band.cellHeight * 0.35;
+    const range = rowRangeLabel(band.startRow, band.endRow);
+    const flags: string[] = [];
+    if (!parsed.bandAware) flags.push('bandAware=true');
+    if (!parsed.proposeParts && band.endRow - band.startRow >= 5) flags.push('proposeParts=true');
+    warnings.push({
+      code: isHalfCell ? 'half_cell_offset' : 'shifted_band',
+      severity: isHalfCell ? 'warning' : 'info',
+      startRow: band.startRow,
+      endRow: band.endRow,
+      message: isHalfCell
+        ? `${range}: half-cell offset detected (shiftX=${band.shiftX}px, shiftY=${band.shiftY}px), ${parsed.bandAware ? 'snapped' : 'not snapped'}`
+        : `${range}: shifted grid band (shiftX=${band.shiftX}px, shiftY=${band.shiftY}px), ${parsed.bandAware ? 'snapped' : 'not snapped'}`,
+      ...(flags.length > 0 ? { suggestedFlags: flags } : {}),
+      ...(parsed.bandAware ? { actionTaken: 'bandAware_snapped' } : {}),
+    });
+  }
+
+  const bandTiles = diagnostics.bandTiles ?? (diagnostics.tile && diagnostics.tile.periodX > 0 ? [diagnostics.tile] : []);
+  const coveredRows = new Set<number>();
+  for (const t of bandTiles) {
+    for (let r = t.startRow; r < t.endRow; r++) coveredRows.add(r);
+    const range = rowRangeLabel(t.startRow, t.endRow);
+    if (t.applied) {
+      warnings.push({
+        code: 'tile_reconstructed',
+        severity: 'info',
+        startRow: t.startRow,
+        endRow: t.endRow,
+        message: `${range}: repeating ${t.periodX}×${t.periodY} tile regularized (${t.changedCells} cells updated, confidence ${t.confidence})`,
+        actionTaken: 'snapToTile',
+      });
+    } else {
+      warnings.push({
+        code: 'tile_detected',
+        severity: 'info',
+        startRow: t.startRow,
+        endRow: t.endRow,
+        message: `${range}: repeating ${t.periodX}×${t.periodY} motif detected (confidence ${t.confidence})`,
+        suggestedFlags: ['snapToTile=true'],
+      });
+    }
+  }
+
+  if (confMap && confMap.length > 0) {
+    const noisyRows = confMap.map((row) => {
+      let low = 0;
+      for (const v of row) if (v < 0.78) low += 1;
+      return { low, noisy: row.length > 0 && low / row.length >= 0.25 };
+    });
+    let rStart = -1;
+    let lowSum = 0;
+    const flushCluster = (rEnd: number) => {
+      if (rStart < 0) return;
+      let uncoveredCount = 0;
+      for (let r = rStart; r < rEnd; r++) {
+        if (!coveredRows.has(r)) uncoveredCount += 1;
+      }
+      const range = rowRangeLabel(rStart, rEnd);
+      const flags: string[] = [];
+      if (!parsed.snapToTile) flags.push('snapToTile=true');
+      if (!parsed.proposeParts && rEnd - rStart >= 5) flags.push('proposeParts=true');
+      if (!parsed.cleanSpecks) flags.push('cleanSpecks=true');
+      const unregularized = parsed.snapToTile && uncoveredCount > 0;
+      warnings.push({
+        code: unregularized ? 'off_grid_band' : 'low_confidence_cells',
+        severity: 'warning',
+        startRow: rStart,
+        endRow: rEnd,
+        message: unregularized
+          ? `${range}: ${lowSum} low-confidence cells not matched by a repeating tile (possible pitch change or anti-aliased stripe)`
+          : `${range}: ${lowSum} low-confidence cells (off-grid transitions or anti-aliased pixels)`,
+        ...(flags.length > 0 ? { suggestedFlags: flags } : {}),
+      });
+      rStart = -1;
+      lowSum = 0;
+    };
+    for (let r = 0; r <= noisyRows.length; r++) {
+      const info = r < noisyRows.length ? noisyRows[r]! : null;
+      if (info && info.noisy) {
+        if (rStart < 0) rStart = r;
+        lowSum += info.low;
+      } else {
+        flushCluster(r);
+      }
+    }
+  }
+
+  if ((diagnostics.cleanedCells ?? 0) > 0) {
+    warnings.push({
+      code: 'specks_cleaned',
+      severity: 'info',
+      message: `Removed ${diagnostics.cleanedCells} isolated 1-cell speck(s)`,
+      actionTaken: 'cleanSpecks',
+    });
+  }
+
+  return warnings;
+}
+
+/**
+ * Analyze one proposed part region using the same clean-sampling, band-aware,
+ * tile-reconstruction, and diagnostics pipeline as the top-level image importer.
+ */
+export function analyzePartRegion(
+  baseImage: RgbaImage,
+  region: PartRegion,
+  parsed: ParsedImportPayload,
+  autoBg: AnalyzeImageOptions['background'],
+): { analysis: ImportAnalysis; diagnostics: ImportDiagnostics } {
+  const cropped = cropRgba(baseImage, region.crop);
+  const useCleanSampling = parsed.excludeGridLines !== false;
+  const bands = parsed.bandAware ? detectShiftedBands(cropped, region.grid) : [];
+  const shiftedBandCount = bands.filter((b) => b.isShifted).length;
+
+  let analysis: ImportAnalysis;
+  if (useCleanSampling) {
+    const cellRaster =
+      parsed.bandAware && shiftedBandCount > 0
+        ? sampleBandAwareCellRaster(cropped, region.grid, bands)
+        : sampleCleanCellRaster(cropped, region.grid);
+    const raw = analyzeImage(cellRaster, {
+      ...parsed.analyze,
+      crop: undefined,
+      grid: { offsetX: 0, offsetY: 0, cellWidth: 1, cellHeight: 1, cols: cellRaster.width, rows: cellRaster.height },
+      sample: 'center',
+      background: autoBg,
+    });
+    analysis = { ...raw, grid: region.grid };
+  } else {
+    analysis = analyzeImage(baseImage, {
+      ...parsed.analyze,
+      crop: region.crop,
+      grid: region.grid,
+      background: autoBg,
+    });
+  }
+
+  const confMap = computeCellConfidenceMap(cropped, region.grid);
+  let lowConfidenceCount = 0;
+  for (const row of confMap) {
+    for (const v of row) if (v < 0.78) lowConfidenceCount += 1;
+  }
+
+  const diagnostics: ImportDiagnostics = {
+    mode: parsed.mode,
+    matchedKind: 'lined-grid',
+    confidence: region.confidence,
+    cropApplied: region.crop,
+    bands,
+    shiftedBandCount,
+    lowConfidenceCount,
+  };
+
+  if (parsed.snapToTile) {
+    const recon = reconstructRepeatingPattern(analysis.cells, { bands });
+    if (recon.applied) {
+      analysis = recomputeAnalysisStats(analysis, recon.cells);
+    }
+    diagnostics.tile = {
+      periodX: recon.periodX,
+      periodY: recon.periodY,
+      startRow: recon.startRow,
+      endRow: recon.endRow,
+      confidence: recon.confidence,
+      applied: recon.applied,
+      changedCells: recon.changedCells,
+    };
+    if (recon.bandTiles && recon.bandTiles.length > 0) {
+      diagnostics.bandTiles = recon.bandTiles;
+    }
+  } else {
+    const detectedBands = detectBandTiles(analysis.cells, { bands });
+    if (detectedBands.length > 0) {
+      const primary = detectedBands.reduce((best, b) =>
+        b.endRow - b.startRow > best.endRow - best.startRow ? b : best,
+      );
+      diagnostics.tile = {
+        periodX: primary.periodX,
+        periodY: primary.periodY,
+        startRow: primary.startRow,
+        endRow: primary.endRow,
+        confidence: primary.confidence,
+        applied: false,
+        changedCells: 0,
+      };
+      diagnostics.bandTiles = detectedBands.map((b) => ({
+        periodX: b.periodX,
+        periodY: b.periodY,
+        startRow: b.startRow,
+        endRow: b.endRow,
+        confidence: b.confidence,
+        applied: false,
+        changedCells: 0,
+      }));
+    }
+  }
+
+  if (parsed.cleanSpecks) {
+    const cleaned = cleanIsolatedCells(analysis.cells);
+    if (cleaned.cleaned > 0) {
+      analysis = recomputeAnalysisStats(analysis, cleaned.cells);
+    }
+    diagnostics.cleanedCells = cleaned.cleaned;
+  }
+
+  diagnostics.warnings = buildImportWarnings(diagnostics, confMap, parsed);
+  return { analysis, diagnostics };
 }
 
 /** Small helper so API docs / tests can describe which fields are accepted. */

@@ -98,7 +98,6 @@ import { CanvasContextMenu, type ContextMenuEntry } from '@/components/editor/Ca
 import { CommandPalette, type CommandItem } from '@/components/editor/CommandPalette';
 import { SidebarAccordion } from '@/components/editor/SidebarAccordion';
 import { InspectorPanel } from '@/components/editor/InspectorPanel';
-import { ChartPromptPanel } from '@/components/editor/ChartPromptPanel';
 import { QuickCreateChartPanel } from '@/components/editor/QuickCreateChartPanel';
 import { InstructionsDrawer } from '@/components/editor/InstructionsDrawer';
 import { PatternCheckDrawer } from '@/components/editor/PatternCheckDrawer';
@@ -110,7 +109,6 @@ import { ImportImageDialog } from '@/components/editor/ImportImageDialog';
 import type { ImportedImagePayload } from '@/components/ImageImportStudio';
 import { ExportDialog } from '@/components/editor/ExportDialog';
 import { RepeatDialog } from '@/components/editor/RepeatDialog';
-import { GaugeSettingCard } from '@/components/GaugeForm';
 import { EditorViewMenu } from '@/components/editor/EditorViewMenu';
 import { loadEditorViewOptions, saveEditorViewOptions, type EditorViewOptions } from '@/lib/editor-view';
 import { formatFinishedSize } from '@/lib/gauge';
@@ -2095,34 +2093,6 @@ function EditorPage() {
     setSelection(sel);
   }, []);
 
-  const saveGauge = useCallback(
-    async (gauge: GaugeSpec | null) => {
-      try {
-        await queueRef.current;
-      } catch {
-        /* queue failures are handled by their own tasks */
-      }
-      const cur = docRef.current;
-      if (!cur) return;
-      try {
-        const res = await api.patchChart(cur.id, { gauge }, cur.version);
-        const latest = docRef.current ?? cur;
-        applyDoc({ ...latest, gauge: res.gauge ?? null, updatedAt: res.updatedAt });
-        queryClient.invalidateQueries({ queryKey: ['charts'] });
-        notify(gauge ? 'Swatch saved — finished size updated.' : 'Swatch cleared.', 'success');
-      } catch (err) {
-        if (isVersionConflict(err)) {
-          void handleConflict(err, () => void saveGaugeRef.current(gauge));
-          return;
-        }
-        notify(err instanceof Error ? err.message : 'Could not save the swatch.', 'error');
-      }
-    },
-    [applyDoc, handleConflict, notify, queryClient],
-  );
-  const saveGaugeRef = useRef(saveGauge);
-  saveGaugeRef.current = saveGauge;
-
   const handleRestored = useCallback(
     (chart: ChartRecord, version: number) => {
       const resolved = resolveChartLayers(chart);
@@ -3286,15 +3256,14 @@ function EditorPage() {
                       <Hand className="h-4 w-4 shrink-0 text-teal" strokeWidth={2.1} />
                       Make mode (row by row)
                     </Link>
-                    <Link
-                      to="/garment/$chartId"
-                      params={{ chartId: doc.id }}
-                      onClick={() => setMoreOpen(false)}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-semibold text-ink transition hover:bg-paper"
-                    >
-                      <Shirt className="h-4 w-4 shrink-0 text-coral" strokeWidth={2.1} />
-                      Garment Studio (fit &amp; place)
-                    </Link>
+                    <ArrangeItem
+                      icon={Plus}
+                      label="New chart"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        setShowPanel(true);
+                      }}
+                    />
                     <ArrangeItem
                       icon={FileText}
                       label="Written instructions"
@@ -3473,18 +3442,6 @@ function EditorPage() {
                 </>
               )}
             </div>
-
-            <Link
-              to="/garment/$chartId"
-              params={{ chartId: doc.id }}
-              className="btn inline-flex h-9 shrink-0 border border-coral/40 bg-coral-soft px-2.5 py-0 text-[12px] text-coral-dark shadow-[0_2px_0_rgba(229,98,74,0.2)] transition hover:border-coral hover:bg-coral hover:text-white sm:px-3"
-              title="Open Garment Studio — set size & gauge, place & adjust on sweater or beanie"
-              aria-label="Open Garment Studio"
-            >
-              <Shirt className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden md:inline">Garment Studio</span>
-              <span className="hidden sm:inline md:hidden">Studio</span>
-            </Link>
 
             <Link
               to="/make/$chartId"
@@ -4186,27 +4143,8 @@ function EditorPage() {
                 onNotify={notify}
               />
             </SidebarAccordion>
-            <SidebarAccordion storageKey="swatch" title="Swatch & finished size" icon={Ruler} badge={doc.gauge ? 'On' : 'Off'}>
-              <GaugeSettingCard
-                value={doc.gauge ?? null}
-                cols={doc.width}
-                rows={doc.height}
-                title=""
-                description=""
-                embedded
-                onSave={saveGauge}
-              />
-            </SidebarAccordion>
-            <SidebarAccordion storageKey="prompt" title="Edit with prompt" icon={Wand2} defaultOpen>
-              <ChartPromptPanel
-                doc={doc}
-                activeColor={currentColor}
-                onOps={(ops) => applyOpsAndSave(ops, 'AI edit')}
-                onNotify={notify}
-              />
-            </SidebarAccordion>
-            <SidebarAccordion storageKey="new-chart" title="New chart" icon={Plus}>
-              <QuickCreateChartPanel crafts={Object.values(CRAFTS)} defaultCraft={doc.craft} />
+            <SidebarAccordion storageKey="new-chart" title="New chart" icon={Plus} defaultOpen>
+              <QuickCreateChartPanel crafts={Object.values(CRAFTS)} defaultCraft={doc.craft} currentPalette={doc.palette} />
             </SidebarAccordion>
             <SidebarAccordion storageKey="inspector" title="Stats & agent" icon={Sparkles} badge={`${stats.totalStitches} st`}>
               <InspectorPanel doc={doc} stats={stats} onCopyAgentPrompt={() => void copyAgentPrompt()} embedded />
@@ -4454,13 +4392,25 @@ function EditorPage() {
               onSelect: () => setKnitOpen(true),
             },
             {
-              id: 'nav-garment-studio',
+              id: 'sidebar-new-chart',
               group: 'Studio & previews',
-              label: 'Open Garment Studio',
-              description: 'Size with yarn gauge, move/resize motifs & check fit',
-              icon: Shirt,
-              keywords: 'garment sweater beanie gauge fit place repeat rib float',
-              onSelect: () => void navigate({ to: '/garment/$chartId', params: { chartId: doc.id } }),
+              label: 'New chart in sidebar',
+              description: 'Create another chart from the right sidebar',
+              icon: Plus,
+              keywords: 'new chart create blank craft',
+              onSelect: () => {
+                setShowPanel(true);
+                window.setTimeout(() => document.getElementById('sidebar-new-title')?.focus(), 50);
+              },
+            },
+            {
+              id: 'nav-profile',
+              group: 'Studio & previews',
+              label: 'Open profile & API keys',
+              description: 'Manage display name, password, keys and paired clients',
+              icon: SlidersHorizontal,
+              keywords: 'profile account api keys clients status',
+              onSelect: () => void navigate({ to: '/profile' }),
             },
             {
               id: 'open-instructions',

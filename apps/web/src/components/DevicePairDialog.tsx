@@ -93,8 +93,8 @@ export function DevicePairDialog({ open, code, onClose }: { open: boolean; code:
             <div className="rounded-xl border border-teal/30 bg-teal-soft px-3 py-3 text-xs text-teal-dark">
               <p className="flex items-center gap-1.5 font-semibold"><CheckCircle2 className="h-4 w-4" /> Device connected</p>
               <p className="mt-1 leading-relaxed">
-                The agent will finish pairing automatically with a short-lived, auto-rotating token. You can disconnect it any time in Account
-                settings → Clients.
+                The agent will finish pairing automatically with a short-lived, auto-rotating token. You can disconnect it any time in Profile →
+                Connected clients.
               </p>
             </div>
           )}

@@ -1,4 +1,4 @@
-import type { GridSpec, ImageCrop, RgbaImage } from './import.ts';
+import type { GridSpec, ImageCrop, PartRegion, RgbaImage } from './import.ts';
 
 export type GraphGridKind = 'lined-grid' | 'pixel-grid' | 'none';
 export type GraphLinePolarity = 'dark' | 'light' | 'color' | 'none';
@@ -65,6 +65,16 @@ export interface RepeatingTileResult {
   tile: number[][];
 }
 
+export interface BandTileSummary {
+  periodX: number;
+  periodY: number;
+  startRow: number;
+  endRow: number;
+  confidence: number;
+  applied: boolean;
+  changedCells: number;
+}
+
 export interface ReconstructPatternResult {
   cells: number[][];
   applied: boolean;
@@ -74,6 +84,7 @@ export interface ReconstructPatternResult {
   endRow: number;
   changedCells: number;
   confidence: number;
+  bandTiles?: BandTileSummary[];
 }
 
 interface Peak {
@@ -1538,7 +1549,7 @@ export function computeCellConfidenceMap(cropped: RgbaImage, grid: GridSpec): nu
 export function detectShiftedBands(cropped: RgbaImage, baseGrid: GridSpec): PatternBand[] {
   const rows = Math.max(1, Math.round(baseGrid.rows));
   const { width: w, height: h, data } = cropped;
-  if (rows < 8 || h < 32 || w < 32) return [];
+  if (rows < 6 || h < 24 || w < 24) return [];
 
   // Precompute vertical-transition (X-axis) and horizontal-transition (Y-axis) step energy ONCE per pixel row/col.
   const yStepSig = new Float64Array(h);
@@ -1587,8 +1598,12 @@ export function detectShiftedBands(cropped: RgbaImage, baseGrid: GridSpec): Patt
       }
     }
     // Only treat a shift as meaningful if it clearly beats the base grid alignment.
-    if (bestScore < baseScore * 1.28 || bestScore < 0.06 || Math.abs(bestShift) < Math.max(1.2, pitch * 0.14)) {
+    if (bestScore < baseScore * 1.24 || bestScore < 0.055 || Math.abs(bestShift) < Math.max(1.2, pitch * 0.14)) {
       return 0;
+    }
+    // Canonicalize near-half-cell shifts to positive (+0.5 * pitch) so adjacent rows don't flip sign.
+    if (bestShift < -pitch * 0.42) {
+      bestShift += pitch;
     }
     return bestShift;
   };
@@ -1596,13 +1611,18 @@ export function detectShiftedBands(cropped: RgbaImage, baseGrid: GridSpec): Patt
   for (let r = 0; r < rows; r++) {
     const y0 = clamp(Math.floor(baseGrid.offsetY + r * baseGrid.cellHeight), 0, h - 1);
     const y1 = clamp(Math.ceil(baseGrid.offsetY + (r + 1) * baseGrid.cellHeight), y0 + 1, h);
+    // Sample horizontal transitions from the row's own interior so 1-2 row shifted motifs
+    // (like half-cell offset Vs or stripes) are not diluted by unshifted neighbour rows.
+    const inset = Math.floor(baseGrid.cellHeight * 0.14);
+    const iy0 = y1 - y0 >= 4 ? Math.min(y1 - 1, y0 + inset) : y0;
+    const iy1 = y1 - y0 >= 4 ? Math.max(iy0 + 1, y1 - inset) : y1;
     const wy0 = Math.max(0, Math.floor(y0 - baseGrid.cellHeight * 0.5));
     const wy1 = Math.min(h, Math.ceil(y1 + baseGrid.cellHeight * 0.5));
 
     xBuf.fill(0);
     xCnt.fill(0);
-    const yStride = Math.max(1, Math.floor((wy1 - wy0) / 18));
-    for (let y = wy0; y < wy1; y += yStride) {
+    const yStride = Math.max(1, Math.floor((iy1 - iy0) / 14));
+    for (let y = iy0; y < iy1; y += yStride) {
       const rowOff = y * w * 4;
       for (let x = 1; x < w; x++) {
         const i = rowOff + x * 4;
@@ -1620,30 +1640,52 @@ export function detectShiftedBands(cropped: RgbaImage, baseGrid: GridSpec): Patt
     rowShiftY[r] = scorePhase(yStepSig, wy0, wy1, baseGrid.cellHeight, baseGrid.offsetY);
   }
 
-  // Group contiguous rows with similar (shiftX, shiftY) into bands.
+  // Group contiguous rows with similar (shiftX, shiftY) into bands (comparing circularly mod pitch).
   const bands: PatternBand[] = [];
   let start = 0;
-  const sameShift = (a: number, b: number) => Math.abs(a - b) <= Math.max(1.6, Math.min(baseGrid.cellWidth, baseGrid.cellHeight) * 0.18);
+  const circDiff = (a: number, b: number, pitch: number) => {
+    const d = Math.abs(a - b);
+    return Math.min(d, Math.abs(pitch - d));
+  };
+  const sameShift = (a: number, b: number, pitch: number) => {
+    if (a === 0 && b === 0) return true;
+    if ((a === 0) !== (b === 0)) return false;
+    return circDiff(a, b, pitch) <= Math.max(1.6, pitch * 0.18);
+  };
+  const unwrapMean = (arr: Float64Array, r0: number, r1: number, pitch: number) => {
+    const ref = arr[r0]!;
+    let sum = 0;
+    for (let k = r0; k < r1; k++) {
+      let v = arr[k]!;
+      if (ref !== 0 && v !== 0) {
+        if (v - ref > pitch * 0.5) v -= pitch;
+        else if (ref - v > pitch * 0.5) v += pitch;
+      }
+      sum += v;
+    }
+    let mean = sum / Math.max(1, r1 - r0);
+    if (mean > pitch * 0.56) mean -= pitch;
+    else if (mean < -pitch * 0.44) mean += pitch;
+    return mean;
+  };
 
   for (let r = 1; r <= rows; r++) {
     const changed =
       r === rows ||
-      !sameShift(rowShiftX[r]!, rowShiftX[start]!) ||
-      !sameShift(rowShiftY[r]!, rowShiftY[start]!);
+      !sameShift(rowShiftX[r]!, rowShiftX[start]!, baseGrid.cellWidth) ||
+      !sameShift(rowShiftY[r]!, rowShiftY[start]!, baseGrid.cellHeight);
     if (changed) {
-      let sx = 0;
-      let sy = 0;
       const count = r - start;
-      for (let k = start; k < r; k++) {
-        sx += rowShiftX[k]!;
-        sy += rowShiftY[k]!;
-      }
-      sx /= count;
-      sy /= count;
+      const sx = unwrapMean(rowShiftX, start, r, baseGrid.cellWidth);
+      const sy = unwrapMean(rowShiftY, start, r, baseGrid.cellHeight);
+      const strongSingleRow =
+        count === 1 &&
+        (Math.abs(sx) >= baseGrid.cellWidth * 0.35 || Math.abs(sy) >= baseGrid.cellHeight * 0.35);
       const isShifted =
-        count >= 2 &&
-        (Math.abs(sx) >= Math.max(1.2, baseGrid.cellWidth * 0.14) ||
-          Math.abs(sy) >= Math.max(1.2, baseGrid.cellHeight * 0.14));
+        strongSingleRow ||
+        (count >= 2 &&
+          (Math.abs(sx) >= Math.max(1.2, baseGrid.cellWidth * 0.14) ||
+            Math.abs(sy) >= Math.max(1.2, baseGrid.cellHeight * 0.14)));
       bands.push({
         startRow: start,
         endRow: r,
@@ -1702,36 +1744,62 @@ export function sampleBandAwareCellRaster(
   return { width: cols, height: rows, data: out };
 }
 
-/**
- * Detect a repeating tile period `(periodX, periodY)` inside the main filled region of `cells`.
- * Ignores empty silhouette cells (`-1`) so rounded domes (like a beanie crown) still match cleanly.
- */
-export function detectRepeatingTile(
+interface RowSpan {
+  first: number;
+  last: number;
+  interiorEmptyRatio: number;
+}
+
+function computeRowSpans(cells: number[][]): RowSpan[] {
+  return cells.map((row) => {
+    let first = -1;
+    let last = -1;
+    for (let c = 0; c < row.length; c++) {
+      if (row[c]! >= 0) {
+        if (first < 0) first = c;
+        last = c;
+      }
+    }
+    if (first < 0) return { first: -1, last: -1, interiorEmptyRatio: 1 };
+    let emptyInSpan = 0;
+    const spanLen = last - first + 1;
+    for (let c = first; c <= last; c++) {
+      if (row[c]! < 0) emptyInSpan += 1;
+    }
+    return { first, last, interiorEmptyRatio: emptyInSpan / Math.max(1, spanLen) };
+  });
+}
+
+function isOuterMask(spans: RowSpan[], r: number, c: number): boolean {
+  const s = spans[r]!;
+  return s.first < 0 || c < s.first || c > s.last;
+}
+
+function detectTileInRange(
   cells: number[][],
-  opts: { minPeriod?: number; maxPeriod?: number; maxError?: number } = {},
+  spans: RowSpan[],
+  r0: number,
+  r1: number,
+  opts: { minPeriod?: number; maxPeriod?: number; maxError?: number; allowShortBand?: boolean } = {},
 ): RepeatingTileResult | null {
-  const rows = cells.length;
   const cols = cells[0]?.length ?? 0;
-  if (rows < 8 || cols < 8) return null;
+  const bandRows = r1 - r0;
+  if (bandRows < 2 || cols < 6) return null;
 
   const minP = Math.max(2, Math.round(opts.minPeriod ?? 4));
   const maxErr = opts.maxError ?? 0.14;
+  const minComparisons = opts.allowShortBand ? Math.max(24, Math.min(40, bandRows * cols * 0.35)) : 40;
 
-  // Find the largest contiguous row band with healthy fill density (avoids mixing body + cuff).
-  const rowFill = cells.map((row) => row.filter((v) => v >= 0).length / Math.max(1, cols));
-  let startRow = 0;
-  let endRow = rows;
-  while (startRow < endRow && rowFill[startRow]! < 0.65) startRow += 1;
-  while (endRow > startRow && rowFill[endRow - 1]! < 0.65) endRow -= 1;
-  if (endRow - startRow < 8) {
-    startRow = 0;
-    endRow = rows;
-  }
-
-  // Try to isolate the main body band when a stark stripe/separator divides body from cuff.
-  const findBestPeriod = (axis: 'x' | 'y', r0: number, r1: number) => {
-    const bandRows = r1 - r0;
-    const maxP = Math.min(Math.round(opts.maxPeriod ?? 64), Math.floor((axis === 'x' ? cols : bandRows) * 0.62));
+  const findBestPeriod = (axis: 'x' | 'y') => {
+    const axisLen = axis === 'x' ? cols : bandRows;
+    // Require at least ~2 repeats (p <= floor(axisLen / 2)) for vertical periods and <= 62% of cols horizontally
+    // so short 10-row bands don't hallucinate p=6 or p=7 from minimal overlap.
+    const maxP = Math.min(
+      Math.round(opts.maxPeriod ?? 64),
+      axis === 'x'
+        ? Math.floor(cols * (opts.allowShortBand ? 0.45 : 0.62))
+        : Math.floor(bandRows / 2),
+    );
     if (maxP < minP) return null;
 
     let best: { p: number; err: number; comparisons: number } | null = null;
@@ -1742,27 +1810,28 @@ export function detectRepeatingTile(
         for (let r = r0; r < r1; r++) {
           const row = cells[r]!;
           for (let c = 0; c < cols - p; c++) {
+            if (isOuterMask(spans, r, c) || isOuterMask(spans, r, c + p)) continue;
             const a = row[c]!;
             const b = row[c + p]!;
-            if (a < 0 || b < 0) continue;
             total += 1;
             if (a !== b) diff += 1;
           }
         }
       } else {
+        if (axisLen - p < Math.max(2, Math.ceil(p * 0.5))) continue;
         for (let r = r0; r < r1 - p; r++) {
           const rowA = cells[r]!;
           const rowB = cells[r + p]!;
           for (let c = 0; c < cols; c++) {
+            if (isOuterMask(spans, r, c) || isOuterMask(spans, r + p, c)) continue;
             const a = rowA[c]!;
             const b = rowB[c]!;
-            if (a < 0 || b < 0) continue;
             total += 1;
             if (a !== b) diff += 1;
           }
         }
       }
-      if (total < 40) continue;
+      if (total < minComparisons) continue;
       const err = diff / total;
       if (err <= maxErr && (!best || err < best.err - 0.008 || (Math.abs(err - best.err) <= 0.008 && p < best.p))) {
         best = { p, err, comparisons: total };
@@ -1770,6 +1839,134 @@ export function detectRepeatingTile(
     }
     return best;
   };
+
+  const px = findBestPeriod('x');
+  const py = bandRows >= 4 ? findBestPeriod('y') : null;
+  if (!px && !py) return null;
+  if (opts.allowShortBand && !px) return null;
+
+  const periodX = px ? px.p : cols;
+  const periodY = py ? py.p : bandRows;
+
+  // Build consensus tile by majority vote across all repeats in [r0, r1).
+  const tile: number[][] = [];
+  let agreed = 0;
+  let total = 0;
+  for (let tr = 0; tr < periodY; tr++) {
+    const tileRow: number[] = [];
+    for (let tc = 0; tc < periodX; tc++) {
+      const counts = new Map<number, number>();
+      let sum = 0;
+      for (let r = r0 + tr; r < r1; r += periodY) {
+        for (let c = tc; c < cols; c += periodX) {
+          if (isOuterMask(spans, r, c)) continue;
+          const v = cells[r]![c]!;
+          counts.set(v, (counts.get(v) ?? 0) + 1);
+          sum += 1;
+        }
+      }
+      if (sum === 0) {
+        tileRow.push(-1);
+        continue;
+      }
+      let bestVal = -1;
+      let bestCount = 0;
+      for (const [v, n] of counts.entries()) {
+        if (n > bestCount) {
+          bestCount = n;
+          bestVal = v;
+        }
+      }
+      tileRow.push(bestVal);
+      agreed += bestCount;
+      total += sum;
+    }
+    tile.push(tileRow);
+  }
+
+  const confidence = total > 0 ? round4(agreed / total) : 0;
+  const hasRepeat = (px ? px.p < cols : false) || (py ? py.p < bandRows : false);
+  if (!hasRepeat || confidence < 0.85) return null;
+  return {
+    periodX,
+    periodY,
+    startRow: r0,
+    endRow: r1,
+    errorX: px ? round4(px.err) : 0,
+    errorY: py ? round4(py.err) : 0,
+    confidence,
+    tile,
+  };
+}
+
+function extendTileToAdjacentRows(
+  cells: number[][],
+  spans: RowSpan[],
+  detected: RepeatingTileResult,
+): RepeatingTileResult {
+  const rows = cells.length;
+  const cols = cells[0]?.length ?? 0;
+  const rowMatchesTile = (r: number): boolean => {
+    const s = spans[r]!;
+    if (s.first < 0) return false;
+    const tr = (((r - detected.startRow) % detected.periodY) + detected.periodY) % detected.periodY;
+    const tileRow = detected.tile[tr]!;
+    let compared = 0;
+    let matched = 0;
+    for (let c = s.first; c <= s.last; c++) {
+      const target = tileRow[c % detected.periodX]!;
+      const cur = cells[r]![c]!;
+      compared += 1;
+      if (target === cur) matched += 1;
+    }
+    return compared >= Math.min(8, cols) && matched / compared >= 0.7;
+  };
+
+  let startRow = detected.startRow;
+  let endRow = detected.endRow;
+  while (startRow > 0 && rowMatchesTile(startRow - 1)) startRow -= 1;
+  while (endRow < rows && rowMatchesTile(endRow)) endRow += 1;
+  if (startRow === detected.startRow && endRow === detected.endRow) return detected;
+
+  // Keep phase aligned with original startRow by shifting tile rows if startRow moved.
+  const phaseShift = (((startRow - detected.startRow) % detected.periodY) + detected.periodY) % detected.periodY;
+  const tile =
+    phaseShift === 0
+      ? detected.tile
+      : detected.tile.map((_, idx) => detected.tile[(idx + phaseShift) % detected.periodY]!);
+
+  return {
+    ...detected,
+    startRow,
+    endRow,
+    tile,
+  };
+}
+
+/**
+ * Detect a repeating tile period `(periodX, periodY)` inside the main filled region of `cells`.
+ * Ignores outer empty silhouette cells (`-1`) so rounded domes (like a beanie crown) still match cleanly,
+ * while treating interior `-1` background cells as part of the pattern.
+ */
+export function detectRepeatingTile(
+  cells: number[][],
+  opts: { minPeriod?: number; maxPeriod?: number; maxError?: number } = {},
+): RepeatingTileResult | null {
+  const rows = cells.length;
+  const cols = cells[0]?.length ?? 0;
+  if (rows < 8 || cols < 8) return null;
+
+  const spans = computeRowSpans(cells);
+  // Find the largest contiguous row band with healthy fill/span width (avoids mixing dome tip with cuff).
+  const rowSpanFrac = spans.map((s) => (s.first < 0 ? 0 : (s.last - s.first + 1) / Math.max(1, cols)));
+  let startRow = 0;
+  let endRow = rows;
+  while (startRow < endRow && rowSpanFrac[startRow]! < 0.65) startRow += 1;
+  while (endRow > startRow && rowSpanFrac[endRow - 1]! < 0.65) endRow -= 1;
+  if (endRow - startRow < 8) {
+    startRow = 0;
+    endRow = rows;
+  }
 
   // Check whole filled region first, and also check top 72% (typical body above a cuff/stripe).
   const candidateBands: Array<[number, number]> = [[startRow, endRow]];
@@ -1779,107 +1976,220 @@ export function detectRepeatingTile(
 
   let bestResult: RepeatingTileResult | null = null;
   for (const [r0, r1] of candidateBands) {
-    const px = findBestPeriod('x', r0, r1);
-    const py = findBestPeriod('y', r0, r1);
-    // A band can loop only horizontally (e.g. a single-repeat border) or only
-    // vertically (e.g. a narrow side panel); fall back to the full band on the
-    // non-repeating axis so the repeating axis still gets reconstructed.
-    if (!px && !py) continue;
-    const periodX = px ? px.p : cols;
-    const periodY = py ? py.p : r1 - r0;
-
-    // Build consensus tile by majority vote across all repeats in [r0, r1).
-    const tile: number[][] = [];
-    let agreed = 0;
-    let total = 0;
-    for (let tr = 0; tr < periodY; tr++) {
-      const tileRow: number[] = [];
-      for (let tc = 0; tc < periodX; tc++) {
-        const counts = new Map<number, number>();
-        let sum = 0;
-        for (let r = r0 + tr; r < r1; r += periodY) {
-          for (let c = tc; c < cols; c += periodX) {
-            const v = cells[r]![c]!;
-            if (v < 0) continue;
-            counts.set(v, (counts.get(v) ?? 0) + 1);
-            sum += 1;
-          }
-        }
-        if (sum === 0) {
-          tileRow.push(-1);
-          continue;
-        }
-        let bestVal = -1;
-        let bestCount = 0;
-        for (const [v, n] of counts.entries()) {
-          if (n > bestCount) {
-            bestCount = n;
-            bestVal = v;
-          }
-        }
-        tileRow.push(bestVal);
-        agreed += bestCount;
-        total += sum;
-      }
-      tile.push(tileRow);
-    }
-
-    const confidence = total > 0 ? round4(agreed / total) : 0;
-    // Avoid rewarding a full-width/full-height fallback as a "repeat" unless the
-    // other axis actually repeats more than once.
-    const hasRepeat = (px ? px.p < cols : false) || (py ? py.p < r1 - r0 : false);
-    if (hasRepeat && confidence >= 0.85 && (!bestResult || confidence > bestResult.confidence)) {
-      bestResult = {
-        periodX,
-        periodY,
-        startRow: r0,
-        endRow: r1,
-        errorX: px ? round4(px.err) : 0,
-        errorY: py ? round4(py.err) : 0,
-        confidence,
-        tile,
-      };
+    const res = detectTileInRange(cells, spans, r0, r1, opts);
+    if (res && (!bestResult || res.confidence > bestResult.confidence)) {
+      bestResult = res;
     }
   }
-
-  return bestResult;
+  if (!bestResult) return null;
+  return extendTileToAdjacentRows(cells, spans, bestResult);
 }
 
 /**
- * Reconstruct the repeating band of `cells` using a majority-vote consensus tile,
- * preserving empty silhouette cells (`-1`).
+ * Segment uncovered rows into homogeneous sub-bands using shifted-band boundaries
+ * plus row-level color-set and transition-density jumps, then detect repeating tiles per band.
  */
-export function reconstructRepeatingPattern(
+export function detectBandTiles(
   cells: number[][],
-  opts: { minPeriod?: number; maxPeriod?: number; maxError?: number } = {},
-): ReconstructPatternResult {
-  const detected = detectRepeatingTile(cells, opts);
-  if (!detected) {
-    return { cells, applied: false, periodX: 0, periodY: 0, startRow: 0, endRow: 0, changedCells: 0, confidence: 0 };
-  }
+  opts: { minPeriod?: number; maxPeriod?: number; maxError?: number; bands?: PatternBand[] } = {},
+): RepeatingTileResult[] {
+  const rows = cells.length;
   const cols = cells[0]?.length ?? 0;
-  const next = cells.map((row) => [...row]);
-  let changed = 0;
-  for (let r = detected.startRow; r < detected.endRow; r++) {
+  if (rows < 2 || cols < 6) return [];
+
+  const spans = computeRowSpans(cells);
+  const results: RepeatingTileResult[] = [];
+  const covered = new Uint8Array(rows);
+
+  const primary = rows >= 8 && cols >= 8 ? detectRepeatingTile(cells, opts) : null;
+  if (primary) {
+    results.push(primary);
+    for (let r = primary.startRow; r < primary.endRow; r++) covered[r] = 1;
+  }
+
+  // Build row signatures for uncovered rows to split stripes vs cuffs cleanly.
+  const rowColors = cells.map((row) => {
+    const counts = new Map<number, number>();
+    let filled = 0;
+    let trans = 0;
+    let prev = -999;
     for (let c = 0; c < cols; c++) {
-      const cur = next[r]![c]!;
-      if (cur < 0) continue; // preserve silhouette mask
-      const target = detected.tile[(r - detected.startRow) % detected.periodY]![c % detected.periodX]!;
-      if (target >= 0 && target !== cur) {
-        next[r]![c] = target;
-        changed += 1;
+      const v = row[c]!;
+      if (v >= 0) {
+        counts.set(v, (counts.get(v) ?? 0) + 1);
+        filled += 1;
+      }
+      if (c > 0 && v !== prev) trans += 1;
+      prev = v;
+    }
+    return { counts, filled, transRate: trans / Math.max(1, cols - 1) };
+  });
+
+  const isBoundary = new Uint8Array(rows + 1);
+  isBoundary[0] = 1;
+  isBoundary[rows] = 1;
+  if (opts.bands) {
+    for (const b of opts.bands) {
+      if (b.startRow > 0 && b.startRow < rows) isBoundary[b.startRow] = 1;
+      if (b.endRow > 0 && b.endRow < rows) isBoundary[b.endRow] = 1;
+    }
+  }
+  for (let r = 1; r < rows; r++) {
+    if (covered[r] !== covered[r - 1]) {
+      isBoundary[r] = 1;
+      continue;
+    }
+    if (covered[r]) continue;
+    const a = rowColors[r - 1]!;
+    const b = rowColors[r]!;
+    if ((a.filled === 0) !== (b.filled === 0)) {
+      isBoundary[r] = 1;
+      continue;
+    }
+    // Check if a significant color (>12% of filled cells) appears or disappears sharply,
+    // or if horizontal transition density jumps (e.g. checker stripe vs sparse cuff).
+    let sigDiff = false;
+    for (const [k, cnt] of a.counts) {
+      if (cnt / Math.max(1, a.filled) >= 0.14 && !b.counts.has(k)) sigDiff = true;
+    }
+    for (const [k, cnt] of b.counts) {
+      if (cnt / Math.max(1, b.filled) >= 0.14 && !a.counts.has(k)) sigDiff = true;
+    }
+    const maxRate = Math.max(a.transRate, b.transRate);
+    const minRate = Math.min(a.transRate, b.transRate);
+    if (sigDiff || (maxRate >= 0.25 && maxRate > minRate * 2.2)) {
+      isBoundary[r] = 1;
+    }
+  }
+
+  // Extract contiguous uncovered intervals and test sub-bands.
+  const uncoveredRanges: Array<[number, number]> = [];
+  let uStart = -1;
+  for (let r = 0; r <= rows; r++) {
+    const isUncov = r < rows && !covered[r] && spans[r]!.first >= 0;
+    if (isUncov && uStart < 0) uStart = r;
+    else if (!isUncov && uStart >= 0) {
+      uncoveredRanges.push([uStart, r]);
+      uStart = -1;
+    }
+  }
+
+  for (const [u0, u1] of uncoveredRanges) {
+    // Split [u0, u1) by detected boundaries into sub-bands.
+    const subBands: Array<[number, number]> = [];
+    let s0 = u0;
+    for (let r = u0 + 1; r <= u1; r++) {
+      if (r === u1 || isBoundary[r]) {
+        if (r - s0 >= 2) subBands.push([s0, r]);
+        s0 = r;
+      }
+    }
+
+    // Merge tiny 1-row fragments only if they match neighbor tile later via extendTileToAdjacentRows.
+    for (const [b0, b1] of subBands) {
+      const len = b1 - b0;
+      const tile = detectTileInRange(cells, spans, b0, b1, {
+        minPeriod: Math.min(2, opts.minPeriod ?? 2),
+        maxPeriod: opts.maxPeriod,
+        maxError: Math.max(opts.maxError ?? 0.14, len < 8 ? 0.18 : 0.15),
+        allowShortBand: len < 8,
+      });
+      if (tile) {
+        const extended = extendTileToAdjacentRows(cells, spans, tile);
+        // Clamp extension so it does not invade already covered bands.
+        const clampedStart = Math.max(u0, extended.startRow);
+        const clampedEnd = Math.min(u1, extended.endRow);
+        if (clampedEnd - clampedStart >= 2) {
+          results.push({ ...extended, startRow: clampedStart, endRow: clampedEnd });
+        }
+      } else if (len >= 8) {
+        // Fallback: if a sub-band has >=8 rows and didn't match whole, check interior [b0+2, b1-2] or [b0, b1-2]
+        // in case thin boundary stripes were lumped into it.
+        const sub = detectTileInRange(cells, spans, b0 + 2, b1 - 2, {
+          minPeriod: Math.min(2, opts.minPeriod ?? 2),
+          maxPeriod: opts.maxPeriod,
+          maxError: opts.maxError ?? 0.15,
+        });
+        if (sub) results.push(extendTileToAdjacentRows(cells, spans, sub));
       }
     }
   }
+
+  results.sort((a, b) => a.startRow - b.startRow);
+  return results;
+}
+
+/**
+ * Reconstruct repeating bands of `cells` using majority-vote consensus tiles,
+ * preserving outer empty silhouette cells (`-1`).
+ */
+export function reconstructRepeatingPattern(
+  cells: number[][],
+  opts: { minPeriod?: number; maxPeriod?: number; maxError?: number; bands?: PatternBand[] } = {},
+): ReconstructPatternResult {
+  const bandTiles = detectBandTiles(cells, opts);
+  if (bandTiles.length === 0) {
+    return { cells, applied: false, periodX: 0, periodY: 0, startRow: 0, endRow: 0, changedCells: 0, confidence: 0 };
+  }
+  const cols = cells[0]?.length ?? 0;
+  const spans = computeRowSpans(cells);
+  const next = cells.map((row) => [...row]);
+  let totalChanged = 0;
+  const summaries: BandTileSummary[] = [];
+
+  for (const detected of bandTiles) {
+    let changed = 0;
+    // Allow clearing noisy foreground specks to -1 inside sparse rectangular bands (e.g. background-removed cuffs).
+    let emptyInterior = 0;
+    let totalInterior = 0;
+    for (let r = detected.startRow; r < detected.endRow; r++) {
+      const s = spans[r]!;
+      if (s.first < 0) continue;
+      for (let c = s.first; c <= s.last; c++) {
+        totalInterior += 1;
+        if (next[r]![c]! < 0) emptyInterior += 1;
+      }
+    }
+    const clearInteriorBackground = totalInterior > 0 && emptyInterior / totalInterior >= 0.3;
+
+    for (let r = detected.startRow; r < detected.endRow; r++) {
+      for (let c = 0; c < cols; c++) {
+        if (isOuterMask(spans, r, c)) continue;
+        const cur = next[r]![c]!;
+        if (cur < 0 && !clearInteriorBackground) continue;
+        const target = detected.tile[(r - detected.startRow) % detected.periodY]![c % detected.periodX]!;
+        if ((target >= 0 || clearInteriorBackground) && target !== cur) {
+          next[r]![c] = target;
+          changed += 1;
+        }
+      }
+    }
+    totalChanged += changed;
+    summaries.push({
+      periodX: detected.periodX,
+      periodY: detected.periodY,
+      startRow: detected.startRow,
+      endRow: detected.endRow,
+      confidence: detected.confidence,
+      applied: true,
+      changedCells: changed,
+    });
+  }
+
+  // Primary tile summary (prefer largest band for backward compatibility).
+  const primary = summaries.reduce((best, s) =>
+    s.endRow - s.startRow > best.endRow - best.startRow ? s : best,
+  );
   return {
     cells: next,
     applied: true,
-    periodX: detected.periodX,
-    periodY: detected.periodY,
-    startRow: detected.startRow,
-    endRow: detected.endRow,
-    changedCells: changed,
-    confidence: detected.confidence,
+    periodX: primary.periodX,
+    periodY: primary.periodY,
+    startRow: primary.startRow,
+    endRow: primary.endRow,
+    changedCells: totalChanged,
+    confidence: primary.confidence,
+    bandTiles: summaries,
   };
 }
 
@@ -1917,3 +2227,201 @@ export function cleanIsolatedCells(cells: number[][]): { cells: number[][]; clea
   }
   return { cells: out, cleaned };
 }
+
+function sliceRgba(image: RgbaImage, crop: ImageCrop): RgbaImage {
+  const x = clamp(Math.round(crop.x), 0, Math.max(0, image.width - 1));
+  const y = clamp(Math.round(crop.y), 0, Math.max(0, image.height - 1));
+  const width = clamp(Math.round(crop.width), 1, image.width - x);
+  const height = clamp(Math.round(crop.height), 1, image.height - y);
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let row = 0; row < height; row++) {
+    const srcStart = ((y + row) * image.width + x) * 4;
+    data.set(image.data.subarray(srcStart, srcStart + width * 4), row * width * 4);
+  }
+  return { width, height, data };
+}
+
+/**
+ * Propose separate parts when a graph-grid image contains contiguous horizontal sections
+ * with a distinct phase offset (e.g. a half-cell shifted cuff/motif band) or subtle pitch change
+ * (e.g. 11.31 px body above an 11.22 px cuff) that coarse pitch clustering merges together.
+ */
+export function detectPartsFromGridBands(
+  image: RgbaImage,
+  opts: { maxParts?: number; minBandRows?: number } = {},
+): PartRegion[] {
+  const maxParts = clamp(Math.round(opts.maxParts ?? 6), 2, 12);
+  const match = detectGraphGrid(image);
+  if (!match || !match.isGraphGrid || match.grid.rows < 12) return [];
+
+  const cropped = sliceRgba(image, match.crop);
+  const bands = detectShiftedBands(cropped, match.grid);
+  const totalRows = Math.round(match.grid.rows);
+  const minBandRows = Math.max(4, opts.minBandRows ?? Math.round(totalRows * 0.06));
+
+  // Build macro-sections by bridging tiny (<=2 row) gaps between shifted bands
+  // and absorbing tiny (<=2 row) interior blips inside the main unshifted body.
+  const rowShifted = new Uint8Array(totalRows);
+  for (const b of bands) {
+    if (!b.isShifted) continue;
+    for (let r = Math.max(0, b.startRow); r < Math.min(totalRows, b.endRow); r++) {
+      rowShifted[r] = 1;
+    }
+  }
+  // Bridge 1-2 unshifted rows sandwiched between shifted rows (e.g. alternating green/pink cuff rows).
+  for (let r = 1; r < totalRows - 1; r++) {
+    if (rowShifted[r]) continue;
+    const prevShifted = rowShifted[r - 1] === 1;
+    const next1 = rowShifted[r + 1] === 1;
+    const next2 = r + 2 < totalRows && rowShifted[r + 2] === 1;
+    if (prevShifted && (next1 || next2)) rowShifted[r] = 1;
+  }
+
+  interface MacroSection {
+    startRow: number;
+    endRow: number;
+    hasShift: boolean;
+  }
+  const rawSections: MacroSection[] = [];
+  let secStart = 0;
+  for (let r = 1; r <= totalRows; r++) {
+    if (r === totalRows || rowShifted[r] !== rowShifted[secStart]) {
+      rawSections.push({ startRow: secStart, endRow: r, hasShift: rowShifted[secStart] === 1 });
+      secStart = r;
+    }
+  }
+
+  // Merge tiny sections (< minBandRows) into neighboring sections when appropriate.
+  const sections: MacroSection[] = [];
+  for (const sec of rawSections) {
+    const len = sec.endRow - sec.startRow;
+    const prev = sections[sections.length - 1];
+    if (len < minBandRows && prev) {
+      prev.endRow = sec.endRow;
+      prev.hasShift = prev.hasShift || sec.hasShift;
+    } else {
+      sections.push({ ...sec });
+    }
+  }
+  if (sections.length >= 2 && sections[0]!.endRow - sections[0]!.startRow < minBandRows) {
+    sections[1]!.startRow = sections[0]!.startRow;
+    sections[1]!.hasShift = sections[1]!.hasShift || sections[0]!.hasShift;
+    sections.shift();
+  }
+
+  // If shift detection found only 1 section, probe for a horizontal color-palette/edge boundary
+  // separating a lower/upper cuff whose pitch differs subtly (>= 0.4%) from the main body.
+  if (sections.length < 2 && totalRows >= 20) {
+    const raster = sampleCleanCellRaster(cropped, match.grid);
+    const { width: rw, height: rh, data: rd } = raster;
+    const rowStep = new Float64Array(rh);
+    for (let r = 1; r < rh; r++) {
+      let diff = 0;
+      let n = 0;
+      for (let c = 0; c < rw; c++) {
+        const i = (r * rw + c) * 4;
+        const iu = ((r - 1) * rw + c) * 4;
+        if (rd[i + 3]! < 16 || rd[iu + 3]! < 16) continue;
+        diff += rgbL1(rd, i, iu);
+        n += 1;
+      }
+      rowStep[r] = n > 0 ? diff / n : 0;
+    }
+    let bestSplit = -1;
+    let bestJump = 0;
+    const lo = Math.max(6, Math.floor(rh * 0.55));
+    const hi = Math.min(rh - 5, Math.ceil(rh * 0.9));
+    for (let r = lo; r <= hi; r++) {
+      if (rowStep[r]! > bestJump) {
+        bestJump = rowStep[r]!;
+        bestSplit = r;
+      }
+    }
+    if (bestSplit > 0 && bestJump >= 18) {
+      const topCrop: ImageCrop = {
+        x: match.crop.x,
+        y: match.crop.y,
+        width: match.crop.width,
+        height: Math.max(12, Math.round(match.grid.offsetY + bestSplit * match.grid.cellHeight)),
+      };
+      const botY = Math.max(0, Math.floor(match.grid.offsetY + bestSplit * match.grid.cellHeight));
+      const botCrop: ImageCrop = {
+        x: match.crop.x,
+        y: match.crop.y + botY,
+        width: match.crop.width,
+        height: Math.max(12, match.crop.height - botY),
+      };
+      const topM = detectGraphGrid(sliceRgba(image, topCrop));
+      const botM = detectGraphGrid(sliceRgba(image, botCrop));
+      if (topM?.isGraphGrid && botM?.isGraphGrid) {
+        const pitchDiff = Math.abs(topM.grid.cellWidth - botM.grid.cellWidth) / Math.min(topM.grid.cellWidth, botM.grid.cellWidth);
+        const phaseDiff = Math.abs(topM.grid.offsetX - botM.grid.offsetX);
+        if (pitchDiff >= 0.004 || phaseDiff >= Math.min(topM.grid.cellWidth, botM.grid.cellWidth) * 0.14) {
+          sections.length = 0;
+          sections.push(
+            { startRow: 0, endRow: bestSplit, hasShift: false },
+            { startRow: bestSplit, endRow: totalRows, hasShift: true },
+          );
+        }
+      }
+    }
+  }
+
+  if (sections.length < 2) return [];
+
+  const regions: PartRegion[] = [];
+  for (const sec of sections.slice(0, maxParts)) {
+    const sy0 = clamp(Math.floor(match.grid.offsetY + sec.startRow * match.grid.cellHeight), 0, cropped.height - 1);
+    const sy1 = clamp(Math.ceil(match.grid.offsetY + sec.endRow * match.grid.cellHeight), sy0 + 4, cropped.height);
+    const secCrop: ImageCrop = {
+      x: match.crop.x,
+      y: match.crop.y + sy0,
+      width: match.crop.width,
+      height: sy1 - sy0,
+    };
+    const subImg = sliceRgba(image, secCrop);
+    const subMatch = detectGraphGrid(subImg);
+
+    const idx = regions.length + 1;
+    if (subMatch && subMatch.isGraphGrid) {
+      regions.push({
+        id: `part-${idx}`,
+        label: `Part ${idx}`,
+        crop: {
+          x: secCrop.x + subMatch.crop.x,
+          y: secCrop.y + subMatch.crop.y,
+          width: subMatch.crop.width,
+          height: subMatch.crop.height,
+        },
+        grid: subMatch.grid,
+        confidence: round4(subMatch.confidence),
+      });
+    } else {
+      const secRows = sec.endRow - sec.startRow;
+      regions.push({
+        id: `part-${idx}`,
+        label: `Part ${idx}`,
+        crop: secCrop,
+        grid: {
+          offsetX: match.grid.offsetX,
+          offsetY: 0,
+          cellWidth: match.grid.cellWidth,
+          cellHeight: round4(secCrop.height / Math.max(1, secRows)),
+          cols: match.grid.cols,
+          rows: secRows,
+        },
+        confidence: round4(match.confidence * 0.85),
+      });
+    }
+  }
+
+  if (regions.length < 2) return [];
+  // Require at least a real phase shift or subtle pitch difference across sections.
+  const pitches = regions.map((r) => r.grid.cellWidth);
+  const pitchSpan = (Math.max(...pitches) - Math.min(...pitches)) / Math.max(1e-6, Math.min(...pitches));
+  const hasShiftedSection = sections.some((s) => s.hasShift) && sections.some((s) => !s.hasShift);
+  if (!hasShiftedSection && pitchSpan < 0.004) return [];
+
+  return regions;
+}
+

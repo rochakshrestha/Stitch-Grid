@@ -1,5 +1,13 @@
 import { finalizePalette, normalizeHex } from './chart.ts';
 import {
+  consolidateGradientBuckets,
+  gradientLabDistSq,
+  labDistSq,
+  packBucketEdge,
+  rgbToLab,
+  type Lab,
+} from './clarity-color.ts';
+import {
   cropRgba,
   describeColor,
   hexToRgb,
@@ -42,8 +50,6 @@ export interface GenericImageOptions {
   crop?: Partial<ImageCrop>;
 }
 
-type Lab = [number, number, number];
-
 const BAYER_4X4 = [
   [0, 8, 2, 10],
   [12, 4, 14, 6],
@@ -61,35 +67,6 @@ function clampByte(n: number): number {
 
 function round4(n: number): number {
   return Math.round(n * 10000) / 10000;
-}
-
-function srgbToLinear(c: number): number {
-  const s = c / 255;
-  return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-}
-
-function rgbToLab(r: number, g: number, b: number): Lab {
-  const rl = srgbToLinear(r);
-  const gl = srgbToLinear(g);
-  const bl = srgbToLinear(b);
-
-  // sRGB D65 -> XYZ
-  const x = (0.4124564 * rl + 0.3575761 * gl + 0.1804375 * bl) / 0.95047;
-  const y = 0.2126729 * rl + 0.7151522 * gl + 0.072175 * bl;
-  const z = (0.0193339 * rl + 0.119192 * gl + 0.9503041 * bl) / 1.08883;
-
-  const f = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
-  const fx = f(x);
-  const fy = f(y);
-  const fz = f(z);
-  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
-}
-
-function labDistSq(a: Lab, b: Lab): number {
-  const dl = a[0] - b[0];
-  const da = a[1] - b[1];
-  const db = a[2] - b[2];
-  return dl * dl + da * da + db * db;
 }
 
 function rgbDistSq(a: Rgb, b: Rgb): number {
@@ -246,18 +223,20 @@ function detectBorderColor(buf: Float32Array, cols: number, rows: number, alphaT
 }
 
 /**
- * Deterministic perceptual palette clustering in CIE Lab space (farthest-point init + weighted k-means).
+ * Deterministic perceptual palette clustering in CIE Lab space (gradient consolidation +
+ * farthest-point seeding + weighted k-means).
  */
 function buildPerceptualPalette(
   samples: Array<{ rgb: Rgb; lab: Lab; weight: number }>,
   maxColors: number,
   clarity = 0,
+  spatialEdges: Map<number, number> = new Map(),
 ): Rgb[] {
   if (samples.length === 0) return [];
   const k = Math.min(maxColors, samples.length);
 
   // Merge exact/near-identical quantized bins first so clustering is fast and deterministic.
-  const bins = new Map<number, { r: number; g: number; b: number; n: number }>();
+  const bins = new Map<number, { key: number; r: number; g: number; b: number; n: number }>();
   for (const s of samples) {
     const key = ((s.rgb[0] >> 3) << 10) | ((s.rgb[1] >> 3) << 5) | (s.rgb[2] >> 3);
     const cur = bins.get(key);
@@ -267,29 +246,29 @@ function buildPerceptualPalette(
       cur.b += s.rgb[2] * s.weight;
       cur.n += s.weight;
     } else {
-      bins.set(key, { r: s.rgb[0] * s.weight, g: s.rgb[1] * s.weight, b: s.rgb[2] * s.weight, n: s.weight });
+      bins.set(key, { key, r: s.rgb[0] * s.weight, g: s.rgb[1] * s.weight, b: s.rgb[2] * s.weight, n: s.weight });
     }
   }
 
   const pts = [...bins.values()]
     .map((b) => {
       const rgb: Rgb = [Math.round(b.r / b.n), Math.round(b.g / b.n), Math.round(b.b / b.n)];
-      return { rgb, lab: rgbToLab(rgb[0], rgb[1], rgb[2]), weight: b.n };
+      return { key: b.key, rgb, lab: rgbToLab(rgb[0], rgb[1], rgb[2]), weight: b.n };
     })
     .sort((a, b) => b.weight - a.weight);
 
   const clarityNorm = clamp(clarity / 100, 0, 1);
   const mergeClose = (entries: Array<{ rgb: Rgb; weight: number }>): Rgb[] => {
     if (clarityNorm <= 0) return entries.map((o) => o.rgb);
-    // Collapse palette entries whose perceptual distance is tiny (subtle gradients/compression noise).
-    const thresholdSq = (clarityNorm * 15) ** 2;
+    // Collapse palette entries whose perceptual gradient distance is small (subtle gradients/compression noise).
+    const thresholdSq = (2.5 + clarityNorm * 15) ** 2;
     const merged: Array<{ rgb: Rgb; lab: Lab; weight: number }> = [];
     for (const entry of entries) {
       const lab = rgbToLab(entry.rgb[0], entry.rgb[1], entry.rgb[2]);
       let target: { rgb: Rgb; lab: Lab; weight: number } | null = null;
       let bestD = thresholdSq;
       for (const m of merged) {
-        const d = labDistSq(lab, m.lab);
+        const d = gradientLabDistSq(lab, m.lab, clarityNorm);
         if (d <= bestD) {
           bestD = d;
           target = m;
@@ -311,29 +290,44 @@ function buildPerceptualPalette(
     return merged.sort((a, b) => b.weight - a.weight).map((o) => o.rgb);
   };
 
-  if (pts.length <= k) return mergeClose(pts.map((p) => ({ rgb: p.rgb, weight: p.weight })));
+  if (pts.length <= k && clarityNorm <= 0) return pts.map((p) => p.rgb);
 
-  // Deterministic farthest-point seeding biased by frequency (high-quality k-means++ without randomness).
-  const centers: Lab[] = [pts[0]!.lab];
-  while (centers.length < k) {
-    let bestIdx = -1;
-    let bestScore = -1;
-    for (let i = 0; i < pts.length; i++) {
-      const p = pts[i]!;
-      let minD = Number.POSITIVE_INFINITY;
-      for (const c of centers) {
-        const d = labDistSq(p.lab, c);
-        if (d < minD) minD = d;
+  // Consolidate continuous spatial gradients & subtle ramps BEFORE farthest-point seeding so
+  // gradient shading does not steal palette slots from distinct motif accents.
+  const consolidated = consolidateGradientBuckets(
+    pts.map((p) => ({ key: p.key, r: p.rgb[0], g: p.rgb[1], b: p.rgb[2], weight: p.weight })),
+    spatialEdges,
+    clarity,
+    0,
+  );
+  if (consolidated.length === 0) return [];
+
+  let centers: Lab[];
+  if (consolidated.length <= k) {
+    centers = consolidated.map((c) => [...c.lab] as Lab);
+  } else {
+    // Deterministic farthest-point seeding biased by frequency over consolidated gradient components.
+    centers = [[...consolidated[0]!.lab] as Lab];
+    while (centers.length < k) {
+      let bestIdx = -1;
+      let bestScore = -1;
+      for (let i = 0; i < consolidated.length; i++) {
+        const p = consolidated[i]!;
+        let minD = Number.POSITIVE_INFINITY;
+        for (const c of centers) {
+          const d = labDistSq(p.lab, c);
+          if (d < minD) minD = d;
+        }
+        if (minD <= 1e-6) continue;
+        const score = minD * Math.sqrt(p.weight);
+        if (score > bestScore) {
+          bestScore = score;
+          bestIdx = i;
+        }
       }
-      if (minD <= 1e-6) continue;
-      const score = minD * Math.sqrt(p.weight);
-      if (score > bestScore) {
-        bestScore = score;
-        bestIdx = i;
-      }
+      if (bestIdx < 0) break;
+      centers.push([...consolidated[bestIdx]!.lab] as Lab);
     }
-    if (bestIdx < 0) break;
-    centers.push(pts[bestIdx]!.lab);
   }
 
   // Run weighted k-means iterations in Lab, accumulating linear/sRGB means for output swatches.
@@ -400,6 +394,71 @@ function buildPerceptualPalette(
 }
 
 /**
+ * Edge-preserving perceptual bilateral filter over foreground cells.
+ * Smooths subtle compression ripples and gradient waves without bleeding across crisp motif edges.
+ */
+function smoothGradientCells(work: Float32Array, isEmpty: Uint8Array, cols: number, rows: number, clarity: number): void {
+  const clarityNorm = clamp(clarity / 100, 0, 1);
+  if (clarityNorm <= 0) return;
+
+  const labs: Array<Lab | null> = new Array(cols * rows);
+  for (let i = 0; i < cols * rows; i++) {
+    if (isEmpty[i]) {
+      labs[i] = null;
+    } else {
+      const o = i * 4;
+      labs[i] = rgbToLab(work[o]!, work[o + 1]!, work[o + 2]!);
+    }
+  }
+
+  const sigmaDE = 2.5 + clarityNorm * 11;
+  const maxDESq = (sigmaDE * 2.2) ** 2;
+  const twoSigmaSq = 2 * sigmaDE * sigmaDE;
+  const src = new Float32Array(work);
+
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const idx = r * cols + c;
+      const centerLab = labs[idx];
+      if (!centerLab) continue;
+
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      let sw = 0;
+
+      for (let dr = -1; dr <= 1; dr++) {
+        const nr = r + dr;
+        if (nr < 0 || nr >= rows) continue;
+        for (let dc = -1; dc <= 1; dc++) {
+          const nc = c + dc;
+          if (nc < 0 || nc >= cols) continue;
+          const nIdx = nr * cols + nc;
+          const nLab = labs[nIdx];
+          if (!nLab) continue;
+          const dSq = labDistSq(centerLab, nLab);
+          if (dSq > maxDESq) continue;
+          const spatialW = dr === 0 && dc === 0 ? 1.5 : dr === 0 || dc === 0 ? 1 : 0.7;
+          const w = spatialW * Math.exp(-dSq / twoSigmaSq);
+          const no = nIdx * 4;
+          sr += src[no]! * w;
+          sg += src[no + 1]! * w;
+          sb += src[no + 2]! * w;
+          sw += w;
+        }
+      }
+
+      if (sw > 0) {
+        const o = idx * 4;
+        work[o] = sr / sw;
+        work[o + 1] = sg / sw;
+        work[o + 2] = sb / sw;
+      }
+    }
+  }
+}
+
+/**
  * Convert a generic photo, illustration, or artwork (without an existing stitch grid)
  * into a stitch chart using area-averaged downscaling, perceptual CIE Lab quantization,
  * optional dithering, and background removal.
@@ -434,21 +493,36 @@ export function convertGenericImage(source: RgbaImage, options: GenericImageOpti
     bgRgb = hexToRgb(backgroundHex);
   }
 
-  // Classify opaque foreground vs empty cells.
+  // Classify opaque foreground vs empty cells and collect 2D spatial gradient transitions.
   const isEmpty = new Uint8Array(cols * rows);
+  const cellKeys = new Int32Array(cols * rows).fill(-1);
+  const spatialEdges = new Map<number, number>();
   const samples: Array<{ rgb: Rgb; lab: Lab; weight: number }> = [];
-  for (let i = 0; i < cols * rows; i++) {
-    const o = i * 4;
-    if (buf[o + 3]! < alphaThreshold) {
-      isEmpty[i] = 1;
-      continue;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const i = r * cols + c;
+      const o = i * 4;
+      if (buf[o + 3]! < alphaThreshold) {
+        isEmpty[i] = 1;
+        continue;
+      }
+      const rgb: Rgb = [clampByte(buf[o]!), clampByte(buf[o + 1]!), clampByte(buf[o + 2]!)];
+      if (bgRgb && rgbDistSq(rgb, bgRgb) <= bgTolSq) {
+        isEmpty[i] = 1;
+        continue;
+      }
+      const key = ((rgb[0] >> 3) << 10) | ((rgb[1] >> 3) << 5) | (rgb[2] >> 3);
+      cellKeys[i] = key;
+      if (c > 0 && cellKeys[i - 1]! >= 0 && cellKeys[i - 1]! !== key) {
+        const packed = packBucketEdge(cellKeys[i - 1]!, key);
+        spatialEdges.set(packed, (spatialEdges.get(packed) ?? 0) + 1);
+      }
+      if (r > 0 && cellKeys[i - cols]! >= 0 && cellKeys[i - cols]! !== key) {
+        const packed = packBucketEdge(cellKeys[i - cols]!, key);
+        spatialEdges.set(packed, (spatialEdges.get(packed) ?? 0) + 1);
+      }
+      samples.push({ rgb, lab: rgbToLab(rgb[0], rgb[1], rgb[2]), weight: 1 });
     }
-    const rgb: Rgb = [clampByte(buf[o]!), clampByte(buf[o + 1]!), clampByte(buf[o + 2]!)];
-    if (bgRgb && rgbDistSq(rgb, bgRgb) <= bgTolSq) {
-      isEmpty[i] = 1;
-      continue;
-    }
-    samples.push({ rgb, lab: rgbToLab(rgb[0], rgb[1], rgb[2]), weight: 1 });
   }
 
   // Build finalized palette (user-supplied or perceptually clustered).
@@ -465,7 +539,7 @@ export function convertGenericImage(source: RgbaImage, options: GenericImageOpti
         }),
       )
     : finalizePalette(
-        buildPerceptualPalette(samples, maxColors, clarity).map((rgb) => {
+        buildPerceptualPalette(samples, maxColors, clarity, spatialEdges).map((rgb) => {
           const hex = rgbToHex(rgb);
           return { name: describeColor(hex), hex };
         }),
@@ -489,8 +563,11 @@ export function convertGenericImage(source: RgbaImage, options: GenericImageOpti
     return best;
   };
 
-  // Quantize cells with optional dithering.
+  // Quantize cells with optional edge-preserving gradient smoothing and dithering.
   const work = new Float32Array(buf);
+  if (clarity > 0 && dither === 'none') {
+    smoothGradientCells(work, isEmpty, cols, rows, clarity);
+  }
   const cells: number[][] = [];
   const colorCounts = new Array<number>(palette.length).fill(0);
   let filledCells = 0;

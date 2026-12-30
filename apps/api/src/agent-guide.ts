@@ -14,9 +14,10 @@ export function agentGuide(baseUrl: string): string {
   return `# StitchGrid — agent quickstart
 
 > StitchGrid is an agent-native pattern studio for pixel art, cross-stitch, fuse beads, diamond painting, knitting and crochet.
-> Charts are plain grids editable through a REST API and a stdio MCP server. Every mutation is atomic and versioned.
+> Charts are plain grids editable through a REST API and an MCP server (Streamable HTTP at \`/mcp\` or stdio). Every mutation is atomic and versioned.
 
 - **Base URL:** ${base}
+- **MCP endpoint (Streamable HTTP):** ${base}/mcp
 - **This guide:** ${base}/llms.txt (also ${base}/agent.md)
 - **Web editor:** ${base}/
 - **API reference (Scalar):** ${base}/docs
@@ -66,6 +67,7 @@ ${crafts}
   - Sampling: \`sample: "majority"\` (area vote, default) or \`"center"\` (nearest pixel at the cell centre).
   - Colors: \`maxColors\` (default 12) or a target \`palette: [{name, hex, symbol?}]\`.
   - Background: \`background: "auto"\` (default, border color → empty), \`"none"\`, or a hex like \`"#ffffff"\`; \`backgroundTolerance\` (0–442, default 36). Transparent pixels are always empty.
+  - Tile cleanup & diagnostics: pass \`snapToTile: true\` to auto-regularize repeating motifs across all detected horizontal bands (main body, checker stripes, cuffs), returned in \`diagnostics.bandTiles\`. Inspect \`diagnostics.warnings[]\` for row-range hints (\`half_cell_offset\`, \`shifted_band\`, \`tile_detected\`, \`off_grid_band\`, \`low_confidence_cells\`) and \`suggestedFlags\`.
   - Region crop: \`crop: {x, y, width, height}\` in source pixels — import just one part of a mockup (e.g. only the cap body or only the cuff).
   - Yarn swatch / gauge: \`gauge: { swatchWidthCm, swatchHeightCm, stitches, rows, yarn? }\` (e.g. 10 × 10 cm = 21 stitches × 30 rows) converts the grid into finished centimetres; responses and instructions include \`finishedSize\`.
   \`\`\`bash
@@ -83,7 +85,7 @@ ${crafts}
 
 Mockups sometimes stack bands with **different stitch gauges** (e.g. a 50-column cap body above an 80-column cuff — a 5:8 pitch ratio). A single grid cannot represent both without distorting stitches, so StitchGrid models them as a **project** with **parts**: each part is a normal chart with its own grid, palette, cells, version history and tools, plus a placement box in shared project pixels.
 
-1. **Propose parts** from an image: call \`POST ${base}/api/import/image\` with \`proposeParts: true\` (multipart or JSON). Besides the usual single-grid preview it returns \`parts[]\`: detected horizontal bands with \`crop: {x,y,width,height}\`, \`grid\`, \`width\`, \`height\`, \`palette\`, \`cells\`, \`symbolRows\`, \`stats\` and \`confidence\`. Review/adjust crops, grids and labels before saving.
+1. **Propose parts** from an image: call \`POST ${base}/api/import/image\` with \`proposeParts: true\` (multipart or JSON). Besides the usual single-grid preview it returns \`parts[]\`: horizontal sections separated by stitch-pitch shifts or phase/half-cell-offset motif bands, each with \`crop: {x,y,width,height}\`, \`grid\`, \`width\`, \`height\`, \`palette\`, \`cells\`, \`symbolRows\`, \`diagnostics\`, \`stats\` and \`confidence\`. Review/adjust crops, grids and labels before saving.
 2. **Save as a project**: \`POST ${base}/api/projects\` with \`{ title, craft?, sourceWidth?, sourceHeight?, parts: [ { label, placement: {x,y,width,height}, chart: { craft?, palette?, cells?|rows?, width?, height? } } | { label, placement, chartId } ] }\`. Inline parts are created atomically; existing charts can be attached by \`chartId\` (a chart can belong to only one project).
 3. **Edit a part separately**: use all the normal chart endpoints/tools with the part's chart id (\`POST /api/charts/{chartId}/ops\`, render, instructions, versions…).
 4. **Edit parts together (composite)**: \`POST ${base}/api/projects/{id}/ops\` with \`{ ops: [ { part: "<chartId or label>", ...chartOp }, ... ], note? }\`. Ops are validated then applied atomically across parts in one transaction; each affected part gets a new version and the project version increments.
@@ -197,9 +199,23 @@ Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders
 - \`GET /api/garments/{id}/export\` — yarn stitch counts, weight/meterage estimates (when \`swatchWeightG\` is set), motif placements, float report (\`format=json|csv|markdown\`).
 - \`GET /api/garments/{id}/offline\` — self-contained offline HTML garment sheet (mockup + flat chart + yarn table + instructions).
 
-## MCP server (stdio)
+## MCP server (Streamable HTTP & stdio)
 
-The MCP server is a thin client over this REST API. Point it at this instance:
+Remote MCP clients can connect directly over Streamable HTTP at **\`${base}/mcp\`** with \`Authorization: Bearer sg_...\` (or a session cookie):
+
+\`\`\`json
+{
+  "mcpServers": {
+    "stitchgrid": {
+      "type": "http",
+      "url": "${base}/mcp",
+      "headers": { "Authorization": "Bearer sg_..." }
+    }
+  }
+}
+\`\`\`
+
+Or run the local stdio MCP bridge against any REST instance:
 
 \`\`\`json
 {
@@ -213,15 +229,16 @@ The MCP server is a thin client over this REST API. Point it at this instance:
 }
 \`\`\`
 
-Auth is required: create a scoped key in the web app (Account settings → API keys; default \`read+write\`, add \`delete\`/\`ai\`/\`plugins\` only if needed) and add \`"STITCHGRID_API_KEY": "sg_..."\` to the MCP \`env\` block — the server sends it as a Bearer token. Every MCP write tool is optimistic-concurrency guarded: it accepts optional \`expected_version\`, and if omitted the MCP server reads the current version first and sends \`If-Match\`. On 409 it reports the current version/actor/diff so the agent can re-read and retry.
+Auth is required: create a scoped key in the web app (Account settings → API keys; default \`read+write\`, add \`delete\`/\`ai\`/\`plugins\` only if needed) and send it as \`Authorization: Bearer sg_...\` (or \`"STITCHGRID_API_KEY": "sg_..."\` for stdio). Every MCP write tool is optimistic-concurrency guarded: it accepts optional \`expected_version\`, and if omitted the MCP server reads the current version first and sends \`If-Match\`. On 409 it reports the current version/actor/diff so the agent can re-read and retry.
 
-Claude Code one-liner:
+Claude Code one-liner (stdio) or HTTP:
 
 \`\`\`bash
+claude mcp add --transport http stitchgrid ${base}/mcp --header "Authorization: Bearer sg_..."
 claude mcp add stitchgrid -e STITCHGRID_API_URL=${base} -- bun run /absolute/path/to/stitch-grid/apps/mcp/src/index.ts
 \`\`\`
 
-Or pair a device with auto-rotating short-lived tokens (no static key in config): run \`STITCHGRID_API_URL=${base} bun run pair --name "My agent"\`, approve the printed link in the web app, and the MCP server reads \`~/.config/stitchgrid/credentials.json\` (override with \`STITCHGRID_CREDENTIALS_FILE\`) and refreshes tokens automatically.
+Or pair a device with auto-rotating short-lived tokens (no static key in config): run \`STITCHGRID_API_URL=${base} bun run pair --name "My agent"\`, approve the printed link in the web app, and the stdio MCP server reads \`~/.config/stitchgrid/credentials.json\` (override with \`STITCHGRID_CREDENTIALS_FILE\`) and refreshes tokens automatically.
 
 Tools include:
 - **Charts:** \`list_crafts\`, \`create_chart\`, \`list_charts\`, \`get_chart\` (supports \`format=ascii|rows|rle|json\`), \`draw_cells\`, \`fill_region\`, \`draw_rect\`, \`draw_line\`, \`stamp_pattern\`, \`edit_chart\`, \`transform_region\`, \`preview_render\`, \`import_grid\`, \`import_image\`, \`render_chart\`, \`get_instructions\`, \`check_chart\`, \`create_qr_chart\`, \`list_versions\`, \`get_version_diff\`, \`restore_version\`, \`delete_chart\`

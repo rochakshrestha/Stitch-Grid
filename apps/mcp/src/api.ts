@@ -147,7 +147,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   return res;
 }
 
-async function errorFrom(res: Response): Promise<Error> {
+export async function errorFrom(res: Response): Promise<Error> {
   let message = `${res.status} ${res.statusText}`;
   try {
     const data = (await res.json()) as {
@@ -180,7 +180,7 @@ async function errorFrom(res: Response): Promise<Error> {
 }
 
 /** Resolve which resource needs an optimistic-concurrency version for a mutating call. */
-function guardTarget(method: string, path: string): string | null {
+export function guardTarget(method: string, path: string): string | null {
   const m = method.toUpperCase();
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(m)) return null;
   const p = path.split('?')[0]!;

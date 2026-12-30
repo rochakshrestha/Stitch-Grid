@@ -989,130 +989,131 @@ export function GarmentLeftRail({
                   )}
 
                   {gaugePresets.length > 0 && (
-                    <div className="divide-y divide-[#e4e7ec] rounded-lg border border-[#e4e7ec] bg-white">
+                    <div className="stagger-preset-cards space-y-1.5">
                       {gaugePresets.map((preset) => {
                         const isActive = activeGaugePreset?.id === preset.id;
                         const isEditing = editingPresetId === preset.id;
 
-                        if (isEditing) {
-                          return (
-                            <div key={preset.id} className="space-y-2 p-2.5">
-                              <input
-                                type="text"
-                                value={draft.name}
-                                onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') commitEditPreset();
-                                  if (e.key === 'Escape') setEditingPresetId(null);
-                                }}
-                                placeholder="Preset nickname"
-                                maxLength={40}
-                                autoFocus
-                                className={INPUT_CLASS}
-                              />
-                              <div className="grid grid-cols-2 gap-1.5">
-                                <NumberInput
-                                  label="Stitches"
-                                  value={draft.stitches}
-                                  min={1}
-                                  max={200}
-                                  suffix="st"
-                                  onChange={(v) => setDraft((d) => ({ ...d, stitches: Math.round(v) }))}
-                                />
-                                <NumberInput
-                                  label="Rows"
-                                  value={draft.rows}
-                                  min={1}
-                                  max={250}
-                                  suffix="rnd"
-                                  onChange={(v) => setDraft((d) => ({ ...d, rows: Math.round(v) }))}
-                                />
-                                <NumberInput
-                                  label="Swatch W"
-                                  value={draft.swatchWidthCm}
-                                  min={1}
-                                  max={50}
-                                  step={0.5}
-                                  suffix="cm"
-                                  onChange={(v) => setDraft((d) => ({ ...d, swatchWidthCm: v }))}
-                                />
-                                <NumberInput
-                                  label="Swatch H"
-                                  value={draft.swatchHeightCm}
-                                  min={1}
-                                  max={50}
-                                  step={0.5}
-                                  suffix="cm"
-                                  onChange={(v) => setDraft((d) => ({ ...d, swatchHeightCm: v }))}
-                                />
-                              </div>
-                              <div className="flex justify-end gap-1.5 pt-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingPresetId(null)}
-                                  className="rounded-md px-2 py-1 text-[11px] font-semibold text-[#667085] hover:bg-[#f2f4f7] hover:text-[#161e24]"
-                                >
-                                  Cancel
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={!draft.name.trim()}
-                                  onClick={commitEditPreset}
-                                  className="inline-flex items-center gap-1 rounded-md bg-[#22736c] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[#1b5c56] disabled:opacity-40 whitespace-nowrap"
-                                >
-                                  <Check className="h-3 w-3" /> Update
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        }
-
                         return (
-                          <div
-                            key={preset.id}
-                            className={cn(
-                              'flex items-center gap-1.5 px-2.5 py-1.5 transition first:rounded-t-lg last:rounded-b-lg',
-                              isActive ? 'bg-[#f0f7f6]' : 'hover:bg-[#f8f9fb]',
-                            )}
-                          >
-                            <button
-                              type="button"
-                              onClick={() => applyPreset(preset)}
-                              className="min-w-0 flex-1 text-left"
-                              title={`Apply ${preset.name}`}
-                            >
+                          <div key={preset.id}>
+                            {isEditing ? (
+                              <div className="space-y-2 rounded-xl border border-[#22736c]/35 bg-white p-2.5 shadow-[0_4px_12px_-6px_rgba(22,30,36,0.12)]">
+                                <input
+                                  type="text"
+                                  value={draft.name}
+                                  onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') commitEditPreset();
+                                    if (e.key === 'Escape') setEditingPresetId(null);
+                                  }}
+                                  placeholder="Preset nickname"
+                                  maxLength={40}
+                                  autoFocus
+                                  className={INPUT_CLASS}
+                                />
+                                <div className="grid grid-cols-2 gap-1.5">
+                                  <NumberInput
+                                    label="Stitches"
+                                    value={draft.stitches}
+                                    min={1}
+                                    max={200}
+                                    suffix="st"
+                                    onChange={(v) => setDraft((d) => ({ ...d, stitches: Math.round(v) }))}
+                                  />
+                                  <NumberInput
+                                    label="Rows"
+                                    value={draft.rows}
+                                    min={1}
+                                    max={250}
+                                    suffix="rnd"
+                                    onChange={(v) => setDraft((d) => ({ ...d, rows: Math.round(v) }))}
+                                  />
+                                  <NumberInput
+                                    label="Swatch W"
+                                    value={draft.swatchWidthCm}
+                                    min={1}
+                                    max={50}
+                                    step={0.5}
+                                    suffix="cm"
+                                    onChange={(v) => setDraft((d) => ({ ...d, swatchWidthCm: v }))}
+                                  />
+                                  <NumberInput
+                                    label="Swatch H"
+                                    value={draft.swatchHeightCm}
+                                    min={1}
+                                    max={50}
+                                    step={0.5}
+                                    suffix="cm"
+                                    onChange={(v) => setDraft((d) => ({ ...d, swatchHeightCm: v }))}
+                                  />
+                                </div>
+                                <div className="flex justify-end gap-1.5 pt-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingPresetId(null)}
+                                    className="rounded-md px-2 py-1 text-[11px] font-semibold text-[#667085] hover:bg-[#f2f4f7] hover:text-[#161e24]"
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!draft.name.trim()}
+                                    onClick={commitEditPreset}
+                                    className="inline-flex items-center gap-1 rounded-md bg-[#22736c] px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[#1b5c56] disabled:opacity-40 whitespace-nowrap"
+                                  >
+                                    <Check className="h-3 w-3" /> Update
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
                               <div
                                 className={cn(
-                                  'truncate text-[11.5px] font-semibold',
-                                  isActive ? 'text-[#1b5c56]' : 'text-[#161e24]',
+                                  'flex items-center gap-1.5 rounded-xl border px-2.5 py-2 transition-[transform,box-shadow,border-color,background-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-safe:hover:-translate-y-0.5',
+                                  isActive
+                                    ? 'border-[#22736c]/45 bg-[#f0f7f6] shadow-[0_6px_14px_-6px_rgba(34,115,108,0.28)] hover:shadow-[0_10px_18px_-6px_rgba(34,115,108,0.34)]'
+                                    : 'border-[#e4e7ec] bg-white shadow-[0_1px_2px_rgba(16,24,40,0.04)] hover:border-[#cfd5df] hover:bg-[#fcfcfd] hover:shadow-[0_8px_16px_-8px_rgba(16,24,40,0.18)]',
                                 )}
                               >
-                                {preset.name}
+                                <button
+                                  type="button"
+                                  onClick={() => applyPreset(preset)}
+                                  className="min-w-0 flex-1 text-left focus-visible:outline-none"
+                                  title={`Apply ${preset.name}`}
+                                >
+                                  <div
+                                    className={cn(
+                                      'truncate text-[11.5px] font-semibold',
+                                      isActive ? 'text-[#1b5c56]' : 'text-[#161e24]',
+                                    )}
+                                  >
+                                    {preset.name}
+                                  </div>
+                                  <div className="text-[10px] text-[#667085] tabular-nums">
+                                    {preset.stitches}×{preset.rows} / {preset.swatchWidthCm}×{preset.swatchHeightCm} cm
+                                  </div>
+                                </button>
+                                <div className="flex shrink-0 items-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => startEditPreset(preset)}
+                                    className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
+                                    title="Edit preset"
+                                    aria-label={`Edit ${preset.name}`}
+                                  >
+                                    <Pencil className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => deletePresetMut.mutate(preset.id)}
+                                    className={cn(ICON_BTN_CLASS, 'h-6 w-6 hover:bg-[#fef3f0] hover:text-[#b43d22]')}
+                                    title="Delete preset"
+                                    aria-label={`Delete ${preset.name}`}
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
                               </div>
-                              <div className="text-[10px] text-[#667085] tabular-nums">
-                                {preset.stitches}×{preset.rows} / {preset.swatchWidthCm}×{preset.swatchHeightCm} cm
-                              </div>
-                            </button>
-                            <div className="flex shrink-0 items-center">
-                              <button
-                                type="button"
-                                onClick={() => startEditPreset(preset)}
-                                className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
-                                title="Edit preset"
-                                aria-label={`Edit ${preset.name}`}
-                              >
-                                <Pencil className="h-3 w-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => deletePresetMut.mutate(preset.id)}
-                                className={cn(ICON_BTN_CLASS, 'h-6 w-6 hover:bg-[#fef3f0] hover:text-[#b43d22]')}
-                                title="Delete preset"
-                                aria-label={`Delete ${preset.name}`}
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </button>
-                            </div>
+                            )}
                           </div>
                         );
                       })}

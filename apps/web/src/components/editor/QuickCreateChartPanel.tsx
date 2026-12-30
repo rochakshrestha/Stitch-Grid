@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import { Loader2, Plus } from 'lucide-react';
-import type { CraftDef, CraftId } from '@stitchgrid/core';
+import type { CraftDef, CraftId, PaletteColor } from '@stitchgrid/core';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
@@ -16,17 +16,32 @@ const QUICK_SIZES = [
 export function QuickCreateChartPanel({
   crafts,
   defaultCraft = 'knitting',
+  currentPalette,
 }: {
   crafts: CraftDef[];
   defaultCraft?: CraftId;
+  currentPalette?: PaletteColor[];
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [title, setTitle] = useState('');
   const [craft, setCraft] = useState<CraftId>(defaultCraft);
-  const [width, setWidth] = useState(20);
-  const [height, setHeight] = useState(20);
+  const initialDef = crafts.find((c) => c.id === defaultCraft);
+  const [width, setWidth] = useState(initialDef?.defaultSize.width ?? 20);
+  const [height, setHeight] = useState(initialDef?.defaultSize.height ?? 20);
+  const [useCurrentPalette, setUseCurrentPalette] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const touchedCraftRef = useRef(false);
+
+  useEffect(() => {
+    if (touchedCraftRef.current) return;
+    setCraft(defaultCraft);
+    const def = crafts.find((c) => c.id === defaultCraft);
+    if (def) {
+      setWidth(def.defaultSize.width);
+      setHeight(def.defaultSize.height);
+    }
+  }, [defaultCraft, crafts]);
 
   const createMut = useMutation({
     mutationFn: () =>
@@ -35,10 +50,14 @@ export function QuickCreateChartPanel({
         craft,
         width: Math.max(1, Math.min(200, Math.round(width))),
         height: Math.max(1, Math.min(200, Math.round(height))),
+        ...(useCurrentPalette && currentPalette && currentPalette.length > 0
+          ? { palette: currentPalette.map((c) => ({ id: c.id, name: c.name, hex: c.hex, symbol: c.symbol, ...(c.stitch ? { stitch: c.stitch } : {}) })) }
+          : {}),
       }),
     onSuccess: (created) => {
       setError(null);
       setTitle('');
+      touchedCraftRef.current = false;
       void queryClient.invalidateQueries({ queryKey: ['charts'] });
       void navigate({ to: '/charts/$chartId', params: { chartId: created.id } });
     },
@@ -56,7 +75,7 @@ export function QuickCreateChartPanel({
       className="space-y-2.5"
     >
       <div>
-        <label htmlFor="sidebar-new-title" className="mb-1 block text-[10px] font-semibold tracking-wide text-ink-soft uppercase">
+        <label htmlFor="sidebar-new-title" className="mb-1 block text-[11px] font-semibold text-ink-soft">
           Title
         </label>
         <input
@@ -71,13 +90,14 @@ export function QuickCreateChartPanel({
       </div>
 
       <div>
-        <label htmlFor="sidebar-new-craft" className="mb-1 block text-[10px] font-semibold tracking-wide text-ink-soft uppercase">
+        <label htmlFor="sidebar-new-craft" className="mb-1 block text-[11px] font-semibold text-ink-soft">
           Craft
         </label>
         <select
           id="sidebar-new-craft"
           value={craft}
           onChange={(e) => {
+            touchedCraftRef.current = true;
             const next = e.target.value as CraftId;
             setCraft(next);
             const def = crafts.find((c) => c.id === next);
@@ -98,7 +118,7 @@ export function QuickCreateChartPanel({
 
       <div className="grid grid-cols-2 gap-2">
         <label className="block min-w-0">
-          <span className="mb-1 block text-[10px] font-semibold tracking-wide text-ink-soft uppercase">Width</span>
+          <span className="mb-1 block text-[11px] font-semibold text-ink-soft">Width</span>
           <span className="relative flex items-center">
             <input
               type="number"
@@ -113,7 +133,7 @@ export function QuickCreateChartPanel({
           </span>
         </label>
         <label className="block min-w-0">
-          <span className="mb-1 block text-[10px] font-semibold tracking-wide text-ink-soft uppercase">Height</span>
+          <span className="mb-1 block text-[11px] font-semibold text-ink-soft">Height</span>
           <span className="relative flex items-center">
             <input
               type="number"
@@ -141,7 +161,7 @@ export function QuickCreateChartPanel({
                 setHeight(p.h);
               }}
               className={cn(
-                'rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition cursor-pointer',
+                'rounded-md border px-2 py-1 text-[10.5px] font-semibold whitespace-nowrap shrink-0 tabular-nums transition cursor-pointer',
                 active
                   ? 'border-ink bg-ink text-cream'
                   : 'border-line bg-white text-ink-soft hover:border-ink/40 hover:text-ink',
@@ -152,6 +172,18 @@ export function QuickCreateChartPanel({
           );
         })}
       </div>
+
+      {currentPalette && currentPalette.length > 0 && (
+        <label className="flex items-center gap-2 rounded-lg border border-line bg-white/70 px-2.5 py-1.5 text-[11.5px] font-medium text-ink cursor-pointer">
+          <input
+            type="checkbox"
+            checked={useCurrentPalette}
+            onChange={(e) => setUseCurrentPalette(e.target.checked)}
+            className="h-3.5 w-3.5 accent-teal"
+          />
+          <span className="truncate">Reuse current palette ({currentPalette.length})</span>
+        </label>
+      )}
 
       {error && <p className="rounded-lg bg-coral-soft px-2.5 py-1.5 text-[11px] font-medium text-coral-dark">{error}</p>}
 

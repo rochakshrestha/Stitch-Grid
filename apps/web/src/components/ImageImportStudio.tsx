@@ -7,6 +7,7 @@ import {
   Grid3x3,
   Hand,
   Image as ImageIcon,
+  Layers,
   Loader2,
   Maximize2,
   Minimize2,
@@ -64,6 +65,11 @@ import {
   type GraphGridDetection,
 } from '@/lib/graph-grid-detect';
 import { readImageDimensions } from '@/lib/imageDimensions';
+import {
+  assessMultiPartFit,
+  detectMultiPartRegions,
+  type MultiPartTransferPayload,
+} from '@/lib/multi-part-detect';
 import { cn } from '@/lib/utils';
 
 export interface ImportedImagePayload {
@@ -91,6 +97,7 @@ interface ImageImportStudioProps {
   onClearError?: () => void;
   onSubmit: (payload: ImportedImagePayload) => void | Promise<void>;
   onCancel?: () => void;
+  onTransferToMultiPart?: (payload: MultiPartTransferPayload) => void;
 }
 
 interface CachedSource {
@@ -425,8 +432,11 @@ export function ImageImportStudio({
   onClearError,
   onSubmit,
   onCancel,
+  onTransferToMultiPart,
 }: ImageImportStudioProps) {
   const [source, setSource] = useState<RgbaImage | null>(null);
+  const [isSvgSource, setIsSvgSource] = useState(false);
+  const [dismissedMultiPart, setDismissedMultiPart] = useState(false);
   const [showFields, setShowFields] = useState(false);
   const [fileName, setFileName] = useState('');
   const [fileError, setFileError] = useState<string | null>(null);
@@ -602,6 +612,8 @@ export function ImageImportStudio({
           const full: ImageCrop = { x: 0, y: 0, width: img.width, height: img.height };
           cacheRef.current = null;
           setSource(img);
+          setIsSvgSource(true);
+          setDismissedMultiPart(false);
           setFileName(file.name || 'pasted-chart.svg');
           setCrop(full);
           setGraphGridMatch(null);
@@ -640,6 +652,8 @@ export function ImageImportStudio({
         const full: ImageCrop = { x: 0, y: 0, width: img.width, height: img.height };
         cacheRef.current = null;
         setSource(img);
+        setIsSvgSource(false);
+        setDismissedMultiPart(false);
         setFileName(file.name || 'pasted-image.png');
         setCrop(full);
         setImportMode('auto');
@@ -710,6 +724,8 @@ export function ImageImportStudio({
     panDragRef.current = null;
     setLoadingFile(false);
     setSource(null);
+    setIsSvgSource(false);
+    setDismissedMultiPart(false);
     setFileName('');
     setFileError(null);
     setVisibleSubmitError(null);
@@ -727,6 +743,57 @@ export function ImageImportStudio({
     updateDragRect(null);
     updateBoxDragRect(null);
   }, [onClearError]);
+
+  const multiPartAssessment = useMemo(() => {
+    if (!source || isSvgSource || !onTransferToMultiPart) return null;
+    return assessMultiPartFit(source, graphGridMatch);
+  }, [source, isSvgSource, onTransferToMultiPart, graphGridMatch]);
+
+  const handleTransferToMultiPart = useCallback(() => {
+    if (!source || !onTransferToMultiPart) return;
+    const parts =
+      multiPartAssessment && multiPartAssessment.parts.length > 0
+        ? multiPartAssessment.parts
+        : detectMultiPartRegions(source);
+    const parsedGauge = parseGaugeDraft(gaugeDraft);
+    onTransferToMultiPart({
+      transferId: Date.now(),
+      source,
+      fileName: fileName || 'imported-image.png',
+      parts,
+      sample,
+      maxColors,
+      clarity,
+      backgroundMode,
+      bgColor,
+      bgTolerance,
+      gauge: parsedGauge && !gaugeDraftError(gaugeDraft) ? parsedGauge : null,
+      excludeGridLines,
+      bandAware,
+      cleanSpecks,
+      snapToTile,
+      colorMerges,
+      deletedColors,
+    });
+  }, [
+    source,
+    onTransferToMultiPart,
+    multiPartAssessment,
+    gaugeDraft,
+    fileName,
+    sample,
+    maxColors,
+    clarity,
+    backgroundMode,
+    bgColor,
+    bgTolerance,
+    excludeGridLines,
+    bandAware,
+    cleanSpecks,
+    snapToTile,
+    colorMerges,
+    deletedColors,
+  ]);
 
   /* ------------------------------ Analysis ------------------------------ */
 
@@ -1219,11 +1286,18 @@ export function ImageImportStudio({
     const canvas = resultCanvasRef.current;
     if (!canvas || !analysis || !previewMetrics) return;
     const { cell, gutter, canvasWidth, canvasHeight } = previewMetrics;
-    canvas.width = canvasWidth;
-    canvas.height = canvasHeight;
+    const maxBacking = 4096;
+    const cssWidth = canvas.clientWidth || Math.max(canvasWidth, (resultViewport.width - 32) * resultZoom);
+    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    const desiredScale = Math.max(1, (cssWidth * dpr) / canvasWidth);
+    const scale = Math.min(maxBacking / Math.max(canvasWidth, canvasHeight), desiredScale);
+    canvas.width = Math.max(1, Math.round(canvasWidth * scale));
+    canvas.height = Math.max(1, Math.round(canvasHeight * scale));
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    ctx.clearRect(0, 0, canvasWidth, canvasHeight);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.save();
+    ctx.scale(scale, scale);
     ctx.fillStyle = '#fffdf7';
     ctx.fillRect(0, 0, canvasWidth, canvasHeight);
 
@@ -1276,7 +1350,8 @@ export function ImageImportStudio({
       ctx.fillText(String(r + 1), gutter / 2, gutter + (r + 0.5) * cell);
     }
     ctx.restore();
-  }, [analysis, previewMetrics]);
+    ctx.restore();
+  }, [analysis, previewMetrics, resultZoom, resultViewport.width, soloView, showFields]);
 
   /* ------------------------------ Source interactions ------------------------------ */
 
@@ -1865,33 +1940,41 @@ export function ImageImportStudio({
             <span className="flex h-5 w-5 items-center justify-center rounded-full bg-ink text-[10px] font-bold text-cream">1</span>
             Upload &amp; frame the artwork
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1 rounded-xl border border-line bg-white/85 p-1 shadow-[0_1px_2px_rgba(29,43,47,0.04)]">
             {source && (
               <>
-                <button type="button" onClick={() => fileInputRef.current?.click()} className="btn btn-outline px-3 py-1.5 text-[12px]">
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Replace image
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-semibold text-ink transition hover:bg-paper/80 cursor-pointer"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 text-ink-soft" />
+                  Replace
                 </button>
                 <button
                   type="button"
                   onClick={clearSource}
-                  className="btn btn-outline px-2.5 py-1.5 text-[12px] hover:border-coral/50 hover:text-coral-dark"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-semibold text-ink-soft transition hover:bg-coral-soft hover:text-coral-dark cursor-pointer"
                   title="Clear current image and return to upload"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   Clear
                 </button>
+                <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-line-strong/70" />
               </>
             )}
             <button
               type="button"
               onClick={() => setShowFields((v) => !v)}
               aria-pressed={showFields}
-              className="btn btn-outline px-3 py-1.5 text-[12px]"
+              className={cn(
+                'inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-semibold transition cursor-pointer',
+                showFields ? 'bg-ink text-cream' : 'text-ink hover:bg-paper/80',
+              )}
               title={showFields ? 'Hide tuning fields and expand the previews' : 'Show tuning fields'}
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
-              {showFields ? 'Hide fields' : 'Show fields'}
+              {showFields ? 'Hide fields' : 'Tune fields'}
             </button>
           </div>
         </div>
@@ -1928,72 +2011,257 @@ export function ImageImportStudio({
             )}
           </div>
         ) : (
-          <div className="mt-3 space-y-4">
-            <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-ink-soft">
-              <span className="inline-flex max-w-[220px] items-center gap-1.5 truncate rounded-full border border-line bg-paper/70 px-2.5 py-1 font-semibold text-ink">
-                <ImageIcon className="h-3 w-3 shrink-0 text-coral" />
-                <span className="truncate">{fileName}</span>
-              </span>
+          <div className="mt-3 space-y-3.5">
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-soft">
+              <ImageIcon className="h-3.5 w-3.5 shrink-0 text-coral" />
+              <span className="max-w-[220px] truncate font-semibold text-ink">{fileName}</span>
+              <span aria-hidden="true" className="text-ink-soft/40">·</span>
               <span className="tabular-nums">
                 {source.width}×{source.height}px
               </span>
-              <span className="text-ink-soft/40">·</span>
+              <span aria-hidden="true" className="text-ink-soft/40">·</span>
               <span className="tabular-nums">
                 crop {crop.width}×{crop.height} @ ({crop.x}, {crop.y})
               </span>
-              <div className="ml-auto flex items-center gap-1.5">
-                {sourceZoom > 1 && (
+              {onTransferToMultiPart && !isSvgSource && (
+                <>
+                  <span aria-hidden="true" className="text-ink-soft/40">·</span>
                   <button
                     type="button"
-                    onClick={() => setPanMode((v) => !v)}
-                    aria-pressed={panMode}
-                    className={cn(
-                      'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold transition cursor-pointer',
-                      panMode ? 'border-teal bg-teal text-white' : 'border-line bg-paper/70 text-ink-soft hover:bg-white hover:text-ink',
-                    )}
-                    title="Pan zoomed source image (or hold Space / middle-drag)"
+                    onClick={handleTransferToMultiPart}
+                    className="inline-flex items-center gap-1 font-semibold text-teal transition hover:text-teal-dark hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                    title="Transfer this image to Multi-part import to split and align separate regions"
                   >
-                    <Hand className="h-3 w-3" />
-                    Pan
+                    <Layers className="h-3.5 w-3.5" />
+                    Split in multi-part
                   </button>
-                )}
-                <div className="inline-flex items-center gap-1 rounded-full border border-line bg-paper/70 px-1 py-0.5">
+                </>
+              )}
+            </div>
+
+            {multiPartAssessment?.recommended && !dismissedMultiPart && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-teal/35 bg-teal-soft/55 px-3.5 py-2.5 text-[12px] text-ink">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex items-center gap-1.5 font-semibold text-ink">
+                    <Layers className="h-3.5 w-3.5 shrink-0 text-teal" strokeWidth={2.3} />
+                    <span>Better fit for multi-part import</span>
+                  </div>
+                  <p className="text-[11.5px] leading-snug text-ink-soft">{multiPartAssessment.summary}</p>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-ink-soft tabular-nums">
+                    {multiPartAssessment.parts.map((part, idx) => (
+                      <span key={`${part.label}-${idx}`} className="inline-flex items-center gap-1">
+                        {idx > 0 && <span aria-hidden="true" className="text-ink-soft/40">·</span>}
+                        <span className="font-medium text-ink">{part.label}</span>
+                        <span>
+                          ({part.cols}×{part.rows})
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => {
-                      setSourceZoom((z) => {
-                        const next = Math.max(1, Math.round((z === 1.5 ? 1 : z > 2 ? z - 1 : z - 0.5) * 10) / 10);
-                        if (next <= 1) setPanMode(false);
-                        return next;
-                      });
-                    }}
-                    disabled={sourceZoom <= 1}
-                    className="flex h-6 w-6 items-center justify-center rounded-full text-ink-soft transition hover:bg-white hover:text-ink disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
-                    aria-label="Zoom out source image"
+                    onClick={handleTransferToMultiPart}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-ink px-3 text-[11.5px] font-semibold text-cream shadow-[0_1px_2px_rgba(10,21,23,0.2)] transition hover:bg-forest whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <ZoomOut className="h-3.5 w-3.5" />
+                    <Layers className="h-3.5 w-3.5" />
+                    Transfer to multi-part import
+                    <ArrowRight className="h-3.5 w-3.5" strokeWidth={2.4} />
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setSourceZoom(1);
-                      setPanMode(false);
-                    }}
-                    className="min-w-[40px] rounded-full px-1.5 py-0.5 text-[10.5px] font-semibold text-ink tabular-nums hover:bg-white cursor-pointer"
-                    title="Reset zoom to fit"
+                    onClick={() => setDismissedMultiPart(true)}
+                    className="inline-flex h-8 items-center rounded-lg border border-line bg-white/80 px-2.5 text-[11.5px] font-semibold text-ink-soft transition hover:bg-white hover:text-ink whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    {sourceZoom === 1 ? 'Fit' : `${Math.round(sourceZoom * 100)}%`}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSourceZoom((z) => Math.min(6, Math.round((z < 2 ? z + 0.5 : z + 1) * 10) / 10))}
-                    disabled={sourceZoom >= 6}
-                    className="flex h-6 w-6 items-center justify-center rounded-full text-ink-soft transition hover:bg-white hover:text-ink disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
-                    aria-label="Zoom in source image"
-                  >
-                    <ZoomIn className="h-3.5 w-3.5" />
+                    Keep single chart
                   </button>
                 </div>
+              </div>
+            )}
+
+            {/* Unified canvas tool dock */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-line bg-paper/75 p-1.5">
+                <button
+                  type="button"
+                  onClick={handleAutoDetect}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-ink px-2.5 text-[11.5px] font-semibold text-cream shadow-[0_1px_2px_rgba(10,21,23,0.2)] transition hover:bg-forest cursor-pointer"
+                  title="Automatically detect grid lines and stitch count"
+                >
+                  <ScanSearch className="h-3.5 w-3.5" />
+                  Auto-detect grid
+                </button>
+                <span aria-hidden="true" className="mx-0.5 hidden h-4 w-px bg-line-strong/70 sm:inline-block" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !boxMode;
+                    setBoxMode(next);
+                    setEyedropperMode(false);
+                    setPanMode(false);
+                    setHoverPoint(null);
+                    if (next) setLoupeHidden(false);
+                  }}
+                  aria-pressed={boxMode}
+                  className={cn(
+                    'inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-semibold transition cursor-pointer',
+                    boxMode
+                      ? 'border-amber-500 bg-amber-500 text-white shadow-[0_1px_2px_rgba(245,158,11,0.3)]'
+                      : 'border-transparent bg-white/80 text-ink hover:border-line hover:bg-white',
+                  )}
+                  title="Drag a box spanning several cells, then enter how many columns and rows it covers to calibrate the grid"
+                >
+                  <Grid3x3 className="h-3.5 w-3.5" />
+                  {boxMode ? 'Cancel box' : 'Measure area'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !eyedropperMode;
+                    setEyedropperMode(next);
+                    setEyedropperHover(null);
+                    if (next) {
+                      setBoxMode(false);
+                      setPanMode(false);
+                    }
+                  }}
+                  aria-pressed={eyedropperMode}
+                  className={cn(
+                    'inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-semibold transition cursor-pointer',
+                    eyedropperMode
+                      ? 'border-teal bg-teal text-white shadow-[0_1px_2px_rgba(34,115,108,0.28)]'
+                      : 'border-transparent bg-white/80 text-ink hover:border-line hover:bg-white',
+                  )}
+                  title="Click any pixel in the source image to remove that color as background"
+                >
+                  <Pipette className="h-3.5 w-3.5" />
+                  {eyedropperMode ? 'Cancel pick' : 'Pick bg color'}
+                </button>
+                <span aria-hidden="true" className="mx-0.5 hidden h-4 w-px bg-line-strong/70 sm:inline-block" />
+                <button
+                  type="button"
+                  onClick={handleFitToCrop}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-transparent bg-white/80 px-2.5 text-[11.5px] font-semibold text-ink transition hover:border-line hover:bg-white cursor-pointer"
+                  title="Stretch current columns & rows evenly across the crop"
+                >
+                  <Grid3x3 className="h-3.5 w-3.5 text-ink-soft" />
+                  Fit cells
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetCrop}
+                  disabled={crop.x === 0 && crop.y === 0 && crop.width === source.width && crop.height === source.height}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-transparent bg-white/80 px-2.5 text-[11.5px] font-semibold text-ink transition hover:border-line hover:bg-white disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  title="Reset crop to full image"
+                >
+                  <Crop className="h-3.5 w-3.5 text-ink-soft" />
+                  Reset crop
+                </button>
+
+                <div className="ml-auto flex items-center gap-1.5">
+                  {sourceZoom > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !panMode;
+                        setPanMode(next);
+                        if (next) {
+                          setBoxMode(false);
+                          setEyedropperMode(false);
+                          setEyedropperHover(null);
+                        }
+                      }}
+                      aria-pressed={panMode}
+                      className={cn(
+                        'inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition cursor-pointer',
+                        panMode
+                          ? 'border-teal bg-teal text-white shadow-[0_1px_2px_rgba(34,115,108,0.28)]'
+                          : 'border-line bg-white/85 text-ink-soft hover:text-ink hover:bg-white',
+                      )}
+                      title="Pan zoomed source image (or hold Space / middle-drag)"
+                    >
+                      <Hand className="h-3.5 w-3.5" />
+                      Pan
+                    </button>
+                  )}
+                  <div className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-line bg-white/85 px-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSourceZoom((z) => {
+                          const next = Math.max(1, Math.round((z === 1.5 ? 1 : z > 2 ? z - 1 : z - 0.5) * 10) / 10);
+                          if (next <= 1) setPanMode(false);
+                          return next;
+                        });
+                      }}
+                      disabled={sourceZoom <= 1}
+                      className="flex h-5 w-5 items-center justify-center rounded text-ink-soft transition hover:bg-paper hover:text-ink disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                      aria-label="Zoom out source image"
+                    >
+                      <ZoomOut className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSourceZoom(1);
+                        setPanMode(false);
+                      }}
+                      className="min-w-[38px] rounded px-1 text-[10.5px] font-semibold text-ink tabular-nums hover:bg-paper cursor-pointer"
+                      title="Reset zoom to fit"
+                    >
+                      {sourceZoom === 1 ? 'Fit' : `${Math.round(sourceZoom * 100)}%`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSourceZoom((z) => Math.min(6, Math.round((z < 2 ? z + 0.5 : z + 1) * 10) / 10))}
+                      disabled={sourceZoom >= 6}
+                      className="flex h-5 w-5 items-center justify-center rounded text-ink-soft transition hover:bg-paper hover:text-ink disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                      aria-label="Zoom in source image"
+                    >
+                      <ZoomIn className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div
+                className={cn(
+                  'flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11px]',
+                  eyedropperMode || panMode
+                    ? 'border border-teal/30 bg-teal-soft/45 text-teal-dark'
+                    : boxMode
+                      ? 'border border-amber-400/50 bg-amber-50/90 text-amber-950'
+                      : 'bg-paper/45 text-ink-soft',
+                )}
+              >
+                <span className="flex items-center gap-1.5">
+                  <Wand2 className={cn('h-3.5 w-3.5 shrink-0', boxMode ? 'text-amber-600' : 'text-teal')} />
+                  {eyedropperMode
+                    ? 'Click any background pixel on the source image to set it as empty · Esc cancels'
+                    : boxMode
+                      ? `Drag a box over ${boxCols}×${boxRows} cells to measure grid spacing · Esc cancels`
+                      : panMode
+                        ? 'Drag anywhere on the source image to scroll · Esc exits pan mode'
+                        : calibratedBox
+                          ? `Ref ${Math.round(calibratedBox.width)}×${Math.round(calibratedBox.height)} px = ${boxCols}×${boxRows} cells${boxWasSnapped ? ` → snapped ${round2(grid.cellWidth)}×${round2(grid.cellHeight)} px/cell` : ''} → ${grid.cols}×${grid.rows} grid · drag amber handles to fine-tune`
+                          : 'Drag crop handles to frame · Shift-drag draws new crop · ⌘/Ctrl+wheel zooms'}
+                </span>
+                {(eyedropperMode || boxMode || panMode) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEyedropperMode(false);
+                      setEyedropperHover(null);
+                      setBoxMode(false);
+                      setPanMode(false);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md border border-black/15 bg-white px-2 py-0.5 text-[10.5px] font-semibold text-ink transition hover:bg-paper cursor-pointer"
+                  >
+                    <X className="h-3 w-3" />
+                    Done
+                  </button>
+                )}
               </div>
             </div>
 
@@ -2142,7 +2410,6 @@ export function ImageImportStudio({
                                   : resultFitWidth
                                     ? `${resultFitWidth * resultZoom}px`
                                     : `${resultZoom * 100}%`,
-                              imageRendering: resultZoom >= 2 ? 'pixelated' : 'auto',
                             }
                           : undefined
                       }
@@ -2158,72 +2425,19 @@ export function ImageImportStudio({
               )}
             </div>
             {zeroStitches && (
-              <p className="rounded-xl border border-butter bg-butter-soft/70 px-3 py-2 text-[11.5px] font-medium text-ink">
-                Every cell came out empty. If the background removal swallowed the artwork, try a tighter tolerance, a different background color, or
-                “Keep background”.
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-butter bg-butter-soft/75 px-3 py-2 text-[11.5px] text-ink">
+                <span className="font-medium">
+                  Every cell came out empty. If background removal swallowed the artwork, try a tighter tolerance or “Keep background”.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setBackgroundMode('keep')}
+                  className="rounded-lg border border-ink/20 bg-white px-2.5 py-1 text-[11px] font-semibold text-ink transition hover:border-ink cursor-pointer"
+                >
+                  Keep background
+                </button>
+              </div>
             )}
-            <div className="flex flex-wrap items-center gap-2">
-              <button type="button" onClick={handleAutoDetect} className="btn btn-dark px-3 py-1.5 text-[12px]" title="Automatically detect grid lines and stitch count">
-                <ScanSearch className="h-3.5 w-3.5" />
-                Auto-detect grid
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !boxMode;
-                  setBoxMode(next);
-                  setEyedropperMode(false);
-                  setHoverPoint(null);
-                  if (next) setLoupeHidden(false);
-                }}
-                aria-pressed={boxMode}
-                className={cn(
-                  'btn px-3 py-1.5 text-[12px]',
-                  boxMode ? 'border-amber-500 bg-amber-500 text-white hover:bg-amber-600' : 'btn-outline',
-                )}
-                title="Drag a box spanning several cells, then enter how many columns and rows it covers to calibrate the grid"
-              >
-                <Grid3x3 className="h-3.5 w-3.5" />
-                {boxMode ? 'Cancel box' : 'Measure area'}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !eyedropperMode;
-                  setEyedropperMode(next);
-                  setEyedropperHover(null);
-                  if (next) setBoxMode(false);
-                }}
-                aria-pressed={eyedropperMode}
-                className={cn(
-                  'btn px-3 py-1.5 text-[12px]',
-                  eyedropperMode ? 'border-teal bg-teal text-white hover:bg-teal-dark' : 'btn-outline',
-                )}
-                title="Click any pixel in the source image to remove that color as background"
-              >
-                <Pipette className="h-3.5 w-3.5" />
-                {eyedropperMode ? 'Cancel pick' : 'Pick bg color'}
-              </button>
-              <button type="button" onClick={handleFitToCrop} className="btn btn-outline px-3 py-1.5 text-[12px]" title="Stretch current columns & rows evenly across the crop">
-                <Grid3x3 className="h-3.5 w-3.5" />
-                Fit cells to crop
-              </button>
-              <button type="button" onClick={handleResetCrop} className="btn btn-outline px-3 py-1.5 text-[12px]" title="Reset crop to full image">
-                <Crop className="h-3.5 w-3.5" />
-                Reset crop
-              </button>
-              <span className="ml-auto hidden items-center gap-1.5 text-[11px] text-ink-soft sm:inline-flex">
-                <Wand2 className="h-3.5 w-3.5 text-teal" />
-                {eyedropperMode
-                  ? 'Click any background pixel on the source image to set it as empty · Esc cancels'
-                  : boxMode
-                    ? `Drag a box over ${boxCols}×${boxRows} cells — or measure a larger area and enter its grid count below`
-                    : calibratedBox
-                      ? `Ref ${Math.round(calibratedBox.width)}×${Math.round(calibratedBox.height)} px = ${boxCols}×${boxRows} cells${boxWasSnapped ? ` → snapped ${round2(grid.cellWidth)}×${round2(grid.cellHeight)} px/cell` : ''} → ${grid.cols}×${grid.rows} grid · drag amber box/handles to adjust`
-                      : 'Drag to crop · drag inside to move · handles resize · Shift-drag redraws'}
-              </span>
-            </div>
             {boxMode && (
               <div className="flex flex-wrap items-end gap-3 rounded-xl border border-amber-400/60 bg-amber-50/90 px-3 py-2.5">
                 <div className="min-w-[170px] flex-1">
@@ -2759,7 +2973,7 @@ export function ImageImportStudio({
                       <div
                         key={`${color.id}-${i}`}
                         className={cn(
-                          'flex flex-col gap-1.5 rounded-xl border border-line bg-white/70 px-2 py-1.5',
+                          'flex flex-col gap-1.5 rounded-xl border border-line bg-white/80 px-2.5 py-2 transition-[border-color,background-color] hover:border-line-strong hover:bg-white',
                           count === 0 && 'opacity-65',
                         )}
                       >
@@ -2781,7 +2995,7 @@ export function ImageImportStudio({
                             value={mergeTo}
                             onChange={(e) => setMergeTargets((prev) => ({ ...prev, [hexKey]: e.target.value }))}
                             disabled={otherColors.length === 0}
-                            className="min-w-0 flex-1 rounded-md border border-line bg-white px-1.5 py-1 text-[10px] font-semibold text-ink-soft outline-none focus:border-teal disabled:opacity-40"
+                            className="h-7 min-w-0 flex-1 rounded-lg border border-line bg-white px-1.5 text-[10px] font-semibold text-ink-soft outline-none focus:border-teal disabled:opacity-40"
                             aria-label={`Merge ${color.name} into another color`}
                           >
                             <option value="">Merge into…</option>
@@ -2795,17 +3009,18 @@ export function ImageImportStudio({
                             type="button"
                             disabled={!mergeTo}
                             onClick={() => mergePaletteColor(hexKey, mergeTo)}
-                            className="rounded-md border border-line bg-white px-1.5 py-1 text-[10px] font-semibold text-ink-soft transition hover:border-teal/50 hover:text-teal-dark disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                            className="h-7 rounded-lg border border-line bg-white px-2 text-[10.5px] font-semibold text-ink-soft transition hover:border-teal/50 hover:text-teal-dark disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
                           >
                             Merge
                           </button>
                           <button
                             type="button"
                             onClick={() => deletePaletteColor(hexKey)}
-                            className="rounded-md border border-line bg-white px-1.5 py-1 text-[10px] font-semibold text-ink-soft transition hover:border-coral/50 hover:bg-coral-soft hover:text-coral-dark cursor-pointer"
+                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-line bg-white text-ink-soft transition hover:border-coral/50 hover:bg-coral-soft hover:text-coral-dark cursor-pointer"
                             title="Remove this color and clear its cells"
+                            aria-label={`Delete ${color.name}`}
                           >
-                            Delete
+                            <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
                       </div>
@@ -2826,7 +3041,12 @@ export function ImageImportStudio({
           <p className="mt-4 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">{shownError}</p>
         )}
 
-        <div className="mt-auto pt-6">
+        <div
+          className={cn(
+            'mt-auto pt-4',
+            source && 'sticky bottom-0 z-10 -mx-5 border-t border-line bg-cream/95 px-5 pt-3.5 pb-1 backdrop-blur-sm sm:-mx-7 sm:px-7',
+          )}
+        >
           <div className="flex items-center gap-2">
             {onCancel && (
               <button type="button" onClick={onCancel} className="btn btn-outline px-4 py-2.5 text-[13px]">
@@ -2844,9 +3064,9 @@ export function ImageImportStudio({
               <ArrowRight className="h-4 w-4" strokeWidth={2.4} />
             </button>
           </div>
-          <p className="mt-3 text-center text-[11px] leading-relaxed text-ink-soft/80">
+          <p className="mt-2.5 text-center text-[11px] leading-relaxed text-ink-soft/80">
             {source
-              ? 'The quantized grid preview above is exactly what gets saved · rows & columns are 1-based in the editor'
+              ? 'The quantized grid preview above is what gets saved · rows & columns are 1-based in the editor'
               : 'Adjustable grid overlay · cell sampling · palette detection · background to empty cells'}
           </p>
         </div>
