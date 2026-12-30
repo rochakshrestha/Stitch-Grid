@@ -4,11 +4,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   ArrowLeft,
+  Bot,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Copy,
+  ExternalLink,
   KeyRound,
   Laptop,
   Loader2,
@@ -23,13 +25,15 @@ import {
   User,
 } from 'lucide-react';
 import { Brand } from '@/components/Brand';
+import { REST_ENDPOINTS } from '@/components/LandingHomeView';
+import { MCP_TOOL_COUNT, McpSetup, ToolChips } from '@/components/McpSetup';
 import { api, type ApiKeyActivity, type AuthMe } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { cn, copyText, relativeTime } from '@/lib/utils';
 
-type SectionId = 'profile' | 'trash' | 'password' | 'keys' | 'clients' | 'status';
+type SectionId = 'profile' | 'agents' | 'trash' | 'password' | 'keys' | 'clients' | 'status';
 
-const VALID_SECTIONS: readonly SectionId[] = ['profile', 'trash', 'password', 'keys', 'clients', 'status'];
+const VALID_SECTIONS: readonly SectionId[] = ['profile', 'agents', 'trash', 'password', 'keys', 'clients', 'status'];
 
 const KEY_SCOPES = ['read', 'write', 'delete', 'ai', 'plugins'] as const;
 const SCOPE_LABELS: Record<(typeof KEY_SCOPES)[number], string> = {
@@ -352,6 +356,7 @@ function ProfilePage() {
 
   const sections: Array<{ id: SectionId; label: string; icon: typeof User; count?: number }> = [
     { id: 'profile', label: 'Profile & account', icon: User },
+    { id: 'agents', label: 'Agents & MCP', icon: Bot, count: MCP_TOOL_COUNT },
     { id: 'trash', label: 'Trash', icon: Trash2, count: trashCount },
     ...(authEnabled
       ? ([
@@ -682,6 +687,21 @@ function ProfilePage() {
                 <section className="card p-5 sm:p-6">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
+                      <h2 className="font-display text-lg font-semibold text-ink">Agents &amp; MCP setup</h2>
+                      <p className="mt-0.5 text-xs text-ink-soft tabular-nums">
+                        Connect Claude Desktop, Claude Code, Cursor, or REST clients using {MCP_TOOL_COUNT} MCP tools.
+                      </p>
+                    </div>
+                    <button type="button" onClick={() => setSection('agents')} className="btn btn-outline px-3 py-1.5 text-xs">
+                      <Bot className="h-3.5 w-3.5" />
+                      Open MCP setup
+                    </button>
+                  </div>
+                </section>
+
+                <section className="card p-5 sm:p-6">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
                       <h2 className="font-display text-lg font-semibold text-ink">Trash &amp; recovery</h2>
                       <p className="mt-0.5 text-xs text-ink-soft tabular-nums">
                         {trashCount === 0
@@ -696,6 +716,86 @@ function ProfilePage() {
                   </div>
                 </section>
               </>
+            )}
+
+            {activeSection === 'agents' && (
+              <div className="space-y-6">
+                <section className="card p-5 sm:p-6">
+                  <div className="flex flex-wrap items-start justify-between gap-4 border-b border-line pb-4">
+                    <div>
+                      <h2 className="font-display text-xl font-semibold text-ink">Agents &amp; MCP</h2>
+                      <p className="mt-1 text-xs text-ink-soft">
+                        Connect AI agents to your StitchGrid studio over Streamable HTTP ({mcpEndpoint}), stdio MCP, or the REST API.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <a href="/llms.txt" target="_blank" rel="noreferrer" className="btn btn-outline px-3 py-1.5 text-xs">
+                        <Bot className="h-3.5 w-3.5" />
+                        /llms.txt
+                        <ExternalLink className="h-3 w-3 opacity-70" />
+                      </a>
+                      <a href="/docs" target="_blank" rel="noreferrer" className="btn btn-dark px-3 py-1.5 text-xs">
+                        API docs
+                        <ExternalLink className="h-3 w-3 opacity-80" />
+                      </a>
+                    </div>
+                  </div>
+
+                  {authEnabled && (
+                    <div className="mt-4 flex flex-wrap items-center gap-2 text-xs">
+                      <button type="button" onClick={() => setSection('keys')} className="btn btn-outline px-3 py-1.5 text-xs">
+                        <KeyRound className="h-3.5 w-3.5" />
+                        API keys ({keysCount})
+                      </button>
+                      <button type="button" onClick={() => setSection('clients')} className="btn btn-outline px-3 py-1.5 text-xs">
+                        <Laptop className="h-3.5 w-3.5" />
+                        Connected clients ({clientsCount})
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="mt-5">
+                    <McpSetup isAuthenticated={true} />
+                  </div>
+                </section>
+
+                <section className="card p-5 sm:p-6">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <h3 className="font-display text-lg font-semibold text-ink">
+                      MCP tools ({MCP_TOOL_COUNT})
+                    </h3>
+                    <span className="text-xs text-ink-soft">Charts, garments, projects &amp; drafts</span>
+                  </div>
+                  <ToolChips />
+                </section>
+
+                <section className="card p-5 sm:p-6">
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <h3 className="font-display text-lg font-semibold text-ink">Key REST endpoints</h3>
+                    <a href="/docs" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-semibold text-teal-dark hover:underline">
+                      OpenAPI reference <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                  <ul className="grid grid-cols-1 gap-x-6 gap-y-2 font-mono text-[12px] text-ink sm:grid-cols-2">
+                    {REST_ENDPOINTS.map(([method, path]) => (
+                      <li key={`${method} ${path}`} className="flex min-w-0 items-center gap-2 rounded-lg border border-line/70 bg-white px-2.5 py-1.5">
+                        <span
+                          className={cn(
+                            'inline-block w-11 shrink-0 rounded px-1 py-0.5 text-center text-[10px] font-bold',
+                            method === 'GET' && 'bg-teal-soft text-teal-dark',
+                            method === 'POST' && 'bg-coral-soft text-coral-dark',
+                            method === 'PATCH' && 'bg-butter-soft text-[#7c5506]',
+                            method === 'DELETE' && 'bg-paper text-ink-soft',
+                          )}
+                        >
+                          {method}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">{path}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              </div>
             )}
 
             {activeSection === 'trash' && (

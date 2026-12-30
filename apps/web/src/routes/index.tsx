@@ -3,10 +3,10 @@ import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
+  Bot,
   Copy,
   ExternalLink,
   Grid3x3,
-  Home,
   Layers,
   Loader2,
   LogOut,
@@ -257,9 +257,8 @@ function HomePage() {
             <Link to="/features" className="whitespace-nowrap shrink-0 transition hover:text-teal-dark">
               Features
             </Link>
-            <Link to="/" search={{ view: 'home' }} className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition hover:text-ink">
-              <Home className="h-3.5 w-3.5 opacity-75" />
-              Homepage
+            <Link to="/profile" search={{ section: 'agents' }} className="whitespace-nowrap shrink-0 transition hover:text-ink">
+              Agents &amp; MCP
             </Link>
           </nav>
 
@@ -344,8 +343,8 @@ function HomePage() {
               <Link to="/features" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 text-teal-dark transition hover:bg-teal-soft">
                 Features
               </Link>
-              <Link to="/" search={{ view: 'home' }} onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
-                Homepage
+              <Link to="/profile" search={{ section: 'agents' }} onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
+                Agents &amp; MCP
               </Link>
               <Link to="/profile" search={{ section: 'trash' }} onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 text-ink-soft transition hover:bg-paper">
                 Trash
@@ -423,9 +422,9 @@ function HomePage() {
                 <Trash2 className="h-3.5 w-3.5" />
                 Trash
               </Link>
-              <Link to="/" search={{ view: 'home' }} className="btn btn-outline px-3 py-2 text-xs">
-                <Home className="h-3.5 w-3.5" />
-                Overview &amp; MCP
+              <Link to="/profile" search={{ section: 'agents' }} className="btn btn-outline px-3 py-2 text-xs">
+                <Bot className="h-3.5 w-3.5" />
+                Agents &amp; MCP
               </Link>
             </div>
           </div>
@@ -719,7 +718,8 @@ function HomePage() {
                 <a href="#new" className="btn btn-primary">
                   Create a chart
                 </a>
-                <Link to="/" search={{ view: 'home' }} className="btn btn-outline">
+                <Link to="/profile" search={{ section: 'agents' }} className="btn btn-outline">
+                  <Bot className="h-4 w-4" />
                   Agent setup
                 </Link>
               </div>
@@ -841,8 +841,8 @@ function HomePage() {
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-2 px-4 py-6 text-center text-xs text-ink-soft sm:flex-row sm:px-5 sm:py-7 sm:text-left">
           <span>StitchGrid — local-first pattern &amp; garment studio.</span>
           <div className="flex flex-wrap items-center justify-center gap-3">
-            <Link to="/" search={{ view: 'home' }} className="transition hover:text-ink">
-              Homepage &amp; MCP
+            <Link to="/profile" search={{ section: 'agents' }} className="transition hover:text-ink">
+              Agents &amp; MCP
             </Link>
             <span aria-hidden="true">·</span>
             <Link to="/features" className="transition hover:text-ink">

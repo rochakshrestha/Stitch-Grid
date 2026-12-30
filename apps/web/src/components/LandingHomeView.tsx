@@ -38,7 +38,7 @@ export interface LandingHomeViewProps {
   userName?: string | null;
 }
 
-const REST_ENDPOINTS: Array<[method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string]> = [
+export const REST_ENDPOINTS: Array<[method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string]> = [
   ['GET', '/api/charts'],
   ['POST', '/api/charts'],
   ['POST', '/api/charts/import'],
