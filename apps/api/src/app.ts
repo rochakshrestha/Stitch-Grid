@@ -817,11 +817,13 @@ export function createApi(opts: ApiOptions = {}) {
               return { error: 'A valid invite code is required to register.' };
             }
           }
-          const user = await auth.registerUser(db, body);
-          const session = auth.createSession(db, user.id, { ttlDays: sessionTtlDays });
-          set.headers['set-cookie'] = auth.sessionCookie(session.token, cookieOptsFor(request));
+          await auth.registerUserOrIgnore(db, body);
           set.status = 201;
-          return { user, expiresAt: session.expiresAt };
+          // Same response for new and existing accounts so registration cannot enumerate emails.
+          return {
+            ok: true,
+            message: 'Registration received. If that email can be registered, sign in with your password now.',
+          };
         } catch (err) {
           return handleError(set, err);
         }
@@ -833,7 +835,7 @@ export function createApi(opts: ApiOptions = {}) {
           name: t.Optional(t.String({ description: 'Optional display name' })),
           inviteCode: t.Optional(t.String({ description: 'Required when STITCHGRID_INVITE_CODE is configured' })),
         }),
-        detail: { tags: ['Auth'], summary: 'Create a local account and start a session' },
+        detail: { tags: ['Auth'], summary: 'Create a local account (generic response; sign in afterwards)' },
       },
     )
     .post(

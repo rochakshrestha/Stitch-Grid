@@ -391,7 +391,7 @@ export const api = {
   login: (input: { email: string; password: string }) =>
     request<{ user: AuthUser; expiresAt: string }>('/auth/login', withJson('POST', input)),
   register: (input: { email: string; password: string; name?: string; inviteCode?: string }) =>
-    request<{ user: AuthUser; expiresAt: string }>('/auth/register', withJson('POST', input)),
+    request<{ ok: true; message: string }>('/auth/register', withJson('POST', input)),
   logout: () => request<{ ok: true }>('/auth/logout', { method: 'POST' }),
   updateProfile: (input: { name?: string | null }) =>
     request<{ user: AuthUser }>('/auth/me', withJson('PATCH', input)),

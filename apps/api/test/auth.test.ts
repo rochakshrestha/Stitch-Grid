@@ -35,7 +35,9 @@ function setCookie(res: { headers: Headers }): string {
 async function register(email: string, password = 'correct-horse', name = 'Test User') {
   const res = await call('POST', '/api/auth/register', { email, password, name });
   expect(res.status).toBe(201);
-  return { user: res.json.user, cookie: setCookie(res), res };
+  const login = await call('POST', '/api/auth/login', { email, password });
+  expect(login.status).toBe(200);
+  return { user: login.json.user, cookie: setCookie(login), res, login };
 }
 
 beforeAll(() => {
@@ -67,7 +69,7 @@ describe('auth gating', () => {
     expect(keys.status).toBe(401);
   });
 
-  test('register validates input, creates a session and sets a secure cookie', async () => {
+  test('register validates input, returns a generic response, and login sets a secure cookie', async () => {
     expect((await call('POST', '/api/auth/register', { email: 'not-an-email', password: 'password123' })).status).toBe(400);
     expect((await call('POST', '/api/auth/register', { email: 'short@example.com', password: 'short' })).status).toBe(400);
 
@@ -77,24 +79,33 @@ describe('auth gating', () => {
       name: 'Alice',
     });
     expect(res.status).toBe(201);
-    expect(res.json.user.email).toBe('alice@example.com');
-    expect(res.json.user.name).toBe('Alice');
-    expect(res.json.user.passwordHash).toBeUndefined();
-    expect(res.json.expiresAt).toBeTruthy();
-    const rawCookie = res.headers.get('set-cookie') ?? '';
+    expect(res.json.ok).toBe(true);
+    expect(typeof res.json.message).toBe('string');
+    expect(res.headers.get('set-cookie')).toBeNull();
+
+    const login = await call('POST', '/api/auth/login', { email: 'alice@example.com', password: 'correct-horse' });
+    expect(login.status).toBe(200);
+    expect(login.json.user.email).toBe('alice@example.com');
+    expect(login.json.user.name).toBe('Alice');
+    expect(login.json.user.passwordHash).toBeUndefined();
+    expect(login.json.expiresAt).toBeTruthy();
+    const rawCookie = login.headers.get('set-cookie') ?? '';
     expect(rawCookie).toContain('sg_session=');
     expect(rawCookie).toContain('HttpOnly');
     expect(rawCookie).toContain('SameSite=Lax');
     expect(rawCookie).toContain('Max-Age=604800');
     expect(rawCookie).not.toContain('Secure');
 
-    const cookie = setCookie(res);
+    const cookie = setCookie(login);
     const me = await call('GET', '/api/auth/me', undefined, { cookie });
     expect(me.json.user.email).toBe('alice@example.com');
     expect(me.json.authEnabled).toBe(true);
 
     const dup = await call('POST', '/api/auth/register', { email: 'alice@example.com', password: 'another-password' });
-    expect(dup.status).toBe(409);
+    expect(dup.status).toBe(201);
+    expect(dup.json).toEqual(res.json);
+    expect(dup.headers.get('set-cookie')).toBeNull();
+    expect((await call('POST', '/api/auth/login', { email: 'alice@example.com', password: 'another-password' })).status).toBe(401);
   });
 
   test('login, logout and expired/invalid sessions', async () => {
@@ -234,7 +245,10 @@ describe('API key hardening', () => {
   type CallRes = { status: number; json: any; headers: Headers };
   async function registerUser(email: string) {
     const res = await call('POST', '/api/auth/register', { email, password: 'correct-horse', name: 'Key User' });
-    return setCookie(res);
+    expect(res.status).toBe(201);
+    const login = await call('POST', '/api/auth/login', { email, password: 'correct-horse' });
+    expect(login.status).toBe(200);
+    return setCookie(login);
   }
   async function req(
     method: string,
@@ -364,14 +378,21 @@ describe('API key hardening', () => {
   test('API key rate limiting returns 429', async () => {
     const limited = createApi({ dbPath: ':memory:', serveWeb: false, cookieSecure: false, apiKeyRatePerMinute: 2 });
     try {
-      const reg = await limited.app.handle(
+      await limited.app.handle(
         new Request('http://localhost/api/auth/register', {
           method: 'POST',
           headers: { 'content-type': 'application/json', 'x-requested-with': 'StitchGrid' },
           body: JSON.stringify({ email: 'ratekey@example.com', password: 'correct-horse' }),
         }),
       );
-      const cookie = (reg.headers.get('set-cookie') ?? '').split(';')[0]!;
+      const login = await limited.app.handle(
+        new Request('http://localhost/api/auth/login', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-requested-with': 'StitchGrid' },
+          body: JSON.stringify({ email: 'ratekey@example.com', password: 'correct-horse' }),
+        }),
+      );
+      const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0]!;
       const created = await limited.app.handle(
         new Request('http://localhost/api/auth/api-keys', {
           method: 'POST',
@@ -395,14 +416,21 @@ describe('API key hardening', () => {
 
 describe('device pairing flow, connected clients and chart-scoped keys', () => {
   async function reg(email: string): Promise<string> {
-    const res = await api.app.handle(
+    await api.app.handle(
       new Request('http://localhost/api/auth/register', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-requested-with': 'StitchGrid' },
         body: JSON.stringify({ email, password: 'correct-horse', name: 'Pair User' }),
       }),
     );
-    return (res.headers.get('set-cookie') ?? '').split(';')[0]!;
+    const login = await api.app.handle(
+      new Request('http://localhost/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-requested-with': 'StitchGrid' },
+        body: JSON.stringify({ email, password: 'correct-horse' }),
+      }),
+    );
+    return (login.headers.get('set-cookie') ?? '').split(';')[0]!;
   }
   async function req(
     method: string,

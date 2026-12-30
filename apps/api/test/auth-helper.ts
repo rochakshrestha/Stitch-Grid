@@ -23,9 +23,20 @@ export async function cookieForNewUser(
     const body = await res.text();
     throw new Error(`Failed to register test user (${res.status}): ${body}`);
   }
-  const setCookie = res.headers.get('set-cookie');
+  const login = await api.app.handle(
+    new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-requested-with': 'StitchGrid' },
+      body: JSON.stringify({ email, password }),
+    }),
+  );
+  if (!login.ok) {
+    const body = await login.text();
+    throw new Error(`Failed to log in test user (${login.status}): ${body}`);
+  }
+  const setCookie = login.headers.get('set-cookie');
   if (!setCookie) {
-    throw new Error('Registration response did not include a set-cookie header.');
+    throw new Error('Login response did not include a set-cookie header.');
   }
   return setCookie.split(';')[0]!.trim();
 }

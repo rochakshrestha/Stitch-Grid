@@ -131,15 +131,22 @@ export function AuthGate({
 
     setSubmitting(true);
     try {
-      const res =
-        activeMode === 'register'
-          ? await api.register({
-              email: trimmedEmail,
-              password,
-              name: name.trim() || undefined,
-              ...(inviteRequired ? { inviteCode: inviteCode.trim() } : {}),
-            })
-          : await api.login({ email: trimmedEmail, password });
+      if (activeMode === 'register') {
+        const result = await api.register({
+          email: trimmedEmail,
+          password,
+          name: name.trim() || undefined,
+          ...(inviteRequired ? { inviteCode: inviteCode.trim() } : {}),
+        });
+        setMode('login');
+        setPassword('');
+        setConfirmPassword('');
+        setInviteCode('');
+        setError(null);
+        setNotice(result.message);
+        return;
+      }
+      const res = await api.login({ email: trimmedEmail, password });
       onAuthenticated(res.user);
     } catch (err) {
       setError((err as Error)?.message || 'Unable to sign in. Please try again.');

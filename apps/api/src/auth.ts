@@ -242,6 +242,41 @@ export async function registerUser(
 }
 
 /**
+ * Register an account without revealing whether the email was already registered.
+ * Always performs the password hash so existing/new account latency is comparable.
+ */
+export async function registerUserOrIgnore(
+  db: AppDb,
+  input: { email: string; password: string; name?: string },
+): Promise<{ created: boolean }> {
+  const email = normalizeEmail(input.email);
+  const password = String(input.password ?? '');
+  if (password.length < 8) {
+    throw new AuthError('Password must be at least 8 characters long.', 400);
+  }
+  const existing = db.select({ id: users.id }).from(users).where(eq(users.email, email)).get();
+  const passwordHash = await Bun.password.hash(password, { algorithm: 'bcrypt', cost: 10 });
+  if (existing) return { created: false };
+  const now = new Date().toISOString();
+  const row = {
+    id: randomId('usr'),
+    email,
+    name: input.name?.trim().slice(0, 80) || null,
+    passwordHash,
+    createdAt: now,
+    updatedAt: now,
+  };
+  let created = false;
+  db.transaction((tx) => {
+    const again = tx.select({ id: users.id }).from(users).where(eq(users.email, email)).get();
+    if (again) return;
+    tx.insert(users).values(row).run();
+    created = true;
+  });
+  return { created };
+}
+
+/**
  * Optionally ensures a single bootstrap user exists from environment variables.
  * Never overwrites an existing account's password and silently skips invalid/placeholder values.
  */

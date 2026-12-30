@@ -38,7 +38,9 @@ async function call(api: Api, method: string, path: string, opts: CallOptions = 
 async function register(api: Api, email: string, password = 'correct-horse') {
   const res = await call(api, 'POST', '/api/auth/register', { body: { email, password, name: 'Security Test' } });
   expect(res.status).toBe(201);
-  return (res.headers.get('set-cookie') ?? '').split(';')[0]!;
+  const login = await call(api, 'POST', '/api/auth/login', { body: { email, password } });
+  expect(login.status).toBe(200);
+  return (login.headers.get('set-cookie') ?? '').split(';')[0]!;
 }
 
 let api: Api;
@@ -103,9 +105,29 @@ describe('security hardening', () => {
       expect((await call(invited, 'POST', '/api/auth/register', { body: { ...body, inviteCode: 's3cret-invite' } })).status).toBe(201);
       const me = await call(invited, 'GET', '/api/auth/me');
       expect(me.json.inviteRequired).toBe(true);
+      const login = await call(invited, 'POST', '/api/auth/login', { body });
+      expect(login.status).toBe(200);
     } finally {
       invited.sqlite.close();
     }
+  });
+
+  test('registration response is identical for new and existing emails', async () => {
+    const email = 'enumeration@example.com';
+    const first = await call(api, 'POST', '/api/auth/register', {
+      body: { email, password: 'correct-horse', name: 'First' },
+    });
+    const second = await call(api, 'POST', '/api/auth/register', {
+      body: { email, password: 'different-password', name: 'Second' },
+    });
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(201);
+    expect(second.json).toEqual(first.json);
+    expect(first.headers.get('set-cookie')).toBeNull();
+    expect(second.headers.get('set-cookie')).toBeNull();
+    // The original account/password remains unchanged.
+    expect((await call(api, 'POST', '/api/auth/login', { body: { email, password: 'correct-horse' } })).status).toBe(200);
+    expect((await call(api, 'POST', '/api/auth/login', { body: { email, password: 'different-password' } })).status).toBe(401);
   });
 
   test('chart import requires authentication before analysis', async () => {
