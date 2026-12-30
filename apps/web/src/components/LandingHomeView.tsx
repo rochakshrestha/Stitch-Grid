@@ -21,7 +21,10 @@ import {
 import { Brand } from '@/components/Brand';
 import { MCP_TOOL_COUNT, McpSetup, ToolChips } from '@/components/McpSetup';
 import { PixelBirdArt } from '@/components/PixelBirdArt';
+import { REST_ENDPOINTS } from '@/lib/restEndpoints';
 import { cn } from '@/lib/utils';
+
+export { REST_ENDPOINTS };
 
 export interface LandingHomeViewProps {
   /** 'public' when rendered before sign-in; 'authenticated' when opened from the logged-in workspace. */
@@ -37,31 +40,6 @@ export interface LandingHomeViewProps {
   /** Optional display name for signed-in users. */
   userName?: string | null;
 }
-
-export const REST_ENDPOINTS: Array<[method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string]> = [
-  ['GET', '/api/charts'],
-  ['POST', '/api/charts'],
-  ['POST', '/api/charts/import'],
-  ['POST', '/api/charts/qr'],
-  ['POST', '/api/import/image'],
-  ['POST', '/api/charts/:id/ops'],
-  ['GET', '/api/charts/:id/render'],
-  ['GET', '/api/charts/:id/instructions'],
-  ['GET', '/api/charts/:id/check'],
-  ['GET', '/api/charts/:id/versions'],
-  ['POST', '/api/charts/:id/restore/:version'],
-  ['GET', '/api/garments'],
-  ['POST', '/api/garments'],
-  ['POST', '/api/garment-studio/fit'],
-  ['POST', '/api/garment-studio/ai-fit'],
-  ['GET', '/api/projects'],
-  ['POST', '/api/projects'],
-  ['POST', '/api/projects/:id/ops'],
-  ['GET', '/api/charts/:id/drafts'],
-  ['POST', '/api/drafts/:id/merge'],
-  ['GET', '/api/trash'],
-  ['GET', '/docs'],
-];
 
 const RELEASE_HIGHLIGHTS = [
   {

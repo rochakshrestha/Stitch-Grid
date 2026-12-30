@@ -1,12 +1,15 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import { Outlet, createRootRoute } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { AuthContext } from '@/lib/auth';
 import { AuthGate } from '@/components/AuthGate';
-import { LandingHomeView } from '@/components/LandingHomeView';
 import { InstantTooltipProvider } from '@/components/InstantTooltip';
 import { api, type AuthMe, type AuthUser } from '@/lib/api';
+
+const LandingHomeView = lazy(() =>
+  import('@/components/LandingHomeView').then((m) => ({ default: m.LandingHomeView })),
+);
 
 export const Route = createRootRoute({
   component: RootLayout,
@@ -102,12 +105,23 @@ function RootLayout() {
   if (authEnabled && !meQuery.data?.user) {
     if (!showAuth) {
       return (
-        <LandingHomeView
-          mode="public"
-          onSignIn={() => setShowAuth(true)}
-          onNewGarment={() => setShowAuth(true)}
-          onNewChart={() => setShowAuth(true)}
-        />
+        <Suspense
+          fallback={
+            <div className="paper-dots flex min-h-screen items-center justify-center px-5">
+              <div className="inline-flex items-center gap-2 text-sm font-medium text-ink-soft">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Loading StitchGrid…
+              </div>
+            </div>
+          }
+        >
+          <LandingHomeView
+            mode="public"
+            onSignIn={() => setShowAuth(true)}
+            onNewGarment={() => setShowAuth(true)}
+            onNewChart={() => setShowAuth(true)}
+          />
+        </Suspense>
       );
     }
     return (

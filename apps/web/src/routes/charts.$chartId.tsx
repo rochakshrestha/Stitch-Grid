@@ -3210,12 +3210,16 @@ function EditorPage() {
               >
                 <FlipHorizontal2 className="h-3.5 w-3.5" />
                 <span className="hidden md:inline">Arrange</span>
-                <ChevronDown className="hidden h-3.5 w-3.5 opacity-70 md:inline" />
+                <ChevronDown className={cn('hidden h-3.5 w-3.5 opacity-70 transition-transform duration-200 md:inline', arrangeOpen && 'rotate-180')} />
               </button>
-              {arrangeOpen && (
-                <>
-                  <div className="fixed inset-0 z-30" onClick={() => setArrangeOpen(false)} />
-                  <div className="animate-pop fixed inset-x-2 top-16 z-40 mt-0 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:max-h-none sm:w-64">
+              <SpringPopover
+                open={arrangeOpen}
+                onClose={() => setArrangeOpen(false)}
+                placement="down"
+                role="menu"
+                aria-label="Arrange whole chart"
+                className="fixed inset-x-2 top-16 mt-0 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:max-h-none sm:w-64"
+              >
                     <div className="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Whole chart</div>
                     <ArrangeItem
                       icon={FlipHorizontal2}
@@ -3281,9 +3285,7 @@ function EditorPage() {
                     <div className="px-3 pt-1.5 pb-1 text-[10.5px] leading-relaxed text-ink-soft">
                       Rotation is anchored top-left and cell moves clip at the canvas edge — use Rows, columns &amp; canvas size… to make room.
                     </div>
-                  </div>
-                </>
-              )}
+                  </SpringPopover>
             </div>
 
             {/* Desktop secondary tools (progressive disclosure) */}
@@ -3327,13 +3329,14 @@ function EditorPage() {
               >
                 <MoreHorizontal className="h-4 w-4" />
               </button>
-              {moreOpen && (
-                <>
-                  <div className="fixed inset-0 z-30" onClick={() => setMoreOpen(false)} />
-                  <div
-                    role="menu"
-                    className="animate-pop fixed inset-x-2 top-16 z-40 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop"
-                  >
+              <SpringPopover
+                open={moreOpen}
+                onClose={() => setMoreOpen(false)}
+                placement="down"
+                role="menu"
+                aria-label="More actions"
+                className="fixed inset-x-2 top-16 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop"
+              >
                     <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Studio</div>
                     <ArrangeItem
                       icon={Search}
@@ -3534,9 +3537,7 @@ function EditorPage() {
                     >
                       <BookOpen className="h-4 w-4 shrink-0" /> Feature guide
                     </Link>
-                  </div>
-                </>
-              )}
+              </SpringPopover>
             </div>
 
             <Link
@@ -3564,12 +3565,16 @@ function EditorPage() {
               >
                 <Download className="h-3.5 w-3.5" />
                 <span className="hidden sm:inline">Export</span>
-                <ChevronDown className="hidden h-3.5 w-3.5 opacity-70 sm:inline" />
+                <ChevronDown className={cn('hidden h-3.5 w-3.5 opacity-70 transition-transform duration-200 sm:inline', exportOpen && 'rotate-180')} />
               </button>
-              {exportOpen && (
-                <>
-                  <div className="fixed inset-0 z-30" onClick={() => setExportOpen(false)} />
-                  <div className="animate-pop fixed inset-x-2 top-16 z-40 mt-0 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:max-h-none sm:w-72">
+              <SpringPopover
+                open={exportOpen}
+                onClose={() => setExportOpen(false)}
+                placement="down"
+                role="menu"
+                aria-label="Export chart"
+                className="fixed inset-x-2 top-16 mt-0 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:max-h-none sm:w-72"
+              >
                     <button
                       type="button"
                       onClick={() => {
@@ -3701,9 +3706,7 @@ function EditorPage() {
                     >
                       <Link2 className="h-4 w-4 shrink-0 text-ink-soft" /> Copy share link
                     </button>
-                  </div>
-                </>
-              )}
+              </SpringPopover>
             </div>
           </div>
         </div>

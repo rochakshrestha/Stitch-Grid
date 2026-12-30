@@ -26,6 +26,7 @@ import {
   type StoredMittenOptions,
   type StudioGarmentMode,
 } from '@/lib/garmentPrefs';
+import { isBackViewShift, normalizeBorShift } from '@/components/garment/WrapTubeDiagram';
 import { cn, contrastText } from '@/lib/utils';
 
 interface GarmentGridCanvasProps {
@@ -58,6 +59,8 @@ interface GarmentGridCanvasProps {
   onToggleSymbols?: () => void;
   loupeEnabled?: boolean;
   onToggleLoupe?: () => void;
+  dimBack?: boolean;
+  onToggleDimBack?: () => void;
   gridView?: GarmentGridViewPrefs;
 }
 
@@ -257,6 +260,8 @@ export function GarmentGridCanvas({
   onToggleSymbols,
   loupeEnabled: loupeEnabledProp,
   onToggleLoupe,
+  dimBack: dimBackProp,
+  onToggleDimBack,
   gridView: gridViewProp,
 }: GarmentGridCanvasProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -282,10 +287,15 @@ export function GarmentGridCanvas({
   const [internalShowGuides, setInternalShowGuides] = useState(true);
   const [internalShowSymbols, setInternalShowSymbols] = useState(false);
   const [internalLoupeEnabled, setInternalLoupeEnabled] = useState(false);
+  const [internalDimBack, setInternalDimBack] = useState(true);
+  const [isDraggingBor, setIsDraggingBor] = useState(false);
+  const [hoverZoneStrip, setHoverZoneStrip] = useState(false);
+  const borDragRef = useRef<{ startClientX: number; origShift: number } | null>(null);
   const [internalGridView] = useState<GarmentGridViewPrefs>(() => loadGarmentGridView());
   const showGuides = showGuidesProp ?? internalShowGuides;
   const showSymbols = showSymbolsProp ?? internalShowSymbols;
   const loupeEnabled = loupeEnabledProp ?? internalLoupeEnabled;
+  const dimBack = dimBackProp ?? internalDimBack;
   const gridView = gridViewProp ?? internalGridView;
   const toggleGuides = useCallback(() => {
     if (onToggleGuides) onToggleGuides();
@@ -299,6 +309,10 @@ export function GarmentGridCanvas({
     if (onToggleLoupe) onToggleLoupe();
     else setInternalLoupeEnabled((v) => !v);
   }, [onToggleLoupe]);
+  const toggleDimBack = useCallback(() => {
+    if (onToggleDimBack) onToggleDimBack();
+    else setInternalDimBack((v) => !v);
+  }, [onToggleDimBack]);
   const GUTTER_TOP = GUTTER_TOP_BASE + (gridView.showColTop ? COL_NUM_H : 0);
   const gutterLeft = gridView.showRowLeft ? GUTTER_LEFT : 0;
   const gutterRight = gridView.showRowRight ? GUTTER_RIGHT_SIZE : 0;
@@ -346,7 +360,7 @@ export function GarmentGridCanvas({
   } | null>(null);
 
   const { grid, doc, owner } = composed;
-  const shiftCols = layout.wrapX ? mod(Math.round(layout.borShiftCols || 0), grid.cols) : 0;
+  const shiftCols = layout.wrapX ? normalizeBorShift(layout.borShiftCols, grid.cols) : 0;
   const cellH = Math.max(4, Math.round(cellW / grid.cellAspect));
 
   // Reserve light drafting margin around the garment grid whenever any visible motif overflows
@@ -376,12 +390,13 @@ export function GarmentGridCanvas({
   const tailTop = padTopRows > 0 ? 22 : 0;
   const tailBottom = padBottomRows > 0 ? 22 : 0;
 
-  const originX = gutterLeft + tailLeft + padLeftCols * cellW;
+  const wrapGhostPx = layout.wrapX && !hasOverflow ? Math.min(24, Math.max(10, Math.round(cellW * 1.75))) : 0;
+  const originX = gutterLeft + tailLeft + padLeftCols * cellW + wrapGhostPx;
   const originY = GUTTER_TOP + tailTop + padTopRows * cellH;
-  const boardW = originX + grid.cols * cellW + padRightCols * cellW + tailRight + gutterRight;
+  const boardW = originX + grid.cols * cellW + padRightCols * cellW + tailRight + wrapGhostPx + gutterRight;
   const boardH = originY + grid.rows * cellH + padBottomRows * cellH + tailBottom + gutterBottom;
 
-  const isBackFocused = layout.wrapX && shiftCols > 0 && Math.abs(shiftCols - Math.round(grid.cols / 2)) <= 2;
+  const isBackFocused = layout.wrapX && isBackViewShift(shiftCols, grid.cols);
 
   const constructionLabel =
     garmentMode === 'sweater'
@@ -553,24 +568,24 @@ export function GarmentGridCanvas({
       }
     }
 
-    // 1. Base stitch cells (rotated by shiftCols when wrapX is enabled)
-    // When wrapped, the backside area and pattern above it are rendered very transparently
-    // so the front wearing panel reads clearly.
-    const frontStart = Math.round(grid.cols * 0.25);
-    const frontEnd = Math.round(grid.cols * 0.75);
+    // 1. Base stitch cells (rotated by shiftCols when wrapX is enabled).
+    // In round mode with dimBack enabled, dim the outer 25% wings currently curved behind the tube
+    // so whichever side is rotated to the center (Front, Back, or custom angle) stays bright and crisp.
+    const facingStartDisp = Math.round(grid.cols * 0.25);
+    const facingEndDisp = Math.round(grid.cols * 0.75);
     for (let r = 0; r < grid.rows; r++) {
       const y = oy + r * cellH;
       const row = doc.cells[r];
       const baseHex = rowBaseHex[r] ?? layout.baseYarnHex;
       for (let dc = 0; dc < grid.cols; dc++) {
         const rc = dispToRealCol(dc);
-        const isBack = layout.wrapX && (rc < frontStart || rc >= frontEnd);
+        const isWrappedAway = layout.wrapX && dimBack && (dc < facingStartDisp || dc >= facingEndDisp);
         const x = ox + dc * cellW;
         const lifted = Boolean(draggingMotifId && owner[r]?.[rc] === draggingMotifId);
         const idx = lifted ? -1 : (row?.[rc] ?? -1);
         const colDef = idx >= 0 ? doc.palette[idx] : null;
-        if (isBack) {
-          ctx.globalAlpha = 0.2;
+        if (isWrappedAway) {
+          ctx.globalAlpha = 0.48;
         }
         ctx.fillStyle = lifted ? baseHex : (colDef?.hex ?? layout.baseYarnHex);
         ctx.fillRect(x, y, cellW, cellH);
@@ -582,23 +597,73 @@ export function GarmentGridCanvas({
           ctx.textBaseline = 'middle';
           ctx.fillText(colDef.symbol, x + cellW / 2, y + cellH / 2 + 0.5);
         }
-        if (isBack) {
+        if (isWrappedAway) {
           ctx.globalAlpha = 1;
         }
       }
     }
 
-    // 1b. Subtle translucent backside wash when wrapped around a tube
-    if (layout.wrapX) {
+    // 1b. Subtle translucent wash on the wrapped-away wings when round tube dimming is active
+    if (layout.wrapX && dimBack) {
       ctx.save();
-      ctx.fillStyle = 'rgba(248, 250, 252, 0.24)';
-      for (let dc = 0; dc < grid.cols; dc++) {
-        const rc = dispToRealCol(dc);
-        const isBack = rc < frontStart || rc >= frontEnd;
-        if (isBack) {
-          ctx.fillRect(ox + dc * cellW, oy, cellW, gridH);
+      ctx.fillStyle = 'rgba(241, 245, 249, 0.24)';
+      const leftWingW = facingStartDisp * cellW;
+      const rightWingX = ox + facingEndDisp * cellW;
+      const rightWingW = (grid.cols - facingEndDisp) * cellW;
+      if (leftWingW > 0) ctx.fillRect(ox, oy, leftWingW, gridH);
+      if (rightWingW > 0) ctx.fillRect(rightWingX, oy, rightWingW, gridH);
+      ctx.restore();
+    }
+
+    // 1c. Faint continuous seam-wrap ghost strips outside the left & right edges
+    // so users can visually see the tube joining around from the opposite edge.
+    if (wrapGhostPx > 0) {
+      ctx.save();
+      const ghostCols = Math.max(1, Math.ceil(wrapGhostPx / cellW));
+      for (let r = 0; r < grid.rows; r++) {
+        const y = oy + r * cellH;
+        const row = doc.cells[r];
+        // Left ghost mirrors rightmost display columns
+        for (let i = 0; i < ghostCols; i++) {
+          const dc = mod(grid.cols - 1 - i, grid.cols);
+          const rc = dispToRealCol(dc);
+          const idx = row?.[rc] ?? -1;
+          const hex = idx >= 0 ? (doc.palette[idx]?.hex ?? layout.baseYarnHex) : layout.baseYarnHex;
+          const gx = ox - (i + 1) * cellW;
+          const clipX = Math.max(ox - wrapGhostPx, gx);
+          const clipW = gx + cellW - clipX;
+          if (clipW <= 0) continue;
+          ctx.globalAlpha = Math.max(0.12, 0.34 - i * 0.11);
+          ctx.fillStyle = hex;
+          ctx.fillRect(clipX, y, clipW, cellH);
+        }
+        // Right ghost mirrors leftmost display columns
+        for (let i = 0; i < ghostCols; i++) {
+          const dc = mod(i, grid.cols);
+          const rc = dispToRealCol(dc);
+          const idx = row?.[rc] ?? -1;
+          const hex = idx >= 0 ? (doc.palette[idx]?.hex ?? layout.baseYarnHex) : layout.baseYarnHex;
+          const gx = ox + gridW + i * cellW;
+          const clipW = Math.min(wrapGhostPx - i * cellW, cellW);
+          if (clipW <= 0) continue;
+          ctx.globalAlpha = Math.max(0.12, 0.34 - i * 0.11);
+          ctx.fillStyle = hex;
+          ctx.fillRect(gx, y, clipW, cellH);
         }
       }
+      ctx.globalAlpha = 1;
+      // Soft edge fade masks so ghost strips visually curve away into the seam
+      const leftFade = ctx.createLinearGradient(ox - wrapGhostPx, 0, ox, 0);
+      leftFade.addColorStop(0, 'rgba(255,255,255,0.85)');
+      leftFade.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = leftFade;
+      ctx.fillRect(ox - wrapGhostPx, oy, wrapGhostPx, gridH);
+
+      const rightFade = ctx.createLinearGradient(ox + gridW, 0, ox + gridW + wrapGhostPx, 0);
+      rightFade.addColorStop(0, 'rgba(255,255,255,0)');
+      rightFade.addColorStop(1, 'rgba(255,255,255,0.85)');
+      ctx.fillStyle = rightFade;
+      ctx.fillRect(ox + gridW, oy, wrapGhostPx, gridH);
       ctx.restore();
     }
 
@@ -1505,13 +1570,19 @@ export function GarmentGridCanvas({
       ctx.fillRect(ox + gridW, 0, boardW - gutterRight - (ox + gridW), GUTTER_TOP);
     }
 
+    if (wrapGhostPx > 0) {
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillRect(gutterLeft, 0, wrapGhostPx, GUTTER_TOP);
+      ctx.fillRect(ox + gridW, 0, wrapGhostPx, GUTTER_TOP);
+    }
+
     if (layout.wrapX) {
       const frontStart = Math.round(grid.cols * 0.25);
       const frontEnd = Math.round(grid.cols * 0.75);
+      // Shade the center 50% window (facing you) soft teal and the outer curved-away wings slate
       for (let dc = 0; dc < grid.cols; dc++) {
-        const rc = dispToRealCol(dc);
-        const isFront = rc >= frontStart && rc < frontEnd;
-        ctx.fillStyle = isFront ? '#e6f3f1' : '#f1f3f5';
+        const isFacingWindow = dc >= frontStart && dc < frontEnd;
+        ctx.fillStyle = isFacingWindow ? '#e6f3f1' : '#f1f3f5';
         ctx.fillRect(ox + dc * cellW, 0, cellW, ZONE_STRIP_H);
       }
       const borDisp = realToDispCol(0);
@@ -1659,6 +1730,8 @@ export function GarmentGridCanvas({
     highlightRowSet,
     highlightCellSet,
     shiftCols,
+    dimBack,
+    wrapGhostPx,
     wrappedEdgeBadges,
     beanieConstruction,
     mittenConstruction,
@@ -2132,6 +2205,22 @@ export function GarmentGridCanvas({
       animRafRef.current = null;
     }
 
+    // Dragging the top zone strip horizontally rotates the tube / shifts the BOR seam directly
+    if (
+      layout.wrapX &&
+      onPatchLayout &&
+      pt.y >= 0 &&
+      pt.y <= ZONE_STRIP_H &&
+      pt.x >= originX &&
+      pt.x <= originX + grid.cols * cellW
+    ) {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      borDragRef.current = { startClientX: e.clientX, origShift: shiftCols };
+      setIsDraggingBor(true);
+      setHoverInfo(null);
+      return;
+    }
+
     if (selectedMotif && isOverResizeHandle(pt.x, pt.y)) {
       const src = sourcesById[selectedMotif.sourceChartId] ?? (selectedMotif.sourceChartId === primaryDoc.id ? primaryDoc : null);
       const srcAspect = src ? src.width / Math.max(1, src.height) : selectedMotif.widthStitches / Math.max(1, selectedMotif.heightRounds);
@@ -2242,6 +2331,16 @@ export function GarmentGridCanvas({
   };
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const borDrag = borDragRef.current;
+    if (borDrag && onPatchLayout) {
+      const dxCols = Math.round((e.clientX - borDrag.startClientX) / cellW);
+      const nextShift = normalizeBorShift(borDrag.origShift - dxCols, grid.cols);
+      if (nextShift !== shiftCols) {
+        onPatchLayout({ borShiftCols: nextShift });
+      }
+      return;
+    }
+
     const drag = dragRef.current;
     if (drag) {
       drag.lastClientX = e.clientX;
@@ -2287,6 +2386,17 @@ export function GarmentGridCanvas({
     }
 
     const pt = pointToCell(e.clientX, e.clientY);
+    const overZone = Boolean(
+      layout.wrapX &&
+        onPatchLayout &&
+        pt &&
+        pt.y >= 0 &&
+        pt.y <= ZONE_STRIP_H &&
+        pt.x >= originX &&
+        pt.x <= originX + grid.cols * cellW,
+    );
+    setHoverZoneStrip((prev) => (prev === overZone ? prev : overZone));
+
     if (pt && pt.row >= 0 && pt.row < grid.rows && pt.dispCol >= 0 && pt.dispCol < grid.cols) {
       const hoverKey = `${pt.row},${pt.realCol}`;
       if (!loupeEnabled && lastHoverKeyRef.current === hoverKey) return;
@@ -2316,6 +2426,11 @@ export function GarmentGridCanvas({
   };
 
   const handlePointerUp = () => {
+    if (borDragRef.current) {
+      borDragRef.current = null;
+      setIsDraggingBor(false);
+      return;
+    }
     const drag = dragRef.current;
     if (dragRafRef.current !== null) {
       cancelAnimationFrame(dragRafRef.current);
@@ -2391,32 +2506,88 @@ export function GarmentGridCanvas({
         }}
       >
         <div className="m-auto flex flex-col items-start gap-2">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[#667085]">
-            <span className="inline-flex items-center gap-1 font-medium">
-              <Move className="h-3.5 w-3.5 text-coral" />
-              Drag to move · Orange dot to resize
-            </span>
-            {layout.wrapX && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="inline-block h-0.5 w-3 border-t-2 border-dashed border-[#c24c2b]" />
-                  BOR / Back seam
-                  {shiftCols > 0 && <span className="tabular-nums text-coral-dark">(shifted {shiftCols} st)</span>}
-                </span>
-              </>
-            )}
-            {cellW <= 8 && !loupeEnabled && (
-              <>
-                <span aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  onClick={() => setLoupeEnabled(true)}
-                  className="font-semibold text-teal-dark hover:underline"
+          <div className="flex w-full flex-wrap items-center justify-between gap-x-3 gap-y-1.5 text-[11px] text-[#667085]">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <span className="inline-flex items-center gap-1 font-medium">
+                <Move className="h-3.5 w-3.5 text-coral" />
+                Drag to move · Orange dot to resize
+              </span>
+              {layout.wrapX && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="inline-block h-0.5 w-3 border-t-2 border-dashed border-[#c24c2b]" />
+                    BOR seam
+                    <span className="hidden text-[#8c95a3] sm:inline">(drag top strip to rotate)</span>
+                    {shiftCols > 0 && <span className="tabular-nums text-coral-dark">· +{shiftCols} st</span>}
+                  </span>
+                </>
+              )}
+              {cellW <= 8 && !loupeEnabled && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => setLoupeEnabled(true)}
+                    className="font-semibold text-teal-dark hover:underline"
+                  >
+                    Enable focus zoom for small stitches
+                  </button>
+                </>
+              )}
+            </div>
+
+            {onPatchLayout && (
+              <div className="flex shrink-0 items-center gap-1.5">
+                {layout.wrapX && (
+                  <button
+                    type="button"
+                    onClick={toggleDimBack}
+                    aria-pressed={dimBack}
+                    className={cn(
+                      'rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition whitespace-nowrap',
+                      dimBack
+                        ? 'border-[#cbe3df] bg-[#e6f2f0] text-[#1b5c56]'
+                        : 'border-[#dce1e8] bg-white text-[#667085] hover:text-[#161e24]',
+                    )}
+                    title={dimBack ? 'Wrapped-away side is dimmed for focus. Click to show full brightness.' : 'Showing full round brightness. Click to dim wrapped-away side.'}
+                  >
+                    {dimBack ? 'Dim back' : 'Full round'}
+                  </button>
+                )}
+                <div
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-[#e4e7ec] bg-white p-0.5"
+                  role="group"
+                  aria-label="Flat or in the round view"
                 >
-                  Enable focus zoom for small stitches
-                </button>
-              </>
+                  <button
+                    type="button"
+                    onClick={() => onPatchLayout({ wrapX: false })}
+                    aria-pressed={!layout.wrapX}
+                    className={cn(
+                      'rounded-md px-2 py-0.5 text-[10.5px] font-semibold transition whitespace-nowrap',
+                      !layout.wrapX
+                        ? 'bg-[#161e24] text-white'
+                        : 'text-[#667085] hover:text-[#161e24]',
+                    )}
+                  >
+                    Flat
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onPatchLayout({ wrapX: true })}
+                    aria-pressed={layout.wrapX}
+                    className={cn(
+                      'rounded-md px-2 py-0.5 text-[10.5px] font-semibold transition whitespace-nowrap',
+                      layout.wrapX
+                        ? 'bg-[#22736c] text-white'
+                        : 'text-[#667085] hover:text-[#161e24]',
+                    )}
+                  >
+                    Round
+                  </button>
+                </div>
+              </div>
             )}
           </div>
 
@@ -2438,14 +2609,19 @@ export function GarmentGridCanvas({
               onPointerLeave={() => {
                 lastHoverKeyRef.current = '';
                 setHoverInfo(null);
+                setHoverZoneStrip(false);
               }}
               className={cn(
                 'block touch-none select-none',
-                isDragging
-                  ? 'cursor-grabbing'
-                  : selectedMotif && !selectedMotif.locked
-                    ? 'cursor-grab active:cursor-grabbing'
-                    : 'cursor-default',
+                isDraggingBor
+                  ? 'cursor-ew-resize'
+                  : hoverZoneStrip
+                    ? 'cursor-ew-resize'
+                    : isDragging
+                      ? 'cursor-grabbing'
+                      : selectedMotif && !selectedMotif.locked
+                        ? 'cursor-grab active:cursor-grabbing'
+                        : 'cursor-default',
               )}
             />
             <canvas

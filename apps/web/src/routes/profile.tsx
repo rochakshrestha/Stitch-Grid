@@ -25,7 +25,7 @@ import {
   User,
 } from 'lucide-react';
 import { Brand } from '@/components/Brand';
-import { REST_ENDPOINTS } from '@/components/LandingHomeView';
+import { REST_ENDPOINTS } from '@/lib/restEndpoints';
 import { MCP_TOOL_COUNT, McpSetup, ToolChips } from '@/components/McpSetup';
 import { api, type ApiKeyActivity, type AuthMe } from '@/lib/api';
 import { useAuth } from '@/lib/auth';

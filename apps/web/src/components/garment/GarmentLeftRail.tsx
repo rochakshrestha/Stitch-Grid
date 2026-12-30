@@ -61,6 +61,12 @@ import {
   type YarnWeightEstimate,
 } from '@/lib/garmentPrefs';
 import { formatMotifScaleDelta } from '@/components/garment/GarmentGridCanvas';
+import {
+  WrapTubeDiagram,
+  getTubeDimensions,
+  getWrapPresetShifts,
+  normalizeBorShift,
+} from '@/components/garment/WrapTubeDiagram';
 import { SmoothCollapse } from '@/components/SmoothCollapse';
 import { api, renderUrl, type GaugePresetRecord } from '@/lib/api';
 import {
@@ -111,6 +117,8 @@ interface GarmentLeftRailProps {
   onChangeBrimColor?: (next: string | null) => void;
   onChangeBeaniePom?: (next: boolean | null) => void;
   onChangeNeedleSizeMm?: (next: number | null) => void;
+  dimBack?: boolean;
+  onToggleDimBack?: () => void;
   width?: number;
 }
 
@@ -334,6 +342,8 @@ export function GarmentLeftRail({
   onChangeBrimColor,
   onChangeBeaniePom,
   onChangeNeedleSizeMm,
+  dimBack = true,
+  onToggleDimBack,
   width = 344,
 }: GarmentLeftRailProps) {
   const queryClient = useQueryClient();
@@ -581,18 +591,22 @@ export function GarmentLeftRail({
           ? 'Boundary height'
           : 'Body length';
 
-  const wrappedWidthCm = Math.round((grid.actualWidthCm / 2) * 10) / 10;
-  const wrappedCols = Math.max(1, Math.round(grid.cols / 2));
+  const { fullCols, fullWidthCm, halfCols: wrappedCols, halfWidthCm: wrappedWidthCm } = getTubeDimensions(
+    grid.cols,
+    grid.actualWidthCm,
+  );
+  const normBorShift = normalizeBorShift(layout.borShiftCols, fullCols);
+  const wrapPresets = getWrapPresetShifts(fullCols);
 
   const sizeMetaBase =
     garmentMode === 'sweater'
-      ? `Sweater · ${SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop'} · ${layout.wrapX ? `${wrappedWidthCm}` : grid.actualWidthCm}×${grid.actualHeightCm} cm`
+      ? `Sweater · ${SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop'} · ${fullWidthCm}×${grid.actualHeightCm} cm`
       : garmentMode === 'beanie'
-        ? `Beanie · ${BEANIE_CONSTRUCTION_OPTIONS.find((o) => o.id === beanieConstruction)?.shortLabel ?? 'Cuffed'} · ${layout.wrapX ? `${wrappedWidthCm}` : grid.actualWidthCm}×${grid.actualHeightCm} cm`
+        ? `Beanie · ${BEANIE_CONSTRUCTION_OPTIONS.find((o) => o.id === beanieConstruction)?.shortLabel ?? 'Cuffed'} · ${fullWidthCm}×${grid.actualHeightCm} cm`
         : garmentMode === 'mittens'
-          ? `Mittens · ${MITTEN_CONSTRUCTION_OPTIONS.find((o) => o.id === mittenConstruction)?.shortLabel ?? 'Open'} · ${layout.wrapX ? `${wrappedWidthCm}` : grid.actualWidthCm}×${grid.actualHeightCm} cm`
-          : `${modeLabel(garmentMode)} · ${layout.wrapX ? `${wrappedWidthCm}` : grid.actualWidthCm}×${grid.actualHeightCm} cm`;
-  const sizeMeta = layout.wrapX ? `${sizeMetaBase} · wrapped` : sizeMetaBase;
+          ? `Mittens · ${MITTEN_CONSTRUCTION_OPTIONS.find((o) => o.id === mittenConstruction)?.shortLabel ?? 'Open'} · ${fullWidthCm}×${grid.actualHeightCm} cm`
+          : `${modeLabel(garmentMode)} · ${fullWidthCm}×${grid.actualHeightCm} cm`;
+  const sizeMeta = layout.wrapX ? `${sizeMetaBase} · Round` : sizeMetaBase;
 
   const isOutOfSyncWithGauge =
     hasGridOverride && (grid.cols !== grid.plannedCols || grid.rows !== grid.plannedRows);
@@ -1148,72 +1162,152 @@ export function GarmentLeftRail({
         />
         <SmoothCollapse open={openSize}>
           <div className="space-y-3 bg-[#f3f9f8] px-4 pb-4 pt-2">
-            {/* Wrap horizontally around tube toggle at top of Garment & size */}
-            <div className="space-y-1.5 rounded-lg border border-[#d6e4e1] bg-white px-2.5 py-2">
-              <label className="flex cursor-pointer items-center justify-between gap-2 text-[11.5px] font-semibold text-[#161e24]">
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <span className="truncate">Wrap horizontally around tube</span>
-                  {layout.wrapX && (
-                    <span className="shrink-0 rounded bg-[#e6f2f0] px-1.5 py-0.5 text-[9.5px] font-bold tracking-wide text-[#1b5c56] uppercase">
-                      wrapped
-                    </span>
-                  )}
-                </span>
-                <input
-                  type="checkbox"
-                  checked={layout.wrapX}
-                  onChange={(e) => onPatchLayout({ wrapX: e.target.checked })}
-                  className="h-3.5 w-3.5 shrink-0 accent-[#22736c]"
-                />
-              </label>
-              <p className="text-[10px] leading-snug text-[#667085] tabular-nums">
-                {layout.wrapX
-                  ? `Wrapped tube: ~${wrappedWidthCm} cm (${wrappedCols} st) wearing front · ${grid.actualWidthCm} cm (${grid.cols} st) full round.`
-                  : 'Flat panel mode. Enable to wrap the left and right edges into a seamless tube.'}
-              </p>
+            {/* Flat panel vs In the round toggle + interactive tube visualizer */}
+            <div className="space-y-2 rounded-lg border border-[#d6e4e1] bg-white px-2.5 py-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#161e24]">Shape</span>
+                <div
+                  className="grid grid-cols-2 gap-0.5 rounded-lg border border-[#e4e7ec] bg-[#eef0f3] p-0.5"
+                  role="group"
+                  aria-label="Flat or in the round"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onPatchLayout({ wrapX: false })}
+                    aria-pressed={!layout.wrapX}
+                    className={cn(
+                      'rounded-md px-2.5 py-1 text-[11px] font-semibold transition whitespace-nowrap',
+                      !layout.wrapX
+                        ? 'bg-white text-[#161e24] shadow-[0_1px_2px_rgba(16,24,40,0.08)]'
+                        : 'text-[#667085] hover:text-[#161e24]',
+                    )}
+                  >
+                    Flat panel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onPatchLayout({ wrapX: true })}
+                    aria-pressed={layout.wrapX}
+                    className={cn(
+                      'rounded-md px-2.5 py-1 text-[11px] font-semibold transition whitespace-nowrap',
+                      layout.wrapX
+                        ? 'bg-[#22736c] text-white shadow-[0_1px_2px_rgba(20,55,51,0.18)]'
+                        : 'text-[#667085] hover:text-[#161e24]',
+                    )}
+                  >
+                    In the round
+                  </button>
+                </div>
+              </div>
+
+              <WrapTubeDiagram
+                wrapX={layout.wrapX}
+                cols={fullCols}
+                actualWidthCm={fullWidthCm}
+                borShiftCols={normBorShift}
+                onShiftChange={(nextShift) => onPatchLayout({ borShiftCols: nextShift })}
+                onDoubleToRound={() =>
+                  onPatchLayout({
+                    targetSize: { ...layout.targetSize, widthCm: Math.min(200, Math.round(fullWidthCm * 2 * 10) / 10) },
+                    gridOverrides: {
+                      ...layout.gridOverrides,
+                      cols: Math.min(200, fullCols * 2),
+                    },
+                  })
+                }
+                onHalveToFlat={() =>
+                  onPatchLayout({
+                    targetSize: { ...layout.targetSize, widthCm: Math.max(5, Math.round((fullWidthCm / 2) * 10) / 10) },
+                    gridOverrides: {
+                      ...layout.gridOverrides,
+                      cols: Math.max(8, Math.round(fullCols / 2)),
+                    },
+                  })
+                }
+              />
+
               {layout.wrapX && (
-                <div className="flex items-center justify-between gap-2 border-t border-[#e8eeed] pt-1.5">
-                  <span className="text-[10.5px] font-medium text-[#667085]">Shift BOR view</span>
-                  <div className="flex items-center gap-1">
+                <div className="space-y-1.5 border-t border-[#e8eeed] pt-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-semibold text-[#475467]">Rotate tube / BOR seam</span>
+                    <span className="text-[10.5px] font-semibold text-[#c24c2b] tabular-nums">
+                      {normBorShift === 0 ? 'Center back' : `${normBorShift} st`}
+                    </span>
+                  </div>
+
+                  {/* Quick side presets */}
+                  <div className="grid grid-cols-4 gap-1" role="group" aria-label="Quick tube rotation">
+                    {(
+                      [
+                        ['Front', wrapPresets.front],
+                        ['L side', wrapPresets.leftSide],
+                        ['Back', wrapPresets.back],
+                        ['R side', wrapPresets.rightSide],
+                      ] as const
+                    ).map(([label, shift]) => {
+                      const active = normBorShift === shift;
+                      return (
+                        <button
+                          key={label}
+                          type="button"
+                          onClick={() => onPatchLayout({ borShiftCols: shift })}
+                          aria-pressed={active}
+                          className={cn(
+                            'rounded-md border px-1 py-1 text-[10px] font-semibold transition whitespace-nowrap',
+                            active
+                              ? 'border-[#161e24] bg-[#161e24] text-white'
+                              : 'border-[#dce1e8] bg-[#fafbfc] text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
+                          )}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Scrubber slider + fine ±1 stitch buttons */}
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() =>
-                        onPatchLayout({
-                          borShiftCols: (((layout.borShiftCols - 1) % grid.cols) + grid.cols) % grid.cols,
-                        })
-                      }
-                      className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
+                      onClick={() => onPatchLayout({ borShiftCols: normalizeBorShift(normBorShift - 1, fullCols) })}
+                      className={cn(ICON_BTN_CLASS, 'h-6 w-6 shrink-0 border border-[#e4e7ec] bg-white')}
                       title="Shift BOR left 1 stitch"
                       aria-label="Shift BOR left 1 stitch"
                     >
                       <Minus className="h-3 w-3" />
                     </button>
-                    <span className="min-w-[36px] text-center text-[10.5px] font-semibold text-[#161e24] tabular-nums">
-                      {((layout.borShiftCols % grid.cols) + grid.cols) % grid.cols} st
-                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(1, fullCols - 1)}
+                      step={1}
+                      value={normBorShift}
+                      onChange={(e) => onPatchLayout({ borShiftCols: Number(e.target.value) })}
+                      aria-label="Rotate tube stitch offset"
+                      className="h-1.5 flex-1 cursor-pointer accent-[#c24c2b]"
+                    />
                     <button
                       type="button"
-                      onClick={() =>
-                        onPatchLayout({
-                          borShiftCols: (((layout.borShiftCols + 1) % grid.cols) + grid.cols) % grid.cols,
-                        })
-                      }
-                      className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
+                      onClick={() => onPatchLayout({ borShiftCols: normalizeBorShift(normBorShift + 1, fullCols) })}
+                      className={cn(ICON_BTN_CLASS, 'h-6 w-6 shrink-0 border border-[#e4e7ec] bg-white')}
                       title="Shift BOR right 1 stitch"
                       aria-label="Shift BOR right 1 stitch"
                     >
                       <Plus className="h-3 w-3" />
                     </button>
-                    {layout.borShiftCols !== 0 && (
-                      <button
-                        type="button"
-                        onClick={() => onPatchLayout({ borShiftCols: 0 })}
-                        className="ml-0.5 text-[10px] font-semibold text-[#22736c] hover:underline"
-                      >
-                        Reset
-                      </button>
-                    )}
                   </div>
+
+                  {onToggleDimBack && (
+                    <label className="flex cursor-pointer items-center justify-between gap-2 pt-0.5 text-[10.5px] font-medium text-[#475467]">
+                      <span>Dim wrapped-away side on grid</span>
+                      <input
+                        type="checkbox"
+                        checked={dimBack}
+                        onChange={onToggleDimBack}
+                        className="h-3.5 w-3.5 accent-[#22736c]"
+                      />
+                    </label>
+                  )}
                 </div>
               )}
             </div>
@@ -1290,6 +1384,11 @@ export function GarmentLeftRail({
                     );
                   })}
                 </div>
+                {layout.sweater.construction === 'yoke' && (
+                  <p className="text-[10px] leading-snug text-[#667085]">
+                    Circular yoke automatically switches to <span className="font-semibold text-[#1b5c56]">In the round</span>.
+                  </p>
+                )}
               </div>
             )}
 
@@ -1364,34 +1463,34 @@ export function GarmentLeftRail({
             {/* Paired physical size (cm) ↔ grid stitch/row controls */}
             <div className="space-y-1.5">
               <div className="grid grid-cols-2 gap-2">
-                {/* Width / Circumference ↔ Stitches (columns) */}
+                {/* Width / Circumference ↔ Stitches (columns) — always shows full chart width unambiguously */}
                 <div className="space-y-1.5">
                   <NumberInput
-                    label={layout.wrapX ? `${widthLabel} (wrapped)` : widthLabel}
-                    value={layout.wrapX ? wrappedWidthCm : grid.actualWidthCm}
-                    min={layout.wrapX ? 2.5 : 5}
-                    max={layout.wrapX ? 100 : 200}
+                    label={layout.wrapX ? `${widthLabel} (round)` : widthLabel}
+                    value={fullWidthCm}
+                    min={5}
+                    max={200}
                     step={0.5}
                     suffix="cm"
                     onChange={(v) =>
                       onPatchLayout({
-                        targetSize: { ...layout.targetSize, widthCm: layout.wrapX ? v * 2 : v },
+                        targetSize: { ...layout.targetSize, widthCm: v },
                         gridOverrides: { ...layout.gridOverrides, cols: null },
                       })
                     }
                   />
                   {garmentMode === 'free' ? (
                     <NumberInput
-                      label={layout.wrapX ? 'Wrapped st' : 'Boundary st'}
-                      value={layout.wrapX ? wrappedCols : grid.cols}
-                      min={layout.wrapX ? 4 : 8}
-                      max={layout.wrapX ? 100 : 200}
+                      label={layout.wrapX ? 'Round stitches' : 'Boundary st'}
+                      value={fullCols}
+                      min={8}
+                      max={200}
                       suffix="st"
                       onChange={(v) =>
                         onPatchLayout({
                           gridOverrides: {
                             ...layout.gridOverrides,
-                            cols: Math.max(8, Math.min(200, Math.round(layout.wrapX ? v * 2 : v))),
+                            cols: Math.max(8, Math.min(200, Math.round(v))),
                           },
                         })
                       }
@@ -1404,18 +1503,18 @@ export function GarmentLeftRail({
                           onPatchLayout({
                             gridOverrides: {
                               ...layout.gridOverrides,
-                              cols: Math.max(8, grid.cols - (layout.wrapX ? 2 : 1)),
+                              cols: Math.max(8, fullCols - 1),
                             },
                           })
                         }
                         className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
-                        title={layout.wrapX ? 'Remove 1 wrapped stitch (2 round)' : 'Remove 1 column'}
+                        title="Remove 1 stitch"
                         aria-label="Remove column"
                       >
                         <Minus className="h-3 w-3" />
                       </button>
                       <span className="text-[11px] font-semibold text-[#161e24] tabular-nums">
-                        {layout.wrapX ? `${wrappedCols} st` : `${grid.cols} st`}
+                        {fullCols} st
                       </span>
                       <button
                         type="button"
@@ -1423,12 +1522,12 @@ export function GarmentLeftRail({
                           onPatchLayout({
                             gridOverrides: {
                               ...layout.gridOverrides,
-                              cols: Math.min(200, grid.cols + (layout.wrapX ? 2 : 1)),
+                              cols: Math.min(200, fullCols + 1),
                             },
                           })
                         }
                         className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
-                        title={layout.wrapX ? 'Add 1 wrapped stitch (2 round)' : 'Add 1 column'}
+                        title="Add 1 stitch"
                         aria-label="Add column"
                       >
                         <Plus className="h-3 w-3" />
@@ -1437,7 +1536,7 @@ export function GarmentLeftRail({
                   )}
                   {layout.wrapX && (
                     <div className="px-0.5 text-[10px] font-medium text-[#1b5c56] tabular-nums">
-                      Full round: {grid.actualWidthCm} cm · {grid.cols} st
+                      ≈ ½ flat front: {wrappedWidthCm} cm · {wrappedCols} st
                     </div>
                   )}
                 </div>

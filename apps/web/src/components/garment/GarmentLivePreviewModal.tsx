@@ -232,8 +232,10 @@ export function GarmentLivePreviewModal({
 
         {/* Footer */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#e4e7ec] bg-[#fafbfc] px-5 py-3">
-          <span className="text-[11px] text-[#667085]">
-            Edit colors in the left panel.
+          <span className="text-[11px] text-[#667085] tabular-nums">
+            {layout.wrapX
+              ? `In the round · ~${Math.round((displayComposed.grid.actualWidthCm / 2) * 10) / 10} cm (${Math.round(displayComposed.grid.cols / 2)} st) visible side of ${displayComposed.grid.actualWidthCm} cm (${displayComposed.grid.cols} st) full round.`
+              : 'Edit colors in the left panel.'}
           </span>
 
           <div className="flex items-center gap-2">

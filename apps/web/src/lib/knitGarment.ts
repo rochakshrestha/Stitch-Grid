@@ -165,9 +165,10 @@ function sampleExactZoneHex(
   const baseShift =
     typeof borShiftCols === 'number'
       ? ((Math.round(borShiftCols) % doc.width) + doc.width) % doc.width
-      : 0;
-  const backOffset = viewSide === 'back' ? Math.floor(doc.width / 2) : 0;
-  const sc = ((rawC + baseShift + backOffset) % doc.width + doc.width) % doc.width;
+      : viewSide === 'back'
+        ? Math.floor(doc.width / 2)
+        : 0;
+  const sc = ((rawC + baseShift) % doc.width + doc.width) % doc.width;
   const idx = doc.cells[sr]?.[sc] ?? -1;
   if (idx < 0 || idx >= doc.palette.length) return emptyFallbackHex;
   const hex = doc.palette[idx]!.hex;

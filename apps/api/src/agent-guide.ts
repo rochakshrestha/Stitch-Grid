@@ -19,9 +19,9 @@ export function agentGuide(baseUrl: string): string {
 - **Base URL:** ${base}
 - **MCP endpoint (Streamable HTTP):** ${base}/mcp
 - **This guide:** ${base}/llms.txt (also ${base}/agent.md)
-- **Web studio (signed-in):** ${base}/ (public overview & MCP homepage: ${base}/?view=home)
+- **Web studio (signed-in):** ${base}/ (public overview homepage: ${base}/?view=home)
 - **Feature guide & shortcuts:** ${base}/features
-- **Profile, API keys, paired clients & Trash:** ${base}/profile (\`?section=trash\`, \`?section=keys\`, \`?section=clients\`)
+- **Profile, Agents & MCP, API keys, paired clients & Trash:** ${base}/profile (\`?section=agents\`, \`?section=keys\`, \`?section=clients\`, \`?section=trash\`)
 - **API reference (Scalar):** ${base}/docs
 - **OpenAPI JSON:** ${base}/docs/json
 - **Health check:** ${base}/api/health
@@ -205,8 +205,8 @@ Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders
 
 ## Web studio routes & keyboard shortcuts
 
-- **Segregated homepage & studio:** Signed-out visitors see the public homepage (overview, features, 50 MCP tools, REST summary); signed-in users land directly on the Studio dashboard (\`/\`) with quick **New garment** and **New chart** header actions, and can revisit the overview anytime at \`/?view=home\`.
-- **Workspace URLs:** \`/charts/{id}\` (Chart Editor), \`/garments/{id}\` (standalone Garment Studio), \`/garment/{chartId}\` (fit chart to garment), \`/make/{chartId}\` (follow-along Make mode), \`/projects/{id}\` (multi-part composite studio), \`/features\` (interactive guide), \`/profile\` (identity, API keys, paired devices, server status & Trash).
+- **Segregated homepage & studio:** Signed-out visitors see the public overview homepage (features, 50 MCP tools, REST summary); signed-in users land directly on the Studio dashboard (\`/\`) with quick **New garment** and **New chart** header actions, and can revisit the overview anytime at \`/?view=home\`.
+- **Workspace URLs:** \`/charts/{id}\` (Chart Editor), \`/garments/{id}\` (standalone Garment Studio), \`/garment/{chartId}\` (fit chart to garment), \`/make/{chartId}\` (follow-along Make mode), \`/projects/{id}\` (multi-part composite studio), \`/features\` (interactive guide), \`/profile\` (identity, Agents & MCP at \`?section=agents\`, API keys, paired devices, server status & Trash at \`?section=trash\`).
 - **Quick transitions & shortcuts:** Press \`?\` or \`⌘/\` in either studio for the full shortcut sheet. In Garment Studio: \`E\` quick-edits selected motif pixels inline, \`⇧E\` opens the motif in the full Chart Editor, \`G\` toggles shaping guides, \`F\` toggles focus zoom loupe, \`Y\` toggles symbols, \`M\`/\`P\` toggle left/right panels (all accordions start closed). In Chart Editor: \`⌘⇧G\` jumps to Garment Studio, \`⇧G\` toggles grid lines, \`T\` toggles symbols, \`\\\` toggles Details, \`⌘S\` saves, \`⌘Z\`/\`⇧⌘Z\` undo/redo.
 
 ## MCP server (Streamable HTTP & stdio)

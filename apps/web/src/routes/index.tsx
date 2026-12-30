@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Suspense, lazy, useMemo, useState } from 'react';
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -22,13 +22,19 @@ import {
 import type { CraftId, GarmentType } from '@stitchgrid/core';
 import { Brand } from '@/components/Brand';
 import { DevicePairDialog } from '@/components/DevicePairDialog';
-import { CreateChartPanel, type CreateChartMode } from '@/components/CreateChartPanel';
-import { LandingHomeView } from '@/components/LandingHomeView';
+import type { CreateChartMode } from '@/components/CreateChartPanel';
 import { ChartCard } from '@/components/ChartCard';
 import { ProjectCard } from '@/components/ProjectCard';
-import { api } from '@/lib/api';
+import { api, garmentRenderUrl } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { CRAFT_META, cn } from '@/lib/utils';
+
+const CreateChartPanel = lazy(() =>
+  import('@/components/CreateChartPanel').then((m) => ({ default: m.CreateChartPanel })),
+);
+const LandingHomeView = lazy(() =>
+  import('@/components/LandingHomeView').then((m) => ({ default: m.LandingHomeView })),
+);
 
 type HomeViewParam = 'home' | 'studio';
 
@@ -225,13 +231,24 @@ function HomePage() {
     return (
       <>
         <DevicePairDialog open={Boolean(pairCode)} code={pairCode} onClose={closePairDialog} />
-        <LandingHomeView
-          mode="authenticated"
-          userName={authEnabled ? user.name || 'Profile' : 'Profile'}
-          onOpenStudio={() => void navigate({ to: '/', search: {} })}
-          onNewGarment={openNewGarmentModal}
-          onNewChart={jumpToNewChart}
-        />
+        <Suspense
+          fallback={
+            <div className="paper-dots flex min-h-screen items-center justify-center px-5">
+              <div className="inline-flex items-center gap-2 text-sm font-medium text-ink-soft">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Loading overview…
+              </div>
+            </div>
+          }
+        >
+          <LandingHomeView
+            mode="authenticated"
+            userName={authEnabled ? user.name || 'Profile' : 'Profile'}
+            onOpenStudio={() => void navigate({ to: '/', search: {} })}
+            onNewGarment={openNewGarmentModal}
+            onNewChart={jumpToNewChart}
+          />
+        </Suspense>
         {newGarmentModal}
       </>
     );
@@ -475,7 +492,7 @@ function HomePage() {
                     Saved garments ({garments.length})
                   </span>
                 </div>
-                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
                   {garments.map((g) => {
                     const isConfirming = confirmDeleteGarmentId === g.id;
                     const typeLabel =
@@ -487,72 +504,93 @@ function HomePage() {
                             ? 'Mittens'
                             : 'Free size';
                     return (
-                      <div
+                      <article
                         key={g.id}
-                        className="group flex items-center justify-between gap-2 rounded-xl border border-line-strong/80 bg-white/95 px-3.5 py-2.5 transition hover:-translate-y-0.5 hover:border-teal/50 hover:bg-white hover:shadow-soft"
+                        className="group relative overflow-hidden rounded-2xl border border-line-strong/80 bg-white/95 transition-all duration-200 hover:-translate-y-0.5 hover:border-teal/50 hover:bg-white hover:shadow-pop"
                       >
                         <Link
                           to="/garments/$garmentId"
                           params={{ garmentId: g.id }}
-                          className="flex min-w-0 flex-1 items-center gap-2.5"
+                          className="block focus:outline-none"
                         >
-                          <span
-                            className="h-7 w-7 shrink-0 rounded-lg border border-black/15"
-                            style={{ backgroundColor: g.baseYarnHex }}
-                            aria-hidden="true"
-                          />
-                          <div className="min-w-0">
-                            <div className="truncate text-sm font-semibold text-ink group-hover:text-teal-dark">
-                              {g.title}
+                          <div className="editor-bg relative flex h-36 items-center justify-center overflow-hidden border-b border-line/80 p-3">
+                            <GarmentThumb
+                              id={g.id}
+                              version={g.version}
+                              title={g.title}
+                              baseYarnHex={g.baseYarnHex}
+                            />
+                            <span
+                              className="absolute bottom-2 left-2.5 inline-flex items-center gap-1.5 rounded-full border border-black/10 bg-cream/90 px-2 py-0.5 text-[10px] font-semibold text-ink-soft backdrop-blur"
+                              title={`Base yarn ${g.baseYarnHex}`}
+                            >
+                              <span
+                                className="h-2.5 w-2.5 rounded-full border border-black/15"
+                                style={{ backgroundColor: g.baseYarnHex }}
+                                aria-hidden="true"
+                              />
+                              {typeLabel}
+                            </span>
+                          </div>
+                          <div className="flex items-start justify-between gap-2 px-3.5 py-3">
+                            <div className="min-w-0">
+                              <div className="truncate font-display text-[17px] leading-snug font-semibold text-ink group-hover:text-teal-dark">
+                                {g.title}
+                              </div>
+                              <div className="mt-0.5 truncate text-[11px] text-ink-soft tabular-nums">
+                                {g.widthCm}×{g.heightCm} cm · {g.motifCount} motif{g.motifCount === 1 ? '' : 's'}
+                                {g.stripeCount > 0 ? ` · ${g.stripeCount} band${g.stripeCount === 1 ? '' : 's'}` : ''}
+                              </div>
                             </div>
-                            <div className="mt-0.5 truncate text-[11px] text-ink-soft tabular-nums">
-                              {typeLabel} · {g.widthCm}×{g.heightCm} cm · {g.motifCount} motif{g.motifCount === 1 ? '' : 's'}
-                              {g.stripeCount > 0 ? ` · ${g.stripeCount} band${g.stripeCount === 1 ? '' : 's'}` : ''}
-                            </div>
+                            <span className="mt-0.5 shrink-0 rounded-full bg-ink/5 px-2 py-0.5 text-[10px] font-medium text-ink-soft tabular-nums">
+                              v{g.version}
+                            </span>
                           </div>
                         </Link>
-                        {isConfirming ? (
-                          <div className="flex shrink-0 items-center gap-1 text-[10.5px]">
-                            <button
-                              type="button"
-                              disabled={deleteGarmentMut.isPending}
-                              onClick={() => deleteGarmentMut.mutate({ id: g.id, version: g.version })}
-                              className="rounded bg-coral-dark px-2 py-1 font-semibold text-white hover:opacity-90 disabled:opacity-50"
-                            >
-                              Delete
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteGarmentId(null)}
-                              className="rounded px-1.5 py-1 font-semibold text-ink-soft hover:bg-paper"
-                            >
-                              No
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="flex shrink-0 items-center gap-0.5 opacity-100 sm:opacity-0 sm:transition sm:group-hover:opacity-100 sm:focus-within:opacity-100">
-                            <button
-                              type="button"
-                              disabled={duplicateGarmentMut.isPending}
-                              onClick={() => duplicateGarmentMut.mutate(g.id)}
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-soft transition hover:bg-paper hover:text-ink"
-                              title="Duplicate garment"
-                              aria-label={`Duplicate ${g.title}`}
-                            >
-                              <Copy className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteGarmentId(g.id)}
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-soft transition hover:bg-coral-soft hover:text-coral-dark"
-                              title="Delete garment"
-                              aria-label={`Delete ${g.title}`}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
+                        <div className="absolute top-2 right-2">
+                          {isConfirming ? (
+                            <div className="animate-pop flex items-center gap-1 rounded-xl border border-line bg-cream/95 p-1 text-[10.5px] shadow-soft backdrop-blur">
+                              <button
+                                type="button"
+                                disabled={deleteGarmentMut.isPending}
+                                onClick={() => deleteGarmentMut.mutate({ id: g.id, version: g.version })}
+                                className="rounded-lg bg-coral-dark px-2 py-1 font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                              >
+                                Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteGarmentId(null)}
+                                className="rounded-lg px-1.5 py-1 font-semibold text-ink-soft hover:bg-paper"
+                              >
+                                No
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1 rounded-xl border border-line/80 bg-cream/90 p-0.5 opacity-100 shadow-soft backdrop-blur sm:opacity-0 sm:transition sm:group-hover:opacity-100 sm:focus-within:opacity-100">
+                              <button
+                                type="button"
+                                disabled={duplicateGarmentMut.isPending}
+                                onClick={() => duplicateGarmentMut.mutate(g.id)}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-ink-soft transition hover:bg-white hover:text-ink"
+                                title="Duplicate garment"
+                                aria-label={`Duplicate ${g.title}`}
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteGarmentId(g.id)}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-ink-soft transition hover:bg-coral-soft hover:text-coral-dark"
+                                title="Delete garment"
+                                aria-label={`Delete ${g.title}`}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </article>
                     );
                   })}
                 </div>
@@ -607,7 +645,9 @@ function HomePage() {
             </p>
           </div>
           {craftsQuery.data ? (
-            <CreateChartPanel crafts={craftsQuery.data.crafts} onModeChange={setCreateMode} />
+            <Suspense fallback={<div className="card h-72 animate-pulse bg-cream/60" />}>
+              <CreateChartPanel crafts={craftsQuery.data.crafts} onModeChange={setCreateMode} />
+            </Suspense>
           ) : craftsQuery.isError ? (
             <div className="card p-6 text-sm text-coral-dark">
               Could not reach the StitchGrid API. Start it with <code className="font-mono">bun run dev</code> and reload.
@@ -866,3 +906,49 @@ function HomePage() {
     </div>
   );
 }
+
+function GarmentThumb({
+  id,
+  version,
+  title,
+  baseYarnHex,
+}: {
+  id: string;
+  version: number;
+  title: string;
+  baseYarnHex: string;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  if (failed) {
+    return (
+      <div
+        className="flex h-20 w-20 items-center justify-center rounded-2xl border border-black/10 shadow-soft"
+        style={{ backgroundColor: baseYarnHex }}
+        aria-hidden="true"
+      >
+        <Shirt className="h-9 w-9 text-white/85 drop-shadow-[0_1px_2px_rgba(0,0,0,0.28)]" />
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={garmentRenderUrl(id, {
+        format: 'svg',
+        view: 'mockup',
+        width: 420,
+        grid: false,
+        numbers: false,
+        legend: false,
+        title: false,
+        v: version,
+      })}
+      alt={`Preview of ${title}`}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className="max-h-full max-w-full rounded-md object-contain drop-shadow-[0_6px_10px_rgba(29,43,47,0.16)] transition-transform duration-200 group-hover:scale-[1.04]"
+    />
+  );
+}
+

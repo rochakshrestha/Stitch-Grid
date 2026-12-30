@@ -11,6 +11,7 @@ import type { ChartRecord, GarmentLayoutState } from '@stitchgrid/core';
 import { KnitwearStage } from '@/components/editor/KnitwearStage';
 import { GarmentLivePreviewModal } from '@/components/garment/GarmentLivePreviewModal';
 import { GarmentAiFitPanel } from '@/components/garment/GarmentAiFitPanel';
+import { getTubeDimensions, isBackViewShift, normalizeBorShift } from '@/components/garment/WrapTubeDiagram';
 import { SmoothCollapse } from '@/components/SmoothCollapse';
 import {
   SWEATER_CONSTRUCTION_OPTIONS,
@@ -182,9 +183,9 @@ export function GarmentRightRail({
   const { warnings, grid, maxFloat } = composed;
   const warnCount = warnings.filter((w) => w.severity === 'warn').length;
 
-  const halfCols = Math.max(1, Math.floor(grid.cols / 2));
-  const normShift = ((layout.borShiftCols % grid.cols) + grid.cols) % grid.cols;
-  const isBackFocused = layout.wrapX && normShift >= Math.floor(grid.cols * 0.25) && normShift < Math.ceil(grid.cols * 0.75);
+  const { fullCols, fullWidthCm, halfCols, halfWidthCm } = getTubeDimensions(grid.cols, grid.actualWidthCm);
+  const normShift = normalizeBorShift(layout.borShiftCols, fullCols);
+  const isBackFocused = layout.wrapX && isBackViewShift(normShift, fullCols);
 
   const previewMeta = (() => {
     const base =
@@ -194,8 +195,8 @@ export function GarmentRightRail({
           ? `Beanie · ${BEANIE_CONSTRUCTION_OPTIONS.find((o) => o.id === beanieConstruction)?.shortLabel ?? 'Cuffed'}`
           : garmentMode === 'mittens'
             ? `Mittens · ${MITTEN_CONSTRUCTION_OPTIONS.find((o) => o.id === mittenConstruction)?.shortLabel ?? 'Open'}`
-            : `${grid.actualWidthCm}×${grid.actualHeightCm} cm`;
-    return layout.wrapX ? `${base} · ${isBackFocused ? 'Back' : 'Front'}` : base;
+            : `${fullWidthCm}×${grid.actualHeightCm} cm`;
+    return layout.wrapX ? `${base} · Round · ${isBackFocused ? 'Back' : 'Front'}` : base;
   })();
 
   const checksMeta =
@@ -265,37 +266,42 @@ export function GarmentRightRail({
 
             {/* Front / Back sync toggle for wrapped garments */}
             {layout.wrapX && (
-              <div
-                className="grid grid-cols-2 gap-0.5 rounded-lg border border-[#e4e7ec] bg-[#eef0f3] p-0.5"
-                role="group"
-                aria-label="Garment view side"
-              >
-                <button
-                  type="button"
-                  onClick={() => onPatchLayout({ borShiftCols: 0 })}
-                  aria-pressed={!isBackFocused}
-                  className={cn(
-                    'rounded-md px-2 py-1 text-[11px] font-semibold transition whitespace-nowrap',
-                    !isBackFocused
-                      ? 'bg-white text-[#161e24] shadow-[0_1px_2px_rgba(16,24,40,0.08)]'
-                      : 'text-[#667085] hover:text-[#161e24]',
-                  )}
+              <div className="space-y-1.5">
+                <div
+                  className="grid grid-cols-2 gap-0.5 rounded-lg border border-[#e4e7ec] bg-[#eef0f3] p-0.5"
+                  role="group"
+                  aria-label="Garment view side"
                 >
-                  Front view
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onPatchLayout({ borShiftCols: halfCols })}
-                  aria-pressed={isBackFocused}
-                  className={cn(
-                    'rounded-md px-2 py-1 text-[11px] font-semibold transition whitespace-nowrap',
-                    isBackFocused
-                      ? 'bg-white text-[#161e24] shadow-[0_1px_2px_rgba(16,24,40,0.08)]'
-                      : 'text-[#667085] hover:text-[#161e24]',
-                  )}
-                >
-                  Back view
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => onPatchLayout({ borShiftCols: 0 })}
+                    aria-pressed={!isBackFocused}
+                    className={cn(
+                      'rounded-md px-2 py-1 text-[11px] font-semibold transition whitespace-nowrap',
+                      !isBackFocused
+                        ? 'bg-white text-[#161e24] shadow-[0_1px_2px_rgba(16,24,40,0.08)]'
+                        : 'text-[#667085] hover:text-[#161e24]',
+                    )}
+                  >
+                    Front view
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onPatchLayout({ borShiftCols: Math.floor(fullCols / 2) })}
+                    aria-pressed={isBackFocused}
+                    className={cn(
+                      'rounded-md px-2 py-1 text-[11px] font-semibold transition whitespace-nowrap',
+                      isBackFocused
+                        ? 'bg-white text-[#161e24] shadow-[0_1px_2px_rgba(16,24,40,0.08)]'
+                        : 'text-[#667085] hover:text-[#161e24]',
+                    )}
+                  >
+                    Back view
+                  </button>
+                </div>
+                <p className="text-center text-[10.5px] text-[#667085] tabular-nums">
+                  Showing ~{halfWidthCm} cm ({halfCols} st) of {fullWidthCm} cm ({fullCols} st) round
+                </p>
               </div>
             )}
 
@@ -310,7 +316,7 @@ export function GarmentRightRail({
         layout={previewLayout ?? layout}
         displayComposed={displayComposed}
         isBackFocused={isBackFocused}
-        halfCols={halfCols}
+        halfCols={Math.floor(fullCols / 2)}
         beanieConstruction={beanieConstruction}
         mittenConstruction={mittenConstruction}
         mittenOptions={mittenOptions}

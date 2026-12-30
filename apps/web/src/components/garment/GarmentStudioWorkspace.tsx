@@ -205,6 +205,7 @@ export function GarmentStudioWorkspace({
   const [showGuides, setShowGuides] = useState(true);
   const [showSymbols, setShowSymbols] = useState(false);
   const [loupeEnabled, setLoupeEnabled] = useState(false);
+  const [dimBack, setDimBack] = useState(true);
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [gridView, setGridView] = useState<GarmentGridViewPrefs>(() => loadGarmentGridView());
   const updateGridView = useCallback((patch: Partial<GarmentGridViewPrefs>) => {
@@ -1361,6 +1362,8 @@ export function GarmentStudioWorkspace({
               onChangeBrimColor={handleChangeBrimColor}
               onChangeBeaniePom={handleChangeBeaniePom}
               onChangeNeedleSizeMm={handleChangeNeedleSizeMm}
+              dimBack={dimBack}
+              onToggleDimBack={() => setDimBack((v) => !v)}
             />
           </div>
         </div>
@@ -1493,6 +1496,8 @@ export function GarmentStudioWorkspace({
             onToggleSymbols={() => setShowSymbols((v) => !v)}
             loupeEnabled={loupeEnabled}
             onToggleLoupe={() => setLoupeEnabled((v) => !v)}
+            dimBack={dimBack}
+            onToggleDimBack={() => setDimBack((v) => !v)}
             gridView={gridView}
           />
         </div>
@@ -1631,9 +1636,11 @@ export function GarmentStudioWorkspace({
             </span>
 
             <span className="flex shrink-0 items-center gap-1.5">
-              {canvasStatus.isBackFocused && (
+              {layout.wrapX && (
                 <>
-                  <span className="hidden font-semibold text-[#1b5c56] xl:inline">Back seam</span>
+                  <span className="hidden font-semibold text-[#1b5c56] xl:inline">
+                    {canvasStatus.isBackFocused ? 'Round · Back' : 'Round · Front'}
+                  </span>
                   <span className="hidden text-[#d0d5dd] xl:inline">·</span>
                 </>
               )}
@@ -1643,6 +1650,11 @@ export function GarmentStudioWorkspace({
               <span className="hidden text-[#d0d5dd] lg:inline">·</span>
               <span className="hidden font-semibold text-[#1b5c56] tabular-nums lg:inline">
                 {composed.grid.actualWidthCm}×{composed.grid.actualHeightCm} cm
+                {layout.wrapX && (
+                  <span className="font-normal text-[#667085]">
+                    {' '}(~{Math.round((composed.grid.actualWidthCm / 2) * 10) / 10} cm flat)
+                  </span>
+                )}
               </span>
               <span className="hidden text-[#d0d5dd] xl:inline">·</span>
               <span className={cn('hidden tabular-nums xl:inline', warnCount > 0 ? 'font-semibold text-[#b45309]' : '')}>

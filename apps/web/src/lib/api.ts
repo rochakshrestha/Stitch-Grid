@@ -716,3 +716,34 @@ export function projectRenderUrl(id: string, opts: ProjectRenderUrlOptions = {})
 export function projectInstructionsUrl(id: string, format: 'markdown' | 'text' = 'markdown'): string {
   return `/api/projects/${id}/instructions?format=${format}`;
 }
+
+export interface GarmentRenderUrlOptions {
+  format?: 'png' | 'svg';
+  view?: 'mockup' | 'schematic' | 'flat';
+  width?: number;
+  cellSize?: number;
+  grid?: boolean;
+  numbers?: boolean;
+  legend?: boolean;
+  title?: boolean;
+  download?: boolean;
+  /** Cache-busting version query parameter (e.g. garment version number). */
+  v?: number;
+}
+
+export function garmentRenderUrl(id: string, opts: GarmentRenderUrlOptions = {}): string {
+  const params = new URLSearchParams();
+  if (opts.format) params.set('format', opts.format);
+  if (opts.view) params.set('view', opts.view);
+  if (opts.width !== undefined) params.set('width', String(opts.width));
+  if (opts.cellSize !== undefined) params.set('cellSize', String(opts.cellSize));
+  if (opts.grid !== undefined) params.set('grid', opts.grid ? '1' : '0');
+  if (opts.numbers !== undefined) params.set('numbers', opts.numbers ? '1' : '0');
+  if (opts.legend !== undefined) params.set('legend', opts.legend ? '1' : '0');
+  if (opts.title !== undefined) params.set('title', opts.title ? '1' : '0');
+  if (opts.download) params.set('download', '1');
+  if (opts.v !== undefined) params.set('v', String(opts.v));
+  const qs = params.toString();
+  return `/api/garments/${id}/render${qs ? `?${qs}` : ''}`;
+}
+

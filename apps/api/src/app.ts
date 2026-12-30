@@ -490,7 +490,7 @@ export function createApi(opts: ApiOptions = {}) {
             description:
               'REST API for grid-based craft charts, Garment Studio layouts, multi-part projects, and agent draft branches: pixel art, cross-stitch, fuse beads, diamond painting, knitting and crochet. ' +
               'The same operations power the web studio, this API, and the **50-tool StitchGrid MCP server** (`/mcp`).\n\n' +
-              '**Quick links** — Agent quickstart: [`/llms.txt`](/llms.txt) · Overview homepage: [`/?view=home`](/?view=home) · Web studio: [`/`](/) · Profile, API keys & Trash: [`/profile`](/profile?section=trash)\n\n' +
+              '**Quick links** — Agent quickstart: [`/llms.txt`](/llms.txt) · Public overview: [`/?view=home`](/?view=home) · Web studio: [`/`](/) · Agents & MCP: [`/profile?section=agents`](/profile?section=agents) · Trash: [`/profile?section=trash`](/profile?section=trash)\n\n' +
               '**Conventions** — Rows and columns are 1-based (`row 1, col 1` is the top-left cell). ' +
               'Colors are referenced by palette color `id` (or hex / symbol). ' +
               'Every mutating call is optimistic-concurrency guarded (`If-Match` / `expectedVersion`) and creates an automatic version snapshot you can diff and restore.',
