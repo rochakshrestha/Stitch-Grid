@@ -20,6 +20,7 @@ import {
   type SweaterConstruction,
 } from './garment.ts';
 import { gaugeMetrics, normalizeGauge } from './gauge.ts';
+import { escapeMarkdown } from './markdown.ts';
 import type { RibType } from './beanie.ts';
 import { LIMITS, type ChartDoc, type GaugeSpec, type PaletteColor } from './types.ts';
 
@@ -1603,27 +1604,28 @@ export function generateGarmentInstructions(
 
 export function garmentInstructionsToMarkdown(ins: GarmentInstructionsDoc): string {
   const lines: string[] = [];
-  lines.push(`# ${ins.title}`);
+  lines.push(`# ${escapeMarkdown(ins.title)}`);
   lines.push('');
-  lines.push(`- **Garment:** ${ins.garment}`);
+  lines.push(`- **Garment:** ${escapeMarkdown(ins.garment)}`);
   lines.push(`- **Finished size:** ${ins.finishedSize.widthCm} × ${ins.finishedSize.heightCm} cm (${ins.finishedSize.cols} st × ${ins.finishedSize.rows} rows)`);
   lines.push(`- **Gauge:** ${ins.gauge.stitches} st × ${ins.gauge.rows} rows per ${ins.gauge.swatchWidthCm} × ${ins.gauge.swatchHeightCm} cm`);
   lines.push('');
   lines.push('## Yarn & materials');
   for (const m of ins.materials) {
     const est = m.estGrams !== null ? ` · ~${m.estGrams} g (~${m.estMeters} m)` : '';
-    lines.push(`- \`${m.symbol}\` **${m.name}** (${m.hex}): ${m.stitches} st${est}`);
+    const symbol = String(m.symbol ?? '').replace(/`/g, "'");
+    lines.push(`- \`${symbol}\` **${escapeMarkdown(m.name)}** (${escapeMarkdown(m.hex)}): ${m.stitches} st${est}`);
   }
   lines.push('');
   lines.push('## Assembly order');
   for (const step of ins.assemblyOrder) {
-    lines.push(`${step.order}. **${step.section}:** ${step.text}`);
+    lines.push(`${step.order}. **${escapeMarkdown(step.section)}:** ${escapeMarkdown(step.text)}`);
   }
   if (ins.warnings.length > 0) {
     lines.push('');
     lines.push('## Fit & knitting notes');
     for (const w of ins.warnings) {
-      lines.push(`- [${w.severity.toUpperCase()}] ${w.title} — ${w.detail}`);
+      lines.push(`- [${escapeMarkdown(w.severity.toUpperCase())}] ${escapeMarkdown(w.title)} — ${escapeMarkdown(w.detail)}`);
     }
   }
   return lines.join('\n') + '\n';

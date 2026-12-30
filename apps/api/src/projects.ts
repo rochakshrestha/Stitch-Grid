@@ -5,6 +5,7 @@ import {
   computeStats,
   createChartDoc,
   describeGauge,
+  escapeMarkdown,
   finishedSizeForGrid,
   gaugeMetrics,
   generateInstructions,
@@ -298,6 +299,7 @@ function normalizeSide(value: unknown, label: string): number | null {
   if (value === undefined || value === null) return null;
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) throw new ChartError(`source ${label} must be a positive number.`);
+  if (n > 100000) throw new ChartError(`source ${label} is too large (max 100000).`);
   return Math.max(1, Math.round(n));
 }
 
@@ -987,7 +989,7 @@ function fmtCm(n: number): string {
 
 export function projectInstructionsToMarkdown(data: ProjectInstructions): string {
   const out: string[] = [];
-  out.push(`# ${data.project.title}`);
+  out.push(`# ${escapeMarkdown(data.project.title)}`);
   out.push('');
   out.push(`**Parts:** ${data.project.partCount}  `);
   out.push(`**Stitches / pieces:** ${data.project.totalStitches}  `);
@@ -995,7 +997,7 @@ export function projectInstructionsToMarkdown(data: ProjectInstructions): string
   if (data.project.gauge) {
     const m = gaugeMetrics(data.project.gauge);
     out.push(
-      `**Swatch gauge:** ${describeGauge(data.project.gauge)}${data.project.gauge.yarn ? ` · yarn: ${data.project.gauge.yarn}` : ''} — ${fmtCm(m.stitchesPerCm)} stitches/cm · ${fmtCm(m.rowsPerCm)} rows/cm`,
+      `**Swatch gauge:** ${escapeMarkdown(describeGauge(data.project.gauge))}${data.project.gauge.yarn ? ` · yarn: ${escapeMarkdown(data.project.gauge.yarn)}` : ''} — ${fmtCm(m.stitchesPerCm)} stitches/cm · ${fmtCm(m.rowsPerCm)} rows/cm`,
     );
   }
   out.push('');
@@ -1005,14 +1007,14 @@ export function projectInstructionsToMarkdown(data: ProjectInstructions): string
       ? `, ${fmtCm(part.instructions.finishedSize.widthCm)} × ${fmtCm(part.instructions.finishedSize.heightCm)} cm`
       : '';
     out.push(
-      `- **${part.label}** (\`${part.chartId}\`) — ${part.instructions.width} × ${part.instructions.height}, ${part.instructions.totalStitches} stitches${size}`,
+      `- **${escapeMarkdown(part.label)}** (\`${escapeMarkdown(part.chartId).replace(/`/g, "'")}\`) — ${part.instructions.width} × ${part.instructions.height}, ${part.instructions.totalStitches} stitches${size}`,
     );
   }
   for (const part of data.parts) {
     out.push('');
     out.push('---');
     out.push('');
-    out.push(`## Part: ${part.label}`);
+    out.push(`## Part: ${escapeMarkdown(part.label)}`);
     out.push('');
     out.push(demoteMarkdown(instructionsToMarkdown(part.instructions)));
   }

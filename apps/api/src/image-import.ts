@@ -17,7 +17,6 @@ import {
   normalizePattern,
   parseSvgGrid,
   reconstructRepeatingPattern,
-  resizeRgba,
   sampleBandAwareCellRaster,
   sampleCleanCellRaster,
   suggestSafeBackgroundMode,
@@ -34,7 +33,8 @@ import {
 } from '@stitchgrid/core';
 
 const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
-const MAX_INPUT_PIXELS = 60_000_000;
+const MAX_SVG_BYTES = 5 * 1024 * 1024;
+const MAX_INPUT_PIXELS = 40_000_000;
 // Huge uploads (e.g. phone photos) are downscaled before analysis so a 200×200 grid
 // stays fast; chart cells are far coarser than this anyway.
 const MAX_ANALYSIS_SIDE = 2400;
@@ -46,13 +46,15 @@ export async function decodeImage(bytes: Uint8Array): Promise<RgbaImage> {
     throw new ChartError(`Image is too large (${(bytes.length / 1024 / 1024).toFixed(1)} MB). Maximum size is ${MAX_IMAGE_BYTES / 1024 / 1024} MB.`);
   }
   try {
+    // Downscale inside the sharp pipeline before materializing raw RGBA so a large
+    // compressed image cannot allocate a full-resolution pixel buffer in the API.
     const { data, info } = await sharp(Buffer.from(bytes), { limitInputPixels: MAX_INPUT_PIXELS, failOn: 'none' })
       .rotate() // honour EXIF orientation from phone cameras
+      .resize(MAX_ANALYSIS_SIDE, MAX_ANALYSIS_SIDE, { fit: 'inside', withoutEnlargement: true })
       .ensureAlpha()
       .raw()
       .toBuffer({ resolveWithObject: true });
-    const image: RgbaImage = { width: info.width, height: info.height, data: new Uint8Array(data) };
-    return resizeRgba(image, MAX_ANALYSIS_SIDE, MAX_ANALYSIS_SIDE);
+    return { width: info.width, height: info.height, data: new Uint8Array(data) };
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     throw new ChartError(`Could not decode image (${detail}). Upload a PNG, JPG, WebP, GIF, TIFF or SVG file.`);
@@ -398,10 +400,27 @@ export function parseImportPayload(rawBody: unknown): ParsedImportPayload {
 export async function extractImageBytes(rawBody: unknown): Promise<Uint8Array | undefined> {
   const body = (rawBody && typeof rawBody === 'object' ? rawBody : {}) as Record<string, unknown>;
   const fileField = body.file ?? body.imageFile;
-  if (isBlobLike(fileField)) return new Uint8Array(await fileField.arrayBuffer());
+  if (isBlobLike(fileField)) {
+    if (fileField.size > MAX_IMAGE_BYTES) throw new ChartError('Image is too large. Maximum size is 30 MB.');
+    const bytes = new Uint8Array(await fileField.arrayBuffer());
+    if (bytes.length > MAX_IMAGE_BYTES) throw new ChartError('Image is too large. Maximum size is 30 MB.');
+    return bytes;
+  }
   const imageField = body.image ?? body.imageBase64 ?? body.image_base64;
-  if (isBlobLike(imageField)) return new Uint8Array(await imageField.arrayBuffer());
-  if (typeof imageField === 'string' && imageField.trim() !== '') return decodeImageString(imageField);
+  if (isBlobLike(imageField)) {
+    if (imageField.size > MAX_IMAGE_BYTES) throw new ChartError('Image is too large. Maximum size is 30 MB.');
+    const bytes = new Uint8Array(await imageField.arrayBuffer());
+    if (bytes.length > MAX_IMAGE_BYTES) throw new ChartError('Image is too large. Maximum size is 30 MB.');
+    return bytes;
+  }
+  if (typeof imageField === 'string' && imageField.trim() !== '') {
+    if (imageField.length > Math.ceil(MAX_IMAGE_BYTES * 1.5)) {
+      throw new ChartError('Image is too large. Maximum size is 30 MB.');
+    }
+    const bytes = decodeImageString(imageField);
+    if (bytes.length > MAX_IMAGE_BYTES) throw new ChartError('Image is too large. Maximum size is 30 MB.');
+    return bytes;
+  }
   return undefined;
 }
 
@@ -446,11 +465,17 @@ export async function analyzeImportRequest(rawBody: unknown): Promise<{
   const parsed = parseImportPayload(rawBody);
   const bytes = await extractImageBytes(rawBody);
   if (!bytes) return { parsed };
+  if (bytes.length > MAX_IMAGE_BYTES) {
+    throw new ChartError('Image is too large. Maximum size is 30 MB.');
+  }
 
   // Stitch Fiddle-style SVG exports carry an exact `<g id="Grid">` cell layer; parse it
   // directly instead of rasterizing so margins, rulers and grid lines never interfere.
   const head = new TextDecoder().decode(bytes.subarray(0, 8192));
   if (looksLikeSvgText(head)) {
+    if (bytes.length > MAX_SVG_BYTES) {
+      throw new ChartError('SVG is too large. Maximum size is 5 MB.');
+    }
     const text = new TextDecoder().decode(bytes);
     const targetPalette = parsed.analyze.palette?.map((c) => ({
       id: c.id,

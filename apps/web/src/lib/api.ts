@@ -169,6 +169,7 @@ export interface AuthUser {
 export interface AuthMe {
   authEnabled: boolean;
   allowSignup?: boolean;
+  inviteRequired?: boolean;
   passwordResetEmailEnabled?: boolean;
   user: AuthUser | null;
 }
@@ -389,7 +390,7 @@ export const api = {
   me: () => request<AuthMe>('/auth/me'),
   login: (input: { email: string; password: string }) =>
     request<{ user: AuthUser; expiresAt: string }>('/auth/login', withJson('POST', input)),
-  register: (input: { email: string; password: string; name?: string }) =>
+  register: (input: { email: string; password: string; name?: string; inviteCode?: string }) =>
     request<{ user: AuthUser; expiresAt: string }>('/auth/register', withJson('POST', input)),
   logout: () => request<{ ok: true }>('/auth/logout', { method: 'POST' }),
   updateProfile: (input: { name?: string | null }) =>

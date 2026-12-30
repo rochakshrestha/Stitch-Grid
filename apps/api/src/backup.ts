@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { createHash, createHmac, randomUUID } from 'node:crypto';
-import { chmodSync, readFileSync, unlinkSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -171,23 +171,35 @@ export function signS3PutRequest(
 }
 
 export function createSqliteSnapshot(sqlite: Database): { path: string; bytes: Buffer; cleanup: () => void } {
-  const snapshotPath = join(tmpdir(), `stitchgrid-backup-${randomUUID()}.sqlite`);
-  const escaped = snapshotPath.replace(/'/g, "''");
-  sqlite.exec(`VACUUM INTO '${escaped}'`);
+  // Private 0700 directory prevents other local users from reading the snapshot while it is written.
+  const dir = mkdtempSync(join(tmpdir(), 'stitchgrid-backup-'));
   try {
-    chmodSync(snapshotPath, 0o600);
+    chmodSync(dir, 0o700);
   } catch {
     /* ignore on filesystems without POSIX modes */
   }
-  const bytes = readFileSync(snapshotPath);
+  const snapshotPath = join(dir, `snapshot-${randomUUID()}.sqlite`);
   const cleanup = () => {
     try {
-      unlinkSync(snapshotPath);
+      rmSync(dir, { recursive: true, force: true });
     } catch {
       /* ignore if already removed */
     }
   };
-  return { path: snapshotPath, bytes, cleanup };
+  try {
+    const escaped = snapshotPath.replace(/'/g, "''");
+    sqlite.exec(`VACUUM INTO '${escaped}'`);
+    try {
+      chmodSync(snapshotPath, 0o600);
+    } catch {
+      /* ignore on filesystems without POSIX modes */
+    }
+    const bytes = readFileSync(snapshotPath);
+    return { path: snapshotPath, bytes, cleanup };
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
 }
 
 export async function runS3Backup(sqlite: Database, config: S3BackupConfig = loadS3BackupConfig()): Promise<{ key: string; bytes: number }> {

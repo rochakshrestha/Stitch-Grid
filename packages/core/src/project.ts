@@ -1,6 +1,6 @@
 import { computeStats } from './chart.ts';
 import { finishedSizeForGrid, normalizeGauge } from './gauge.ts';
-import type { ChartDoc, CraftId, FinishedSize, GaugeSpec } from './types.ts';
+import { ChartError, type ChartDoc, type CraftId, type FinishedSize, type GaugeSpec } from './types.ts';
 
 /**
  * A project groups several stitch charts ("parts") that belong to the same piece — e.g. a
@@ -124,14 +124,25 @@ export function projectStats(project: ProjectDoc): ProjectStats {
   };
 }
 
+const MAX_PROJECT_RENDER_PIXELS = 64_000_000;
+const MAX_PROJECT_RENDER_SIDE = 16384;
+
 /** Render the composite project (all parts at true physical scale) as an SVG string. */
 export function renderProjectSVG(project: ProjectDoc, opts: ProjectRenderOptions = {}): string {
   const bounds = projectBounds(project);
   const bw = bounds.width;
   const bh = bounds.height;
+  if (!Number.isFinite(bw) || !Number.isFinite(bh) || bw <= 0 || bh <= 0) {
+    throw new ChartError('Project bounds are invalid; check source and placement dimensions.');
+  }
   const requestedWidth = opts.width !== undefined && Number.isFinite(opts.width) ? opts.width : Math.min(bw, 1400);
   const outW = Math.max(16, Math.min(8000, Math.round(requestedWidth)));
   const outH = Math.max(1, Math.round((bh / bw) * outW));
+  if (outH > MAX_PROJECT_RENDER_SIDE || outW * outH > MAX_PROJECT_RENDER_PIXELS) {
+    throw new ChartError(
+      `Project render is too large (${outW}x${outH}); reduce width or project/placement dimensions.`,
+    );
+  }
   const bg = opts.background ?? '#ffffff';
   const showGrid = opts.showGrid === true;
   const showLabels = opts.showPartLabels === true;

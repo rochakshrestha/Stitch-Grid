@@ -7,7 +7,7 @@ let api: Api;
 let authCookie = '';
 
 async function call(method: string, path: string, body?: unknown) {
-  const headers: Record<string, string> = { cookie: authCookie };
+  const headers: Record<string, string> = { cookie: authCookie, 'x-requested-with': 'StitchGrid' };
   if (body !== undefined) headers['content-type'] = 'application/json';
   const auto = await autoVersionHeader(api, method, path, headers, body);
   if (auto) headers['if-match'] = auto;
@@ -269,7 +269,7 @@ describe('projects API', () => {
     expect(svg.text).toContain('data-label="Cuff"');
     expect(svg.text).toContain('stroke-opacity="0.18"');
 
-    const pngRes = await api.app.handle(new Request(`http://localhost/api/projects/${id}/render?width=120`, { headers: { cookie: authCookie } }));
+    const pngRes = await api.app.handle(new Request(`http://localhost/api/projects/${id}/render?width=120`, { headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' } }));
     expect(pngRes.status).toBe(200);
     expect(pngRes.headers.get('content-type')).toBe('image/png');
     const pngBytes = new Uint8Array(await pngRes.arrayBuffer());
@@ -394,7 +394,7 @@ describe('projects API', () => {
     expect(project.parts[1].stitches).toBe(32 * 9);
     expect(project.totalStitches).toBe(16 * 6 + 32 * 9);
 
-    const composite = await api.app.handle(new Request(`http://localhost/api/projects/${project.id}/render?width=190`, { headers: { cookie: authCookie } }));
+    const composite = await api.app.handle(new Request(`http://localhost/api/projects/${project.id}/render?width=190`, { headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' } }));
     expect(composite.status).toBe(200);
     expect(composite.headers.get('content-type')).toBe('image/png');
     const bytes = new Uint8Array(await composite.arrayBuffer());

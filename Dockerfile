@@ -35,7 +35,6 @@ WORKDIR /app
 ENV NODE_ENV=production \
     PORT=3000 \
     STITCHGRID_DB=/app/data/stitchgrid.sqlite \
-    STITCHGRID_COOKIE_SECURE=false \
     STITCHGRID_SESSION_DAYS=30
 
 COPY packages/core/src ./packages/core/src

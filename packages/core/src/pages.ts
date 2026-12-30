@@ -14,6 +14,11 @@ export interface PagePlan {
   cols: number;
 }
 
+import { ChartError } from './types.ts';
+
+/** Upper bound on pages produced by a single split render/PDF request. */
+export const MAX_PAGE_PLANS = 500;
+
 export interface PageLayout {
   colsPerPage: number;
   rowsPerPage: number;
@@ -37,6 +42,11 @@ export function planPages(width: number, height: number, pageCols?: number, page
   const colPages = Math.ceil(safeW / colsPerPage);
   const rowPages = Math.ceil(safeH / rowsPerPage);
   const totalPages = colPages * rowPages;
+  if (totalPages > MAX_PAGE_PLANS) {
+    throw new ChartError(
+      `Page split would create ${totalPages} pages; maximum is ${MAX_PAGE_PLANS}. Increase pageCols/pageRows or reduce the chart size.`,
+    );
+  }
   const pages: PagePlan[] = [];
 
   for (let gridRow = 0; gridRow < rowPages; gridRow++) {

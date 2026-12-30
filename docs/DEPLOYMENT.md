@@ -41,6 +41,8 @@ It is automatically built and pushed by `.github/workflows/docker-publish.yml` w
 | `STITCHGRID_MAX_VERSIONS` | `100` | Version history snapshots kept per chart (`0` disables pruning) |
 | `STITCHGRID_FROM_EMAIL` | *(empty)* | Sender address for password reset emails (e.g., `StitchGrid <noreply@yourdomain.com>`) |
 | `STITCHGRID_API_KEY_RATE_LIMIT` | `240` | Max requests/min per API key |
+| `STITCHGRID_AI_SESSION_RATE_LIMIT` | `20` | Max session-authenticated AI edit/fit requests/min per user |
+| `STITCHGRID_TRUST_PROXY` | `false` | Trust `X-Forwarded-For` / `X-Real-IP` for rate limits and audit IPs; enable only behind a trusted proxy |
 | `STITCHGRID_PUBLIC_URL` | *(empty)* | Public site URL used in reset links (e.g., `https://your-domain.example`) |
 | `BREVO_API_KEY` | *(empty)* | Optional (1st priority): Brevo HTTP API key for password reset emails |
 | `SMTP_HOST` | *(empty)* | Optional (2nd priority): generic SMTP server (`SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`) |
@@ -87,7 +89,9 @@ RCLONE_REMOTE=r2:your-backups ./scripts/backup-sqlite.sh
 # 0 3 * * * RCLONE_REMOTE=r2:your-backups /var/www/your-domain.example/scripts/backup-sqlite.sh
 
 # Direct admin password reset (revokes all existing sessions for that user)
-docker exec stitchgrid bun scripts/reset-password.ts you@example.com "new-strong-password"
+read -rs -p "New password: " NEW_PW && echo
+printf '%s\n' "$NEW_PW" | docker exec -i stitchgrid bun scripts/reset-password.ts you@example.com
+unset NEW_PW
 ```
 
 To connect a local MCP agent to your hosted StitchGrid instance:

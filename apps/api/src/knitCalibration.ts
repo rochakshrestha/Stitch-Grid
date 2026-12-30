@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import sharp, { type Metadata } from 'sharp';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import {
   ChartError,
   DEFAULT_KNIT_SHADER_PARAMS,
@@ -467,27 +467,38 @@ function weightedAverageParams(samples: KnitSampleRecord[]): KnitShaderParams {
   return blendKnitShaderParams(DEFAULT_KNIT_SHADER_PARAMS, avg, confidence);
 }
 
-export function listKnitSamples(db: AppDb): KnitSampleRecord[] {
+function profileId(ownerId: string): string {
+  return `profile:${ownerId}`;
+}
+
+export function listKnitSamples(db: AppDb, ownerId: string): KnitSampleRecord[] {
   const rows = db
     .select()
     .from(knitCalibrationSamples)
+    .where(eq(knitCalibrationSamples.ownerId, ownerId))
     .orderBy(desc(knitCalibrationSamples.createdAt))
     .all();
   return rows.map(toSampleRecord);
 }
 
-function saveGlobalProfile(db: AppDb, mode: 'default' | 'calibrated', params: KnitShaderParams): KnitCalibrationProfile {
+function saveProfile(
+  db: AppDb,
+  ownerId: string,
+  mode: 'default' | 'calibrated',
+  params: KnitShaderParams,
+): KnitCalibrationProfile {
   const now = new Date().toISOString();
   const safe = clampKnitShaderParams(params);
+  const id = profileId(ownerId);
   db.insert(knitCalibrationProfiles)
-    .values({ id: 'global', mode, params: safe, updatedAt: now })
+    .values({ id, ownerId, mode, params: safe, updatedAt: now })
     .onConflictDoUpdate({
       target: knitCalibrationProfiles.id,
-      set: { mode, params: safe, updatedAt: now },
+      set: { ownerId, mode, params: safe, updatedAt: now },
     })
     .run();
 
-  const samples = listKnitSamples(db);
+  const samples = listKnitSamples(db, ownerId);
   return {
     id: 'global',
     mode,
@@ -498,24 +509,27 @@ function saveGlobalProfile(db: AppDb, mode: 'default' | 'calibrated', params: Kn
   };
 }
 
-export function recomputeGlobalProfile(db: AppDb): KnitCalibrationProfile {
-  const enabled = listKnitSamples(db).filter((s) => s.enabled);
+export function recomputeGlobalProfile(db: AppDb, ownerId: string): KnitCalibrationProfile {
+  const enabled = listKnitSamples(db, ownerId).filter((s) => s.enabled);
   if (enabled.length === 0) {
-    return saveGlobalProfile(db, 'default', DEFAULT_KNIT_SHADER_PARAMS);
+    return saveProfile(db, ownerId, 'default', DEFAULT_KNIT_SHADER_PARAMS);
   }
   const trained = weightedAverageParams(enabled);
-  return saveGlobalProfile(db, 'calibrated', trained);
+  return saveProfile(db, ownerId, 'calibrated', trained);
 }
 
-export function getCalibrationSnapshot(db: AppDb): {
+export function getCalibrationSnapshot(
+  db: AppDb,
+  ownerId: string,
+): {
   profile: KnitCalibrationProfile;
   samples: KnitSampleRecord[];
 } {
-  const samples = listKnitSamples(db);
+  const samples = listKnitSamples(db, ownerId);
   const row = db
     .select()
     .from(knitCalibrationProfiles)
-    .where(eq(knitCalibrationProfiles.id, 'global'))
+    .where(eq(knitCalibrationProfiles.id, profileId(ownerId)))
     .get();
 
   const mode = row?.mode === 'calibrated' ? 'calibrated' : 'default';
@@ -533,9 +547,10 @@ export function getCalibrationSnapshot(db: AppDb): {
 
 export async function ingestKnitSample(
   db: AppDb,
+  ownerId: string,
   input: { bytes: Uint8Array; label?: string },
 ): Promise<{ sample: KnitSampleRecord; profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }> {
-  const existing = listKnitSamples(db);
+  const existing = listKnitSamples(db, ownerId);
   if (existing.length >= MAX_KNIT_SAMPLES) {
     throw new ChartError(`Training library is full (${MAX_KNIT_SAMPLES} photos max). Remove an older sample first.`);
   }
@@ -543,10 +558,15 @@ export async function ingestKnitSample(
   const analysis = await analyzeStockinetteImage(input.bytes);
   const id = `ks_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
   const now = new Date().toISOString();
-  const cleanLabel = (input.label ?? '').trim().replace(/[^\w\s.\-()]/g, '').slice(0, 60) || `Swatch ${existing.length + 1}`;
+  const fresh = listKnitSamples(db, ownerId);
+  if (fresh.length >= MAX_KNIT_SAMPLES) {
+    throw new ChartError(`Training library is full (${MAX_KNIT_SAMPLES} photos max). Remove an older sample first.`);
+  }
+  const cleanLabel = (input.label ?? '').trim().replace(/[^\w\s.\-()]/g, '').slice(0, 60) || `Swatch ${fresh.length + 1}`;
 
   const row: KnitCalibrationSampleRow = {
     id,
+    ownerId,
     label: cleanLabel,
     width: analysis.width,
     height: analysis.height,
@@ -558,19 +578,20 @@ export async function ingestKnitSample(
   };
 
   db.insert(knitCalibrationSamples).values(row).run();
-  const profile = recomputeGlobalProfile(db);
-  return { sample: toSampleRecord(row), profile, samples: listKnitSamples(db) };
+  const profile = recomputeGlobalProfile(db, ownerId);
+  return { sample: toSampleRecord(row), profile, samples: listKnitSamples(db, ownerId) };
 }
 
 export function updateKnitSample(
   db: AppDb,
+  ownerId: string,
   id: string,
   patch: { label?: string; enabled?: boolean },
 ): { sample: KnitSampleRecord; profile: KnitCalibrationProfile; samples: KnitSampleRecord[] } {
   const existing = db
     .select()
     .from(knitCalibrationSamples)
-    .where(eq(knitCalibrationSamples.id, id))
+    .where(and(eq(knitCalibrationSamples.id, id), eq(knitCalibrationSamples.ownerId, ownerId)))
     .get();
   if (!existing) throw new NotFoundError('Training sample not found.');
 
@@ -582,45 +603,49 @@ export function updateKnitSample(
 
   db.update(knitCalibrationSamples)
     .set({ label: nextLabel, enabled: nextEnabled })
-    .where(eq(knitCalibrationSamples.id, id))
+    .where(and(eq(knitCalibrationSamples.id, id), eq(knitCalibrationSamples.ownerId, ownerId)))
     .run();
 
   const profile =
-    patch.enabled !== undefined ? recomputeGlobalProfile(db) : getCalibrationSnapshot(db).profile;
+    patch.enabled !== undefined ? recomputeGlobalProfile(db, ownerId) : getCalibrationSnapshot(db, ownerId).profile;
   const updated = db
     .select()
     .from(knitCalibrationSamples)
-    .where(eq(knitCalibrationSamples.id, id))
+    .where(and(eq(knitCalibrationSamples.id, id), eq(knitCalibrationSamples.ownerId, ownerId)))
     .get()!;
 
-  return { sample: toSampleRecord(updated), profile, samples: listKnitSamples(db) };
+  return { sample: toSampleRecord(updated), profile, samples: listKnitSamples(db, ownerId) };
 }
 
 export function deleteKnitSample(
   db: AppDb,
+  ownerId: string,
   id: string,
 ): { ok: true; id: string; profile: KnitCalibrationProfile; samples: KnitSampleRecord[] } {
   const existing = db
     .select()
     .from(knitCalibrationSamples)
-    .where(eq(knitCalibrationSamples.id, id))
+    .where(and(eq(knitCalibrationSamples.id, id), eq(knitCalibrationSamples.ownerId, ownerId)))
     .get();
   if (!existing) throw new NotFoundError('Training sample not found.');
 
-  db.delete(knitCalibrationSamples).where(eq(knitCalibrationSamples.id, id)).run();
-  const profile = recomputeGlobalProfile(db);
-  return { ok: true, id, profile, samples: listKnitSamples(db) };
+  db.delete(knitCalibrationSamples)
+    .where(and(eq(knitCalibrationSamples.id, id), eq(knitCalibrationSamples.ownerId, ownerId)))
+    .run();
+  const profile = recomputeGlobalProfile(db, ownerId);
+  return { ok: true, id, profile, samples: listKnitSamples(db, ownerId) };
 }
 
 export function updateCalibrationProfile(
   db: AppDb,
+  ownerId: string,
   input: { mode?: 'default' | 'calibrated'; params?: Partial<KnitShaderParams>; retrain?: boolean },
 ): { profile: KnitCalibrationProfile; samples: KnitSampleRecord[] } {
   if (input.retrain) {
-    const profile = recomputeGlobalProfile(db);
-    return { profile, samples: listKnitSamples(db) };
+    const profile = recomputeGlobalProfile(db, ownerId);
+    return { profile, samples: listKnitSamples(db, ownerId) };
   }
-  const current = getCalibrationSnapshot(db).profile;
+  const current = getCalibrationSnapshot(db, ownerId).profile;
   const nextMode = input.mode ?? current.mode;
   const nextParams =
     input.params !== undefined
@@ -628,16 +653,19 @@ export function updateCalibrationProfile(
       : nextMode === 'default'
         ? DEFAULT_KNIT_SHADER_PARAMS
         : current.params;
-  const profile = saveGlobalProfile(db, nextMode, nextParams);
-  return { profile, samples: listKnitSamples(db) };
+  const profile = saveProfile(db, ownerId, nextMode, nextParams);
+  return { profile, samples: listKnitSamples(db, ownerId) };
 }
 
-export function resetCalibrationProfile(db: AppDb): {
+export function resetCalibrationProfile(
+  db: AppDb,
+  ownerId: string,
+): {
   profile: KnitCalibrationProfile;
   samples: KnitSampleRecord[];
 } {
-  const profile = saveGlobalProfile(db, 'default', DEFAULT_KNIT_SHADER_PARAMS);
-  return { profile, samples: listKnitSamples(db) };
+  const profile = saveProfile(db, ownerId, 'default', DEFAULT_KNIT_SHADER_PARAMS);
+  return { profile, samples: listKnitSamples(db, ownerId) };
 }
 
 /**

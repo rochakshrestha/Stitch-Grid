@@ -1,7 +1,7 @@
 import { Elysia, t } from 'elysia';
 import { cors } from '@elysiajs/cors';
 import { swagger } from '@elysiajs/swagger';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { join, resolve, sep } from 'node:path';
@@ -14,6 +14,7 @@ import {
   GARMENT_LAYOUT_JSON_SCHEMA,
   GARMENT_LAYOUT_SCHEMA_VERSION,
   GARMENT_SIZE_PRESETS,
+  LIMITS,
   analyzeImage,
   applyOps,
   buildGarmentExport,
@@ -59,7 +60,7 @@ import { renderChartPNG, renderChartSVG, renderGarmentPNG, renderProjectPNG, typ
 import { renderChartDOCX, renderChartXLSX } from '@stitchgrid/core/office';
 import { renderProjectSVG } from '@stitchgrid/core';
 import { createDb } from './db/client.ts';
-import { chartDrafts, gaugePresets, projectParts, projects as projectsTable } from './db/schema.ts';
+import { apiKeys, chartDrafts, connectedClients, gaugePresets, projectParts, projects as projectsTable, sessions } from './db/schema.ts';
 import * as auth from './auth.ts';
 import * as charts from './charts.ts';
 import * as garments from './garments.ts';
@@ -87,10 +88,14 @@ export interface ApiOptions {
   authEnabled?: boolean;
   /** Allow new users to register accounts. Defaults to STITCHGRID_ALLOW_SIGNUP or true. */
   allowSignup?: boolean;
+  /** Optional invite code required for registration. Defaults to STITCHGRID_INVITE_CODE. */
+  inviteCode?: string;
   /** Override auth rate limits (mainly useful for tests). */
   authLimits?: { loginMax?: number; registerMax?: number; windowMs?: number };
   /** Max requests per minute per API key (default STITCHGRID_API_KEY_RATE_LIMIT or 240). */
   apiKeyRatePerMinute?: number;
+  /** Max session-authenticated AI requests per minute (default STITCHGRID_AI_SESSION_RATE_LIMIT or 20). */
+  aiSessionRatePerMinute?: number;
 }
 
 const DEFAULT_DB = resolve(import.meta.dir, '../../../data/stitchgrid.sqlite');
@@ -112,6 +117,13 @@ function parseBool(value: string | undefined, fallback: boolean): boolean {
   if (/^(1|true|yes|on)$/i.test(value)) return true;
   if (/^(0|false|no|off)$/i.test(value)) return false;
   return fallback;
+}
+
+function secretsEqual(a: string, b: string): boolean {
+  const ba = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ba.length !== bb.length) return false;
+  return timingSafeEqual(ba, bb);
 }
 
 function parseOptionalBool(value: string | undefined): boolean | undefined {
@@ -323,6 +335,7 @@ export function createApi(opts: ApiOptions = {}) {
     opts.sessionTtlDays ?? (Number.parseInt(process.env.STITCHGRID_SESSION_DAYS ?? '', 10) || auth.DEFAULT_SESSION_TTL_DAYS);
   const authEnabled = opts.authEnabled ?? parseBool(process.env.STITCHGRID_AUTH_ENABLED, true);
   const allowSignup = opts.allowSignup ?? parseBool(process.env.STITCHGRID_ALLOW_SIGNUP, true);
+  const inviteCode = (opts.inviteCode ?? process.env.STITCHGRID_INVITE_CODE ?? '').trim();
   const emailConfig = loadEmailConfig();
   const passwordResetEmailEnabled = emailConfig.provider !== 'none';
   let lastEmailError: string | null = null;
@@ -395,6 +408,10 @@ export function createApi(opts: ApiOptions = {}) {
   });
   const apiKeyLimiter = new auth.ApiKeyRateLimiter({
     max: opts.apiKeyRatePerMinute ?? (Number.parseInt(process.env.STITCHGRID_API_KEY_RATE_LIMIT ?? '', 10) || 240),
+    windowMs: 60_000,
+  });
+  const aiSessionLimiter = new auth.ApiKeyRateLimiter({
+    max: opts.aiSessionRatePerMinute ?? (Number.parseInt(process.env.STITCHGRID_AI_SESSION_RATE_LIMIT ?? '', 10) || 20),
     windowMs: 60_000,
   });
 
@@ -505,7 +522,8 @@ export function createApi(opts: ApiOptions = {}) {
     })
     .onBeforeHandle(({ request, authCtx, set }) => {
       const method = request.method.toUpperCase();
-      const pathname = new URL(request.url).pathname;
+      const rawPathname = new URL(request.url).pathname;
+      const pathname = rawPathname.length > 1 ? rawPathname.replace(/\/+$/, '') : rawPathname;
       if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
         const isAuthCookieRoute =
           pathname === '/api/auth/login' ||
@@ -520,6 +538,18 @@ export function createApi(opts: ApiOptions = {}) {
           }
         }
       }
+      if (
+        authCtx?.via === 'session' &&
+        method === 'POST' &&
+        (pathname.endsWith('/ai-edit') || pathname === '/api/garment-studio/ai-fit')
+      ) {
+        const lim = aiSessionLimiter.check(authCtx.user.id);
+        if (!lim.ok) {
+          set.status = 429;
+          set.headers['retry-after'] = String(lim.retryAfterSec);
+          return { error: `AI request limit exceeded. Retry in ${lim.retryAfterSec}s.` };
+        }
+      }
       if (authCtx?.via !== 'api-key') return;
       // API key requests are scoped + rate limited. Session requests are unrestricted.
       const keyId = authCtx.apiKeyId ?? 'unknown';
@@ -529,6 +559,8 @@ export function createApi(opts: ApiOptions = {}) {
         set.headers['retry-after'] = String(rate.retryAfterSec);
         return { error: `API key rate limit exceeded. Retry in ${rate.retryAfterSec}s.` };
       }
+      // Record last-used metadata and the activity row only after the limiter allows the request.
+      auth.recordApiKeyUsage(db, authCtx, request);
       const publicPaths = new Set([
         '/api/health',
         '/api/crafts',
@@ -575,11 +607,21 @@ export function createApi(opts: ApiOptions = {}) {
           set.status = 403;
           return { error: msg, code: 'API_KEY_CHART_SCOPE_REQUIRED' };
         };
+        const decodeSegment = (raw: string): string => {
+          try {
+            return decodeURIComponent(raw);
+          } catch {
+            return raw;
+          }
+        };
         const projectAllowed = (projectId: string): boolean => {
           if (allowed.has(projectId)) return true;
           const parts = db.select().from(projectParts).where(eq(projectParts.projectId, projectId)).all();
           return parts.length > 0 && parts.every((p) => allowed.has(p.chartId));
         };
+        if (pathname === '/api/auth/me' && method !== 'GET' && method !== 'HEAD') {
+          return denyChartScoped('This API key is limited to specific charts and cannot change account settings.');
+        }
         if (pathname === '/api/charts' && method === 'POST') {
           return denyChartScoped('This API key is limited to specific charts and cannot create new charts.');
         }
@@ -594,28 +636,30 @@ export function createApi(opts: ApiOptions = {}) {
         }
         const chartMatch = /^\/api\/charts\/([^/]+)(?:\/|$)/.exec(pathname);
         if (chartMatch && !['import', 'qr'].includes(chartMatch[1]!)) {
-          if (!allowed.has(chartMatch[1]!)) {
-            return denyChartScoped(`This API key is not scoped to chart "${chartMatch[1]}".`);
+          const chartId = decodeSegment(chartMatch[1]!);
+          if (!allowed.has(chartId)) {
+            return denyChartScoped(`This API key is not scoped to chart "${chartId}".`);
           }
         }
         const draftMatch = /^\/api\/drafts\/([^/]+)(?:\/|$)/.exec(pathname);
         if (draftMatch) {
-          const draft = db.select({ chartId: chartDrafts.chartId }).from(chartDrafts).where(eq(chartDrafts.id, draftMatch[1]!)).get();
+          const draftId = decodeSegment(draftMatch[1]!);
+          const draft = db.select({ chartId: chartDrafts.chartId }).from(chartDrafts).where(eq(chartDrafts.id, draftId)).get();
           if (draft && !allowed.has(draft.chartId)) {
-            return denyChartScoped(`This API key is not scoped to the chart behind draft "${draftMatch[1]}".`);
+            return denyChartScoped(`This API key is not scoped to the chart behind draft "${draftId}".`);
           }
         }
         const projectMatch = /^\/api\/projects\/([^/]+)(?:\/|$)/.exec(pathname);
-        if (projectMatch && !projectAllowed(projectMatch[1]!)) {
-          return denyChartScoped(`This API key is not scoped to project "${projectMatch[1]}".`);
+        if (projectMatch && !projectAllowed(decodeSegment(projectMatch[1]!))) {
+          return denyChartScoped(`This API key is not scoped to project "${decodeSegment(projectMatch[1]!)}".`);
         }
         const trashChartMatch = /^\/api\/trash\/charts\/([^/]+)/.exec(pathname);
-        if (trashChartMatch && !allowed.has(trashChartMatch[1]!)) {
-          return denyChartScoped(`This API key is not scoped to chart "${trashChartMatch[1]}".`);
+        if (trashChartMatch && !allowed.has(decodeSegment(trashChartMatch[1]!))) {
+          return denyChartScoped(`This API key is not scoped to chart "${decodeSegment(trashChartMatch[1]!)}".`);
         }
         const trashProjectMatch = /^\/api\/trash\/projects\/([^/]+)/.exec(pathname);
-        if (trashProjectMatch && !projectAllowed(trashProjectMatch[1]!)) {
-          return denyChartScoped(`This API key is not scoped to project "${trashProjectMatch[1]}".`);
+        if (trashProjectMatch && !projectAllowed(decodeSegment(trashProjectMatch[1]!))) {
+          return denyChartScoped(`This API key is not scoped to project "${decodeSegment(trashProjectMatch[1]!)}".`);
         }
         const allowedPrefixes = [
           '/api/charts',
@@ -634,11 +678,18 @@ export function createApi(opts: ApiOptions = {}) {
       }
     })
     .onAfterResponse(({ request, authCtx, set }) => {
-      if (authCtx?.via !== 'api-key' || !authCtx.apiKeyId) return;
+      if (authCtx?.via !== 'api-key' || !authCtx.apiKeyId || !authCtx.activityRecorded) return;
       try {
         const pathname = new URL(request.url).pathname;
         const status = typeof set.status === 'number' ? set.status : 200;
-        auth.recordApiKeyActivityStatus(db, authCtx.apiKeyId, request.method.toUpperCase(), pathname, status);
+        auth.recordApiKeyActivityStatus(
+          db,
+          authCtx.apiKeyId,
+          request.method.toUpperCase(),
+          pathname,
+          status,
+          authCtx.activityId,
+        );
       } catch {
         /* audit logging must never break requests */
       }
@@ -759,6 +810,13 @@ export function createApi(opts: ApiOptions = {}) {
             set.status = 429;
             return { error: 'Too many registration attempts. Try again later.' };
           }
+          if (inviteCode) {
+            const provided = typeof body.inviteCode === 'string' ? body.inviteCode.trim() : '';
+            if (!provided || !secretsEqual(provided, inviteCode)) {
+              set.status = 403;
+              return { error: 'A valid invite code is required to register.' };
+            }
+          }
           const user = await auth.registerUser(db, body);
           const session = auth.createSession(db, user.id, { ttlDays: sessionTtlDays });
           set.headers['set-cookie'] = auth.sessionCookie(session.token, cookieOptsFor(request));
@@ -773,6 +831,7 @@ export function createApi(opts: ApiOptions = {}) {
           email: t.String({ description: 'Account email address' }),
           password: t.String({ description: 'Password (minimum 8 characters)' }),
           name: t.Optional(t.String({ description: 'Optional display name' })),
+          inviteCode: t.Optional(t.String({ description: 'Required when STITCHGRID_INVITE_CODE is configured' })),
         }),
         detail: { tags: ['Auth'], summary: 'Create a local account and start a session' },
       },
@@ -785,10 +844,9 @@ export function createApi(opts: ApiOptions = {}) {
             set.status = 429;
             return { error: 'Too many login attempts. Try again later.' };
           }
-          const user = await auth.loginUser(db, body);
-          const session = auth.createSession(db, user.id, { ttlDays: sessionTtlDays });
-          set.headers['set-cookie'] = auth.sessionCookie(session.token, cookieOptsFor(request));
-          return { user, expiresAt: session.expiresAt };
+          const loggedIn = await auth.loginWithSession(db, body, { ttlDays: sessionTtlDays });
+          set.headers['set-cookie'] = auth.sessionCookie(loggedIn.token, cookieOptsFor(request));
+          return { user: loggedIn.user, expiresAt: loggedIn.expiresAt };
         } catch (err) {
           return handleError(set, err);
         }
@@ -816,6 +874,7 @@ export function createApi(opts: ApiOptions = {}) {
       ({ authCtx }) => ({
         authEnabled,
         allowSignup,
+        inviteRequired: Boolean(inviteCode),
         passwordResetEmailEnabled,
         user: authCtx?.user ?? (authEnabled ? null : auth.getOrCreateLocalUser(db)),
       }),
@@ -848,10 +907,9 @@ export function createApi(opts: ApiOptions = {}) {
             set.status = 429;
             return { error: 'Too many password attempts. Try again later.' };
           }
-          const user = await auth.changePassword(db, ctx.user.id, body);
-          const session = auth.createSession(db, user.id, { ttlDays: sessionTtlDays });
-          set.headers['set-cookie'] = auth.sessionCookie(session.token, cookieOptsFor(request));
-          return { ok: true, user };
+          const changed = await auth.changePasswordWithSession(db, ctx.user.id, body, { ttlDays: sessionTtlDays });
+          set.headers['set-cookie'] = auth.sessionCookie(changed.token, cookieOptsFor(request));
+          return { ok: true, user: changed.user };
         } catch (err) {
           return handleError(set, err);
         }
@@ -885,18 +943,20 @@ export function createApi(opts: ApiOptions = {}) {
             const safeUrl = resetUrl.replace(/[&<>"']/g, (ch) =>
               ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch] ?? ch,
             );
-            try {
-              await sendEmail(emailConfig, {
-                to: created.user.email,
-                subject: 'Reset your StitchGrid password',
-                text: `Reset your StitchGrid password using this link (expires in ${auth.RESET_TOKEN_TTL_MINUTES} minutes):\n\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`,
-                html: `<p>Reset your StitchGrid password (expires in ${auth.RESET_TOKEN_TTL_MINUTES} minutes):</p><p><a href="${safeUrl}">Reset password</a></p><p>If you did not request this, you can ignore this email.</p>`,
+            // Send after returning the generic response so known/unknown accounts have the same latency.
+            void sendEmail(emailConfig, {
+              to: created.user.email,
+              subject: 'Reset your StitchGrid password',
+              text: `Reset your StitchGrid password using this link (expires in ${auth.RESET_TOKEN_TTL_MINUTES} minutes):\n\n${resetUrl}\n\nIf you did not request this, you can ignore this email.`,
+              html: `<p>Reset your StitchGrid password (expires in ${auth.RESET_TOKEN_TTL_MINUTES} minutes):</p><p><a href="${safeUrl}">Reset password</a></p><p>If you did not request this, you can ignore this email.</p>`,
+            })
+              .then(() => {
+                lastEmailError = null;
+              })
+              .catch((err) => {
+                lastEmailError = err instanceof Error ? err.message : 'Email delivery failed.';
+                console.error(`[stitchgrid-api] password reset email failed via ${emailConfig.provider}:`, lastEmailError);
               });
-              lastEmailError = null;
-            } catch (err) {
-              lastEmailError = err instanceof Error ? err.message : 'Email delivery failed.';
-              console.error(`[stitchgrid-api] password reset email failed via ${emailConfig.provider}:`, lastEmailError);
-            }
           }
           return {
             ok: true,
@@ -982,8 +1042,9 @@ export function createApi(opts: ApiOptions = {}) {
               }),
             ),
             chartIds: t.Optional(
-              t.Array(t.String(), {
-                description: 'Optional allowlist of chart ids this key may access (empty/omitted = all charts).',
+              t.Array(t.String({ maxLength: 80 }), {
+                maxItems: auth.MAX_CHART_IDS,
+                description: `Optional allowlist of chart ids this key may access (up to ${auth.MAX_CHART_IDS}; empty/omitted = all charts).`,
               }),
             ),
             expiresInDays: t.Optional(
@@ -1085,8 +1146,8 @@ export function createApi(opts: ApiOptions = {}) {
           t.Object({
             clientName: t.Optional(t.String({ maxLength: 80 })),
             clientVersion: t.Optional(t.String({ maxLength: 40 })),
-            scopes: t.Optional(t.Array(t.String())),
-            chartIds: t.Optional(t.Array(t.String())),
+            scopes: t.Optional(t.Array(t.String(), { maxItems: auth.MAX_SCOPE_VALUES })),
+            chartIds: t.Optional(t.Array(t.String({ maxLength: 80 }), { maxItems: auth.MAX_CHART_IDS })),
           }),
         ),
         detail: { tags: ['Auth'], summary: 'Start a device pairing flow (returns device_code + user_code to approve in the web app)' },
@@ -1146,8 +1207,8 @@ export function createApi(opts: ApiOptions = {}) {
       {
         body: t.Object({
           userCode: t.String(),
-          scopes: t.Optional(t.Array(t.String())),
-          chartIds: t.Optional(t.Array(t.String())),
+          scopes: t.Optional(t.Array(t.String(), { maxItems: auth.MAX_SCOPE_VALUES })),
+          chartIds: t.Optional(t.Array(t.String({ maxLength: 80 }), { maxItems: auth.MAX_CHART_IDS })),
         }),
         detail: { tags: ['Auth'], summary: 'Approve a device pairing request and connect the client (session-only)' },
       },
@@ -1358,6 +1419,7 @@ export function createApi(opts: ApiOptions = {}) {
       '/api/charts/import',
       async ({ body, set, authCtx }) => {
         try {
+          const ctx = requireAuthCtx(authCtx);
           const { parsed, analysis, bytes } = await analyzeImportRequest(body);
           if (analysis && bytes) {
             if (parsed.cells !== undefined || parsed.rows !== undefined) {
@@ -1377,7 +1439,7 @@ export function createApi(opts: ApiOptions = {}) {
               note: parsed.note ?? 'Imported from image',
               gauge: parsed.gauge,
               pattern: parsed.pattern,
-            }, ownerOf(authCtx));
+            }, ctx.user.id);
             set.status = 201;
             return record;
           }
@@ -1399,7 +1461,7 @@ export function createApi(opts: ApiOptions = {}) {
             note: parsed.note ?? 'Imported grid',
             gauge: parsed.gauge,
             pattern: parsed.pattern,
-          }, ownerOf(authCtx));
+          }, ctx.user.id);
           set.status = 201;
           return record;
         } catch (err) {
@@ -1602,7 +1664,7 @@ export function createApi(opts: ApiOptions = {}) {
           rows: t.Optional(t.Array(t.String())),
           symbolRows: t.Optional(t.Array(t.String())),
           mapping: t.Optional(t.Record(t.String(), t.Union([t.String(), t.Null()]))),
-          ops: t.Optional(t.Array(t.Any())),
+          ops: t.Optional(t.Array(t.Any(), { maxItems: LIMITS.maxOps })),
           format: t.Optional(t.String({ description: '"png" (default), "svg", "ascii" or "json"' })),
           cellSize: t.Optional(t.Integer({ minimum: 8, maximum: 80 })),
           symbols: t.Optional(t.Boolean()),
@@ -1770,8 +1832,9 @@ export function createApi(opts: ApiOptions = {}) {
         }),
         body: t.Object({
           ops: t.Array(t.Any(), {
+            maxItems: LIMITS.maxOps,
             description:
-              'Batch of operations applied atomically. Op types: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, tileRegion, resize, paletteAdd, paletteUpdate, paletteRemove, layerAdd, layerDuplicate, layerRename, layerUpdate, layerRemove, layerReorder, layerActivate. Drawing ops default to the active layer (override with layerId or allLayers:true).',
+              `Batch of operations applied atomically (maximum ${LIMITS.maxOps} per request). Op types: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, tileRegion, resize, paletteAdd, paletteUpdate, paletteRemove, layerAdd, layerDuplicate, layerRename, layerUpdate, layerRemove, layerReorder, layerActivate. Drawing ops default to the active layer (override with layerId or allLayers:true).`,
           }),
           note: t.Optional(t.String({ description: 'Optional snapshot label shown in version history' })),
           expectedVersion: t.Optional(t.Integer({ minimum: 1, description: 'Optimistic concurrency version guard; returns 409 with diff on mismatch.' })),
@@ -3006,10 +3069,22 @@ export function createApi(opts: ApiOptions = {}) {
       '/api/projects/:id/parts',
       ({ params, body, request, query, set, authCtx }) => {
         try {
-          const meta = resolveActorMeta(request, authCtx, body as { expectedVersion?: number }, query);
+          const ctx = requireAuthCtx(authCtx);
+          if (ctx.chartIds && ctx.chartIds.length > 0) {
+            const raw = body as Record<string, unknown>;
+            const allowed = new Set(ctx.chartIds);
+            if (typeof raw.chartId !== 'string' || !allowed.has(raw.chartId)) {
+              set.status = 403;
+              return {
+                error: 'This API key is not scoped to the chart being attached to the project.',
+                code: 'API_KEY_CHART_SCOPE_REQUIRED',
+              };
+            }
+          }
+          const meta = resolveActorMeta(request, ctx, body as { expectedVersion?: number }, query);
           const input = { ...(body as Record<string, unknown>) };
           delete input.expectedVersion;
-          return projects.addProjectPart(db, params.id, input as unknown as projects.ProjectPartInput, ownerOf(authCtx), meta);
+          return projects.addProjectPart(db, params.id, input as unknown as projects.ProjectPartInput, ctx.user.id, meta);
         } catch (err) {
           return handleError(set, err);
         }
@@ -3100,9 +3175,10 @@ export function createApi(opts: ApiOptions = {}) {
         query: t.Object({ expectedVersion: t.Optional(t.String()) }),
         body: t.Object({
           ops: t.Array(t.Any(), {
+            maxItems: LIMITS.maxOps,
             description:
-              'Chart ops each with a `part` selector (chart id or label): e.g. {"part":"Cap","type":"set","cells":[[1,1,"dark"]]}. ' +
-              'When the project has one part the selector may be omitted. All ops are validated and applied atomically.',
+              `Chart ops each with a \`part\` selector (chart id or label): e.g. {"part":"Cap","type":"set","cells":[[1,1,"dark"]]}. ` +
+              `When the project has one part the selector may be omitted. All ops are validated and applied atomically (maximum ${LIMITS.maxOps} per request).`,
           }),
           note: t.Optional(t.String({ description: 'Optional version note for every affected part' })),
           expectedVersion: t.Optional(t.Integer({ minimum: 1 })),
@@ -3197,8 +3273,8 @@ export function createApi(opts: ApiOptions = {}) {
       '/api/knit-calibration',
       ({ authCtx, set }) => {
         try {
-          requireAuthCtx(authCtx);
-          return knitCalibration.getCalibrationSnapshot(db);
+          const owner = ownerOf(authCtx);
+          return knitCalibration.getCalibrationSnapshot(db, owner);
         } catch (err) {
           return handleError(set, err);
         }
@@ -3214,7 +3290,7 @@ export function createApi(opts: ApiOptions = {}) {
       '/api/knit-calibration/samples',
       async ({ body, set, authCtx }) => {
         try {
-          requireAuthCtx(authCtx);
+          const owner = ownerOf(authCtx);
           const obj = (body && typeof body === 'object' ? body : {}) as {
             file?: unknown;
             image?: unknown;
@@ -3239,7 +3315,7 @@ export function createApi(opts: ApiOptions = {}) {
             throw new ChartError('Provide a multipart "file" upload or JSON "image" base64/data URL.');
           }
 
-          const result = await knitCalibration.ingestKnitSample(db, { bytes, label });
+          const result = await knitCalibration.ingestKnitSample(db, owner, { bytes, label });
           set.status = 201;
           return result;
         } catch (err) {
@@ -3261,8 +3337,8 @@ export function createApi(opts: ApiOptions = {}) {
       '/api/knit-calibration/samples/:id',
       ({ params, body, set, authCtx }) => {
         try {
-          requireAuthCtx(authCtx);
-          return knitCalibration.updateKnitSample(db, params.id, {
+          const owner = ownerOf(authCtx);
+          return knitCalibration.updateKnitSample(db, owner, params.id, {
             label: body.label,
             enabled: body.enabled,
           });
@@ -3286,8 +3362,8 @@ export function createApi(opts: ApiOptions = {}) {
       '/api/knit-calibration/samples/:id',
       ({ params, set, authCtx }) => {
         try {
-          requireAuthCtx(authCtx);
-          return knitCalibration.deleteKnitSample(db, params.id);
+          const owner = ownerOf(authCtx);
+          return knitCalibration.deleteKnitSample(db, owner, params.id);
         } catch (err) {
           return handleError(set, err);
         }
@@ -3304,8 +3380,8 @@ export function createApi(opts: ApiOptions = {}) {
       '/api/knit-calibration',
       ({ body, set, authCtx }) => {
         try {
-          requireAuthCtx(authCtx);
-          return knitCalibration.updateCalibrationProfile(db, {
+          const owner = ownerOf(authCtx);
+          return knitCalibration.updateCalibrationProfile(db, owner, {
             mode: body.mode as 'default' | 'calibrated' | undefined,
             params: body.params as Record<string, number> | undefined,
             retrain: body.retrain,
@@ -3330,8 +3406,8 @@ export function createApi(opts: ApiOptions = {}) {
       '/api/knit-calibration/reset',
       ({ set, authCtx }) => {
         try {
-          requireAuthCtx(authCtx);
-          return knitCalibration.resetCalibrationProfile(db);
+          const owner = ownerOf(authCtx);
+          return knitCalibration.resetCalibrationProfile(db, owner);
         } catch (err) {
           return handleError(set, err);
         }
@@ -3364,26 +3440,36 @@ export function createApi(opts: ApiOptions = {}) {
                   closed = true;
                 }
               };
-              send('hello', JSON.stringify({ version: current.version, updatedAt: current.updatedAt, presence: currentPresence(chartId) }));
-              const listener = (event: string, data: string) => send(event, data);
-              let listeners = chartListeners.get(chartId);
-              if (!listeners) {
-                listeners = new Set();
-                chartListeners.set(chartId, listeners);
-              }
-              listeners.add(listener);
-              const heartbeat = setInterval(() => {
-                if (closed) return;
+              const credentialStillValid = (): boolean => {
                 try {
-                  controller.enqueue(encoder.encode(': ping\n\n'));
+                  if (!authCtx || authCtx.user.id !== owner) return false;
+                  if (authCtx.via === 'session') {
+                    if (!authCtx.sessionId) return false;
+                    const sess = db.select().from(sessions).where(eq(sessions.id, authCtx.sessionId)).get();
+                    return Boolean(sess && Date.parse(sess.expiresAt) > Date.now());
+                  }
+                  if (authCtx.via === 'api-key') {
+                    if (!authCtx.apiKeyId || !authCtx.apiKeyHash) return false;
+                    const keyRow = db.select().from(apiKeys).where(eq(apiKeys.id, authCtx.apiKeyId)).get();
+                    if (!keyRow || keyRow.keyHash !== authCtx.apiKeyHash) return false;
+                    if (keyRow.expiresAt && Date.parse(keyRow.expiresAt) <= Date.now()) return false;
+                    if (keyRow.clientId) {
+                      const client = db.select().from(connectedClients).where(eq(connectedClients.id, keyRow.clientId)).get();
+                      if (!client || client.revokedAt) return false;
+                    }
+                    return true;
+                  }
                 } catch {
-                  closed = true;
+                  return false;
                 }
-              }, 25_000);
+                return false;
+              };
+              let listener: (event: string, data: string) => void = () => {};
+              let heartbeat: ReturnType<typeof setInterval> | undefined;
               const cleanup = () => {
                 if (closed) return;
                 closed = true;
-                clearInterval(heartbeat);
+                if (heartbeat) clearInterval(heartbeat);
                 const set = chartListeners.get(chartId);
                 set?.delete(listener);
                 if (set && set.size === 0) chartListeners.delete(chartId);
@@ -3393,6 +3479,32 @@ export function createApi(opts: ApiOptions = {}) {
                   /* already closed */
                 }
               };
+              listener = (event: string, data: string) => {
+                if (!credentialStillValid()) {
+                  cleanup();
+                  return;
+                }
+                send(event, data);
+              };
+              send('hello', JSON.stringify({ version: current.version, updatedAt: current.updatedAt, presence: currentPresence(chartId) }));
+              let listeners = chartListeners.get(chartId);
+              if (!listeners) {
+                listeners = new Set();
+                chartListeners.set(chartId, listeners);
+              }
+              listeners.add(listener);
+              heartbeat = setInterval(() => {
+                if (closed) return;
+                if (!credentialStillValid()) {
+                  cleanup();
+                  return;
+                }
+                try {
+                  controller.enqueue(encoder.encode(': ping\n\n'));
+                } catch {
+                  cleanup();
+                }
+              }, 25_000);
               request.signal.addEventListener('abort', cleanup);
             },
           });
@@ -3579,7 +3691,7 @@ export function createApi(opts: ApiOptions = {}) {
         params: t.Object({ id: t.String() }),
         query: t.Object({ expectedVersion: t.Optional(t.String()) }),
         body: t.Object({
-          ops: t.Array(t.Any(), { description: 'Chart ops applied to the draft copy (same ops as /api/charts/{id}/ops)' }),
+          ops: t.Array(t.Any(), { maxItems: LIMITS.maxOps, description: `Chart ops applied to the draft copy (same ops as /api/charts/{id}/ops; maximum ${LIMITS.maxOps} per request)` }),
           note: t.Optional(t.String()),
           expectedVersion: t.Optional(t.Integer({ minimum: 1, description: 'Draft version guard (required; or If-Match header)' })),
           actor: t.Optional(t.String()),
@@ -3656,7 +3768,10 @@ export function createApi(opts: ApiOptions = {}) {
         const set = new Set(allowed);
         return {
           charts: trashCharts.filter((c) => set.has(c.id)),
-          projects: trashProjects.filter((p) => set.has(p.id) || ((p as { chartIds?: string[] }).chartIds ?? []).every((id) => set.has(id))),
+          projects: trashProjects.filter((p) => {
+            const chartIds = (p as { chartIds?: string[] }).chartIds ?? [];
+            return set.has(p.id) || (chartIds.length > 0 && chartIds.every((id) => set.has(id)));
+          }),
         };
       },
       { detail: { tags: ['Trash'], summary: 'List soft-deleted charts and projects' } },

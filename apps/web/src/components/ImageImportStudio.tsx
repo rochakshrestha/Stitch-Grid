@@ -60,6 +60,7 @@ import {
   suggestSafeBackgroundMode,
   type GraphGridDetection,
 } from '@/lib/graph-grid-detect';
+import { readImageDimensions } from '@/lib/imageDimensions';
 import { cn } from '@/lib/utils';
 
 export interface ImportedImagePayload {
@@ -94,6 +95,8 @@ interface CachedSource {
 }
 
 const MAX_ANALYSIS_SIDE = 2000;
+const MAX_FILE_BYTES = 30 * 1024 * 1024;
+const MAX_SVG_FILE_BYTES = 5 * 1024 * 1024;
 
 function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
@@ -219,6 +222,13 @@ function svgAnalysisToRaster(analysis: ImportAnalysis): { image: RgbaImage; cell
 }
 
 async function fileToRgba(file: File): Promise<RgbaImage> {
+  if (file.size > MAX_FILE_BYTES) {
+    throw new Error('Image file is too large (maximum 30 MB).');
+  }
+  const dimensions = await readImageDimensions(file);
+  if (dimensions && dimensions.width * dimensions.height > 40_000_000) {
+    throw new Error('Image dimensions are too large (maximum 40 megapixels).');
+  }
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(file);
@@ -490,11 +500,23 @@ export function ImageImportStudio({
         setFileError('Please choose an image file (PNG, JPG, WebP) or a Stitch Fiddle SVG.');
         return;
       }
+      if (file.size > MAX_FILE_BYTES) {
+        setFileError('File is too large (maximum 30 MB).');
+        return;
+      }
+      if (isSvg && file.size > MAX_SVG_FILE_BYTES) {
+        setFileError('SVG file is too large (maximum 5 MB).');
+        return;
+      }
       setLoadingFile(true);
       setFileError(null);
       try {
         if (isSvg) {
-          const parsed = parseSvgGrid(await file.text());
+          const svgText = await file.text();
+          if (svgText.length > MAX_SVG_FILE_BYTES) {
+            throw new Error('SVG file is too large (maximum 5 MB).');
+          }
+          const parsed = parseSvgGrid(svgText);
           const { image: img, cellPx } = svgAnalysisToRaster(parsed);
           const full: ImageCrop = { x: 0, y: 0, width: img.width, height: img.height };
           cacheRef.current = null;

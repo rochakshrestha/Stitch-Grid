@@ -173,4 +173,6 @@ export const LIMITS = {
   minSide: 1,
   maxSide: 200,
   maxPalette: 64,
+  maxLayers: 32,
+  maxOps: 500,
 } as const;

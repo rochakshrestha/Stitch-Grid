@@ -92,7 +92,8 @@ CREATE TABLE IF NOT EXISTS device_refresh_tokens (
   client_id TEXT NOT NULL REFERENCES connected_clients(id) ON DELETE CASCADE,
   token_hash TEXT NOT NULL UNIQUE,
   expires_at TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  rotated_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_device_refresh_client ON device_refresh_tokens(client_id);
 CREATE TABLE IF NOT EXISTS chart_drafts (
@@ -202,6 +203,7 @@ CREATE TABLE IF NOT EXISTS project_parts (
 CREATE INDEX IF NOT EXISTS idx_project_parts_project ON project_parts(project_id, sort_order);
 CREATE TABLE IF NOT EXISTS knit_calibration_samples (
   id TEXT PRIMARY KEY,
+  owner_id TEXT REFERENCES users(id) ON DELETE CASCADE,
   label TEXT NOT NULL,
   width INTEGER NOT NULL,
   height INTEGER NOT NULL,
@@ -213,6 +215,7 @@ CREATE TABLE IF NOT EXISTS knit_calibration_samples (
 );
 CREATE TABLE IF NOT EXISTS knit_calibration_profiles (
   id TEXT PRIMARY KEY,
+  owner_id TEXT REFERENCES users(id) ON DELETE CASCADE,
   mode TEXT NOT NULL DEFAULT 'default',
   params TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -250,6 +253,9 @@ export function createDb(path: string) {
   ensureColumn(sqlite, 'api_keys', 'last_used_user_agent', 'TEXT');
   ensureColumn(sqlite, 'charts', 'deleted_at', 'TEXT');
   ensureColumn(sqlite, 'projects', 'deleted_at', 'TEXT');
+  ensureColumn(sqlite, 'device_refresh_tokens', 'rotated_at', 'TEXT');
+  ensureColumn(sqlite, 'knit_calibration_samples', 'owner_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE');
+  ensureColumn(sqlite, 'knit_calibration_profiles', 'owner_id', 'TEXT REFERENCES users(id) ON DELETE CASCADE');
   sqlite.exec('CREATE INDEX IF NOT EXISTS idx_charts_owner ON charts(owner_id); CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner_id);');
   const nowIso = new Date().toISOString();
   sqlite.query('DELETE FROM sessions WHERE expires_at <= ?').run(nowIso);

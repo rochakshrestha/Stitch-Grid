@@ -2,7 +2,7 @@ import { Resvg } from '@resvg/resvg-js';
 import { computeStats } from './chart.ts';
 import { gridColLabel, gridRowLabel } from './numbering.ts';
 import { CRAFTS } from './presets.ts';
-import type { ChartDoc } from './types.ts';
+import { ChartError, type ChartDoc } from './types.ts';
 import { renderProjectSVG, type ProjectDoc, type ProjectRenderOptions } from './project.ts';
 import {
   renderGarmentSVG,
@@ -76,6 +76,9 @@ function luminance(hex: string): number {
 
 const FONT = "'DM Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif";
 
+/** Maximum output pixel area allowed for a single SVG/PNG render. */
+export const MAX_RENDER_PIXELS = 64_000_000;
+
 /** Render a chart as a standalone SVG string (chart image + numbered grid + legend). */
 export function renderChartSVG(doc: ChartDoc, opts: RenderOptions = {}): string {
   if (opts.layout === 'stitchfiddle') return renderStitchFiddleSVG(doc, opts);
@@ -134,6 +137,11 @@ export function renderChartSVG(doc: ChartDoc, opts: RenderOptions = {}): string 
   const legendH = hasLegend ? legendRows * 22 + 10 : 0;
   const totalW = Math.max(originX + gridW + pad, hasLegend ? 438 : 260);
   const totalH = originY + gridH + (showCells ? pad : 0) + legendH + (showCells ? 0 : pad);
+  if (!Number.isFinite(totalW) || !Number.isFinite(totalH) || totalW * totalH > MAX_RENDER_PIXELS) {
+    throw new ChartError(
+      `Rendered image is too large (${totalW}x${totalH}); reduce cellSize, use page splitting, or render a smaller area.`,
+    );
+  }
 
   const parts: string[] = [];
   parts.push(
@@ -293,6 +301,11 @@ export function renderStitchFiddleSVG(doc: ChartDoc, opts: RenderOptions = {}): 
   const gridH = rows * cell;
   const totalW = gridW + pad * 2;
   const totalH = gridH + pad * 2;
+  if (!Number.isFinite(totalW) || !Number.isFinite(totalH) || totalW * totalH > MAX_RENDER_PIXELS) {
+    throw new ChartError(
+      `Rendered image is too large (${totalW}x${totalH}); reduce cellSize, use page splitting, or render a smaller area.`,
+    );
+  }
   const strokeWidth = Math.max(0.5, Math.round((cell / 30) * 1000) / 1000);
   const labelSize = Math.max(8, Math.round(cell * 0.4 * 100) / 100);
   const title = esc(doc.title || 'StitchGrid chart');

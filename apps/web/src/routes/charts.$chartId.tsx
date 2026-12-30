@@ -517,7 +517,7 @@ function EditorPage() {
     if (typeof EventSource === 'undefined') return;
     let closed = false;
     const clientId = clientIdRef.current;
-    const es = new EventSource(`/api/charts/${chartId}/events`);
+    const es = new EventSource(`/api/charts/${encodeURIComponent(chartId)}/events`);
     const parse = (event: Event) => {
       try {
         return JSON.parse((event as MessageEvent<string>).data);
@@ -539,7 +539,7 @@ function EditorPage() {
     });
     const beat = () => {
       if (closed) return;
-      void fetch(`/api/charts/${chartId}/presence`, {
+      void fetch(`/api/charts/${encodeURIComponent(chartId)}/presence`, {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json', 'x-requested-with': 'StitchGrid' },

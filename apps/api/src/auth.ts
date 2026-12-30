@@ -18,6 +18,8 @@ export const DEVICE_REFRESH_TTL_DAYS = 30;
 
 export const DEFAULT_SESSION_TTL_DAYS = 30;
 export const SESSION_COOKIE_NAME = 'sg_session';
+export const MAX_CHART_IDS = 100;
+export const MAX_SCOPE_VALUES = 32;
 
 export class AuthError extends Error {
   status: number;
@@ -65,6 +67,13 @@ export interface AuthContext {
   clientId?: string;
   /** Optional allowlist of chart ids this key/client may access. */
   chartIds?: string[];
+  /** Session id for revalidating long-lived streams. */
+  sessionId?: string;
+  /** Hash of the presented API key for detecting key rotation on long-lived streams. */
+  apiKeyHash?: string;
+  /** Internal request bookkeeping for API-key activity logging. */
+  activityRecorded?: boolean;
+  activityId?: number;
 }
 
 export function hasApiScope(ctx: AuthContext | null | undefined, scope: ApiScope): boolean {
@@ -107,13 +116,21 @@ export class ApiKeyRateLimiter {
     }
     list.push(now);
     this.hits.set(key, list);
-    // Opportunistically trim very large maps.
-    if (this.hits.size > 5000) {
-      for (const [k, v] of this.hits) {
-        if (!v.some((t) => t > cutoff)) this.hits.delete(k);
-      }
-    }
+    this.prune(cutoff);
     return { ok: true, retryAfterSec: 0 };
+  }
+
+  private prune(cutoff: number) {
+    if (this.hits.size <= 5000) return;
+    for (const [k, v] of this.hits) {
+      if (!v.some((t) => t > cutoff)) this.hits.delete(k);
+    }
+    // Hard cap: drop oldest-inserted buckets if attackers create many unique keys.
+    while (this.hits.size > 10000) {
+      const first = this.hits.keys().next().value;
+      if (first === undefined) break;
+      this.hits.delete(first);
+    }
   }
 }
 
@@ -141,14 +158,33 @@ export class RateLimiter {
     }
     list.push(now);
     this.hits.set(k, list);
+    this.prune(cutoff);
     return true;
+  }
+
+  private prune(cutoff: number) {
+    if (this.hits.size <= 5000) return;
+    for (const [k, v] of this.hits) {
+      if (!v.some((t) => t > cutoff)) this.hits.delete(k);
+    }
+    while (this.hits.size > 10000) {
+      const first = this.hits.keys().next().value;
+      if (first === undefined) break;
+      this.hits.delete(first);
+    }
   }
 }
 
 export function clientIp(request: Request): string {
-  const fwd = request.headers.get('x-forwarded-for');
-  if (fwd) return fwd.split(',')[0]!.trim();
-  return request.headers.get('x-real-ip') ?? 'local';
+  // Forwarding headers are attacker-controlled unless a trusted reverse proxy overwrites them.
+  const trustProxy = /^(1|true|yes|on)$/i.test(process.env.STITCHGRID_TRUST_PROXY ?? '');
+  if (trustProxy) {
+    const fwd = request.headers.get('x-forwarded-for');
+    if (fwd) return fwd.split(',')[0]!.trim();
+    const real = request.headers.get('x-real-ip');
+    if (real) return real.trim();
+  }
+  return 'direct';
 }
 
 function sha256(value: string): string {
@@ -251,6 +287,36 @@ export async function loginUser(db: AppDb, input: { email: string; password: str
   return publicUser(row);
 }
 
+/**
+ * Verify credentials and insert the session atomically only if the verified
+ * password hash is still current (prevents sessions minted across a password rotation).
+ */
+export async function loginWithSession(
+  db: AppDb,
+  input: { email: string; password: string },
+  opts: { ttlDays?: number } = {},
+): Promise<{ user: AuthUser; token: string; expiresAt: string }> {
+  const email = normalizeEmail(input.email);
+  const password = String(input.password ?? '');
+  const row = db.select().from(users).where(eq(users.email, email)).get();
+  if (!row) throw new AuthError('Invalid email or password.', 401);
+  const ok = await Bun.password.verify(password, row.passwordHash);
+  if (!ok) throw new AuthError('Invalid email or password.', 401);
+  const token = randomBytes(32).toString('base64url');
+  const id = sha256(token);
+  const now = new Date();
+  const ttlDays = Math.max(1, opts.ttlDays ?? DEFAULT_SESSION_TTL_DAYS);
+  const expiresAt = new Date(now.getTime() + ttlDays * 24 * 60 * 60 * 1000).toISOString();
+  db.transaction((tx) => {
+    const current = tx.select().from(users).where(eq(users.id, row.id)).get();
+    if (!current || current.passwordHash !== row.passwordHash) {
+      throw new AuthError('Invalid email or password.', 401);
+    }
+    tx.insert(sessions).values({ id, userId: row.id, createdAt: now.toISOString(), expiresAt }).run();
+  });
+  return { user: publicUser(row), token, expiresAt };
+}
+
 export function updateUserProfile(db: AppDb, userId: string, input: { name?: string | null }): AuthUser {
   const existing = db.select().from(users).where(eq(users.id, userId)).get();
   if (!existing) throw new AuthError('Account not found.', 404);
@@ -260,11 +326,12 @@ export function updateUserProfile(db: AppDb, userId: string, input: { name?: str
   return publicUser({ ...existing, name });
 }
 
-export async function changePassword(
+async function changePasswordCore(
   db: AppDb,
   userId: string,
   input: { currentPassword: string; newPassword: string },
-): Promise<AuthUser> {
+  createSessionAfter: boolean,
+): Promise<{ user: AuthUser; token?: string; expiresAt?: string }> {
   const row = db.select().from(users).where(eq(users.id, userId)).get();
   if (!row) throw new AuthError('Account not found.', 404);
   const currentPassword = String(input.currentPassword ?? '');
@@ -276,14 +343,53 @@ export async function changePassword(
   if (!ok) throw new AuthError('Current password is incorrect.', 401);
   const passwordHash = await Bun.password.hash(newPassword, { algorithm: 'bcrypt', cost: 10 });
   const now = new Date().toISOString();
+  const token = randomBytes(32).toString('base64url');
+  const sessionId = sha256(token);
+  const expiresAt = new Date(Date.now() + Math.max(1, DEFAULT_SESSION_TTL_DAYS) * 24 * 60 * 60 * 1000).toISOString();
   db.transaction((tx) => {
+    const current = tx.select().from(users).where(eq(users.id, userId)).get();
+    if (!current || current.passwordHash !== row.passwordHash) {
+      throw new AuthError('Password was changed by another request. Please try again.', 409);
+    }
     tx.update(users).set({ passwordHash, updatedAt: now }).where(eq(users.id, userId)).run();
     tx.delete(sessions).where(eq(sessions.userId, userId)).run();
     tx.delete(passwordResets).where(eq(passwordResets.userId, userId)).run();
     tx.delete(apiKeys).where(eq(apiKeys.userId, userId)).run();
     tx.delete(connectedClients).where(eq(connectedClients.userId, userId)).run();
+    tx.delete(deviceCodes).where(and(eq(deviceCodes.userId, userId), isNull(deviceCodes.consumedAt))).run();
+    if (createSessionAfter) {
+      tx.insert(sessions).values({ id: sessionId, userId, createdAt: now, expiresAt }).run();
+    }
   });
-  return publicUser(row);
+  return { user: publicUser(row), token: createSessionAfter ? token : undefined, expiresAt: createSessionAfter ? expiresAt : undefined };
+}
+
+export async function changePassword(
+  db: AppDb,
+  userId: string,
+  input: { currentPassword: string; newPassword: string },
+): Promise<AuthUser> {
+  const result = await changePasswordCore(db, userId, input, false);
+  return result.user;
+}
+
+/** Change the password, revoke old sessions/keys/clients/device codes, and create a fresh session in one transaction. */
+export async function changePasswordWithSession(
+  db: AppDb,
+  userId: string,
+  input: { currentPassword: string; newPassword: string },
+  opts: { ttlDays?: number } = {},
+): Promise<{ user: AuthUser; token: string; expiresAt: string }> {
+  const result = await changePasswordCore(db, userId, input, true);
+  // Re-issue with the configured TTL when it differs from the default used above.
+  const ttlDays = opts.ttlDays;
+  if (ttlDays !== undefined && result.token) {
+    // The session was already inserted with the default TTL; update it atomically.
+    const expiresAt = new Date(Date.now() + Math.max(1, ttlDays) * 24 * 60 * 60 * 1000).toISOString();
+    db.update(sessions).set({ expiresAt }).where(eq(sessions.id, sha256(result.token))).run();
+    return { user: result.user, token: result.token, expiresAt };
+  }
+  return { user: result.user, token: result.token!, expiresAt: result.expiresAt! };
 }
 
 export async function resetUserPasswordDirect(db: AppDb, emailInput: string, newPassword: string): Promise<AuthUser> {
@@ -296,11 +402,16 @@ export async function resetUserPasswordDirect(db: AppDb, emailInput: string, new
   const passwordHash = await Bun.password.hash(newPassword, { algorithm: 'bcrypt', cost: 10 });
   const now = new Date().toISOString();
   db.transaction((tx) => {
+    const current = tx.select().from(users).where(eq(users.id, row.id)).get();
+    if (!current || current.passwordHash !== row.passwordHash) {
+      throw new AuthError('Password was changed by another request. Please try again.', 409);
+    }
     tx.update(users).set({ passwordHash, updatedAt: now }).where(eq(users.id, row.id)).run();
     tx.delete(sessions).where(eq(sessions.userId, row.id)).run();
     tx.delete(passwordResets).where(eq(passwordResets.userId, row.id)).run();
     tx.delete(apiKeys).where(eq(apiKeys.userId, row.id)).run();
     tx.delete(connectedClients).where(eq(connectedClients.userId, row.id)).run();
+    tx.delete(deviceCodes).where(and(eq(deviceCodes.userId, row.id), isNull(deviceCodes.consumedAt))).run();
   });
   return publicUser(row);
 }
@@ -336,26 +447,40 @@ export async function consumePasswordReset(db: AppDb, rawToken: string, newPassw
   }
   const id = sha256(token);
   const nowIso = new Date().toISOString();
-  const resetRow = db
+  const initial = db
     .select()
     .from(passwordResets)
     .where(and(eq(passwordResets.id, id), isNull(passwordResets.usedAt)))
     .get();
-  if (!resetRow || Date.parse(resetRow.expiresAt) <= Date.now()) {
-    if (resetRow) db.delete(passwordResets).where(eq(passwordResets.id, id)).run();
+  if (!initial || Date.parse(initial.expiresAt) <= Date.now()) {
+    if (initial) db.delete(passwordResets).where(eq(passwordResets.id, id)).run();
     throw new AuthError('Invalid or expired reset link.', 400);
   }
-  const userRow = db.select().from(users).where(eq(users.id, resetRow.userId)).get();
-  if (!userRow) throw new AuthError('Invalid or expired reset link.', 400);
   const passwordHash = await Bun.password.hash(String(newPassword), { algorithm: 'bcrypt', cost: 10 });
+  let userRow: typeof users.$inferSelect | undefined;
   db.transaction((tx) => {
-    tx.update(users).set({ passwordHash, updatedAt: nowIso }).where(eq(users.id, userRow.id)).run();
-    tx.update(passwordResets).set({ usedAt: nowIso }).where(eq(passwordResets.id, id)).run();
-    tx.delete(sessions).where(eq(sessions.userId, userRow.id)).run();
-    tx.delete(apiKeys).where(eq(apiKeys.userId, userRow.id)).run();
-    tx.delete(connectedClients).where(eq(connectedClients.userId, userRow.id)).run();
+    // Re-check inside the synchronous transaction: a concurrent change-password may have
+    // consumed/deleted the reset token while bcrypt was hashing.
+    const resetRow = tx
+      .select()
+      .from(passwordResets)
+      .where(and(eq(passwordResets.id, id), isNull(passwordResets.usedAt)))
+      .get();
+    if (!resetRow || Date.parse(resetRow.expiresAt) <= Date.now()) {
+      throw new AuthError('Invalid or expired reset link.', 400);
+    }
+    const current = tx.select().from(users).where(eq(users.id, resetRow.userId)).get();
+    if (!current) throw new AuthError('Invalid or expired reset link.', 400);
+    userRow = current;
+    tx.update(users).set({ passwordHash, updatedAt: nowIso }).where(eq(users.id, current.id)).run();
+    tx.update(passwordResets).set({ usedAt: nowIso }).where(and(eq(passwordResets.id, id), isNull(passwordResets.usedAt))).run();
+    tx.delete(sessions).where(eq(sessions.userId, current.id)).run();
+    tx.delete(passwordResets).where(eq(passwordResets.userId, current.id)).run();
+    tx.delete(apiKeys).where(eq(apiKeys.userId, current.id)).run();
+    tx.delete(connectedClients).where(eq(connectedClients.userId, current.id)).run();
+    tx.delete(deviceCodes).where(and(eq(deviceCodes.userId, current.id), isNull(deviceCodes.consumedAt))).run();
   });
-  return publicUser(userRow);
+  return publicUser(userRow!);
 }
 
 export function pruneExpiredAuthRows(db: AppDb) {
@@ -454,10 +579,18 @@ export function isAllowedCorsOrigin(request: Request): boolean {
 
 /** Same-origin check for cookie-authenticated mutations to prevent cross-site request forgery. */
 export function verifySameOrigin(request: Request): boolean {
-  const sourceHost = headerHost(request.headers.get('origin')) ?? headerHost(request.headers.get('referer'));
-  if (!sourceHost) return true;
+  const originHeader = request.headers.get('origin');
+  const refererHeader = request.headers.get('referer');
+  if (originHeader !== null && originHeader.trim().toLowerCase() === 'null') return false;
+  const sourceHost = headerHost(originHeader) ?? headerHost(refererHeader);
   const host = requestHost(request);
   if (!host) return false;
+  if (!sourceHost) {
+    // Missing/opaque headers are only acceptable when the app's explicit custom header is present,
+    // which cross-site forms/iframes cannot set without a CORS preflight.
+    if (originHeader !== null || refererHeader !== null) return false;
+    return request.headers.get('x-requested-with') === 'StitchGrid';
+  }
   if (sourceHost === host) return true;
   // Allow Vite dev proxy (changeOrigin rewrites Host to 127.0.0.1:3001) only outside production.
   if (process.env.NODE_ENV !== 'production' && isLoopbackHost(host) && request.headers.get('x-requested-with') === 'StitchGrid') {
@@ -469,13 +602,20 @@ export function verifySameOrigin(request: Request): boolean {
 function normalizeScopesInput(input: unknown): ApiScope[] {
   if (input === undefined) return [...DEFAULT_API_KEY_SCOPES];
   if (!Array.isArray(input)) throw new AuthError('scopes must be an array of scope names.', 400);
+  if (input.length > MAX_SCOPE_VALUES) {
+    throw new AuthError(`At most ${MAX_SCOPE_VALUES} scope values are allowed.`, 400);
+  }
   const out: ApiScope[] = [];
+  const seen = new Set<string>();
   for (const raw of input) {
     const value = String(raw ?? '').trim().toLowerCase();
     if (!(API_SCOPES as readonly string[]).includes(value)) {
       throw new AuthError(`Unknown API key scope "${raw}". Allowed scopes: ${API_SCOPES.join(', ')}.`, 400);
     }
-    if (!out.includes(value as ApiScope)) out.push(value as ApiScope);
+    if (!seen.has(value)) {
+      seen.add(value);
+      out.push(value as ApiScope);
+    }
   }
   if (out.length === 0) {
     throw new AuthError(`At least one scope is required (${API_SCOPES.join(', ')}).`, 400);
@@ -502,12 +642,19 @@ function resolveExpiry(expiresInDays: number | null | undefined, fallbackDays = 
 function normalizeChartIdsInput(input: unknown): string[] | null {
   if (input === undefined || input === null) return null;
   if (!Array.isArray(input)) throw new AuthError('chartIds must be an array of chart ids.', 400);
+  if (input.length > MAX_CHART_IDS) {
+    throw new AuthError(`At most ${MAX_CHART_IDS} chart ids are allowed.`, 400);
+  }
   const out: string[] = [];
+  const seen = new Set<string>();
   for (const raw of input) {
     const value = String(raw ?? '').trim();
     if (!value) continue;
     if (value.length > 80) throw new AuthError('Each chart id must be 80 characters or fewer.', 400);
-    if (!out.includes(value)) out.push(value);
+    if (!seen.has(value)) {
+      seen.add(value);
+      out.push(value);
+    }
   }
   return out.length > 0 ? out : null;
 }
@@ -537,33 +684,77 @@ function apiKeyMetadata(k: typeof apiKeys.$inferSelect) {
   };
 }
 
+function buildClientAccessToken(
+  ttlSeconds = DEVICE_ACCESS_TTL_SECONDS,
+): { secret: string; prefix: string; hash: string; expiresAt: string; expiresIn: number; createdAt: string } {
+  const secret = `sg_${randomBytes(24).toString('base64url')}`;
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + ttlSeconds * 1000).toISOString();
+  return {
+    secret,
+    prefix: secret.slice(0, 11),
+    hash: sha256(secret),
+    expiresAt,
+    expiresIn: ttlSeconds,
+    createdAt: now.toISOString(),
+  };
+}
+
 /** Create a short-lived access key linked to a paired connected client. */
 function issueClientAccessToken(
   db: AppDb,
   client: { id: string; userId: string; name: string; scopes: unknown; chartIds: unknown },
   ttlSeconds = DEVICE_ACCESS_TTL_SECONDS,
 ): { secret: string; expiresAt: string; expiresIn: number } {
-  const secret = `sg_${randomBytes(24).toString('base64url')}`;
-  const now = new Date();
-  const expiresAt = new Date(now.getTime() + ttlSeconds * 1000).toISOString();
+  const token = buildClientAccessToken(ttlSeconds);
   db.insert(apiKeys)
     .values({
       id: randomId('key'),
       userId: client.userId,
       name: `${client.name} (paired device)`,
-      keyHash: sha256(secret),
-      keyPrefix: secret.slice(0, 11),
+      keyHash: token.hash,
+      keyPrefix: token.prefix,
       scopes: storedScopes(client.scopes),
       chartIds: storedChartIds(client.chartIds),
       clientId: client.id,
-      expiresAt,
-      createdAt: now.toISOString(),
+      expiresAt: token.expiresAt,
+      createdAt: token.createdAt,
       lastUsedAt: null,
       lastUsedIp: null,
       lastUsedUserAgent: null,
     })
     .run();
-  return { secret, expiresAt, expiresIn: ttlSeconds };
+  return { secret: token.secret, expiresAt: token.expiresAt, expiresIn: token.expiresIn };
+}
+
+/**
+ * Rotate a paired client's access token in place when possible so the key's
+ * id (and therefore its api_key_activities audit history) stays stable.
+ */
+function rotateClientAccessToken(
+  db: AppDb,
+  client: { id: string; userId: string; name: string; scopes: unknown; chartIds: unknown },
+  ttlSeconds = DEVICE_ACCESS_TTL_SECONDS,
+): { secret: string; expiresAt: string; expiresIn: number } {
+  const token = buildClientAccessToken(ttlSeconds);
+  const existing = db
+    .select()
+    .from(apiKeys)
+    .where(eq(apiKeys.clientId, client.id))
+    .orderBy(desc(apiKeys.createdAt))
+    .get();
+  if (!existing) return issueClientAccessToken(db, client, ttlSeconds);
+  db.update(apiKeys)
+    .set({
+      keyHash: token.hash,
+      keyPrefix: token.prefix,
+      scopes: storedScopes(client.scopes),
+      chartIds: storedChartIds(client.chartIds),
+      expiresAt: token.expiresAt,
+    })
+    .where(eq(apiKeys.id, existing.id))
+    .run();
+  return { secret: token.secret, expiresAt: token.expiresAt, expiresIn: token.expiresIn };
 }
 
 function issueRefreshToken(db: AppDb, clientId: string): { token: string; expiresAt: string } {
@@ -589,9 +780,6 @@ export function resolveRequestAuth(db: AppDb, request: Request): AuthContext | n
         }
         const userRow = db.select().from(users).where(eq(users.id, keyRow.userId)).get();
         if (userRow) {
-          const now = new Date().toISOString();
-          const ip = clientIp(request).slice(0, 120);
-          const ua = (request.headers.get('user-agent') ?? '').trim().slice(0, 255) || null;
           const apiKeyId = keyRow.id;
           let clientId = keyRow.clientId ?? undefined;
           let chartIds = storedChartIds(keyRow.chartIds);
@@ -601,44 +789,11 @@ export function resolveRequestAuth(db: AppDb, request: Request): AuthContext | n
             chartIds = storedChartIds(client.chartIds) ?? chartIds;
             clientId = client.id;
           }
-          db.transaction((tx) => {
-            tx.update(apiKeys)
-              .set({ lastUsedAt: now, lastUsedIp: ip, lastUsedUserAgent: ua })
-              .where(eq(apiKeys.id, apiKeyId))
-              .run();
-            if (clientId) {
-              tx.update(connectedClients)
-                .set({ lastSeenAt: now })
-                .where(eq(connectedClients.id, clientId))
-                .run();
-            }
-            // Ensure the key still exists and has not been revoked between select and update.
-            const check = tx.select({ id: apiKeys.id }).from(apiKeys).where(eq(apiKeys.id, apiKeyId)).get();
-            if (check) {
-              tx.insert(apiKeyActivities)
-                .values({
-                  apiKeyId,
-                  userId: keyRow.userId,
-                  method: request.method.toUpperCase(),
-                  path: (() => {
-                    try {
-                      return new URL(request.url).pathname.slice(0, 300);
-                    } catch {
-                      return '/';
-                    }
-                  })(),
-                  status: null,
-                  ip,
-                  userAgent: ua,
-                  createdAt: now,
-                })
-                .run();
-            }
-          });
           return {
             user: publicUser(userRow),
             via: 'api-key',
             apiKeyId,
+            apiKeyHash: hash,
             apiKeyName: keyRow.name,
             scopes: storedScopes(keyRow.scopes),
             ...(clientId ? { clientId } : {}),
@@ -661,7 +816,57 @@ export function resolveRequestAuth(db: AppDb, request: Request): AuthContext | n
   }
   const userRow = db.select().from(users).where(eq(users.id, sess.userId)).get();
   if (!userRow) return null;
-  return { user: publicUser(userRow), via: 'session' };
+  return { user: publicUser(userRow), via: 'session', sessionId };
+}
+
+/** Record API-key last-use metadata and the request activity row (called only after rate limiting passes). */
+export function recordApiKeyUsage(db: AppDb, ctx: AuthContext, request: Request) {
+  if (ctx.via !== 'api-key' || !ctx.apiKeyId || ctx.activityRecorded) return;
+  const now = new Date().toISOString();
+  const ip = clientIp(request).slice(0, 120);
+  const ua = (request.headers.get('user-agent') ?? '').trim().slice(0, 255) || null;
+  const apiKeyId = ctx.apiKeyId;
+  const clientId = ctx.clientId;
+  let path = '/';
+  try {
+    path = new URL(request.url).pathname.slice(0, 300);
+  } catch {
+    /* keep default */
+  }
+  let activityId: number | undefined;
+  db.transaction((tx) => {
+    tx.update(apiKeys)
+      .set({ lastUsedAt: now, lastUsedIp: ip, lastUsedUserAgent: ua })
+      .where(eq(apiKeys.id, apiKeyId))
+      .run();
+    if (clientId) {
+      tx.update(connectedClients)
+        .set({ lastSeenAt: now })
+        .where(eq(connectedClients.id, clientId))
+        .run();
+    }
+    // Ensure the key still exists and has not been revoked between auth resolution and this write.
+    const check = tx.select({ id: apiKeys.id }).from(apiKeys).where(eq(apiKeys.id, apiKeyId)).get();
+    if (check) {
+      const inserted = tx
+        .insert(apiKeyActivities)
+        .values({
+          apiKeyId,
+          userId: ctx.user.id,
+          method: request.method.toUpperCase(),
+          path,
+          status: null,
+          ip,
+          userAgent: ua,
+          createdAt: now,
+        })
+        .run();
+      const lastId = (inserted as unknown as { lastInsertRowid?: number | bigint }).lastInsertRowid;
+      if (lastId !== undefined) activityId = Number(lastId);
+    }
+  });
+  ctx.activityRecorded = true;
+  ctx.activityId = activityId;
 }
 
 export function listApiKeys(db: AppDb, userId: string) {
@@ -795,18 +1000,21 @@ export function recordApiKeyActivityStatus(
   method: string,
   path: string,
   status: number | null,
+  activityId?: number,
 ) {
-  const latest = db
-    .select({ id: apiKeyActivities.id })
-    .from(apiKeyActivities)
-    .where(eq(apiKeyActivities.apiKeyId, apiKeyId))
-    .orderBy(desc(apiKeyActivities.id))
-    .limit(1)
-    .get();
-  if (!latest) return;
+  const targetId =
+    activityId ??
+    db
+      .select({ id: apiKeyActivities.id })
+      .from(apiKeyActivities)
+      .where(eq(apiKeyActivities.apiKeyId, apiKeyId))
+      .orderBy(desc(apiKeyActivities.id))
+      .limit(1)
+      .get()?.id;
+  if (targetId === undefined) return;
   db.update(apiKeyActivities)
     .set({ status, method, path: path.slice(0, 300) })
-    .where(eq(apiKeyActivities.id, latest.id))
+    .where(eq(apiKeyActivities.id, targetId))
     .run();
 }
 
@@ -1001,6 +1209,16 @@ export function refreshDeviceToken(db: AppDb, refreshToken: string) {
   if (!token) throw new DeviceTokenError('invalid_grant', 'Missing refresh_token.');
   const row = db.select().from(deviceRefreshTokens).where(eq(deviceRefreshTokens.tokenHash, sha256(token))).get();
   if (!row) throw new DeviceTokenError('invalid_grant', 'Invalid or already-rotated refresh token.');
+  if (row.rotatedAt) {
+    // Reuse of an already-rotated token indicates theft/race: revoke the whole client token family.
+    const now = new Date().toISOString();
+    db.transaction((tx) => {
+      tx.update(connectedClients).set({ revokedAt: now }).where(eq(connectedClients.id, row.clientId)).run();
+      tx.delete(apiKeys).where(eq(apiKeys.clientId, row.clientId)).run();
+      tx.delete(deviceRefreshTokens).where(eq(deviceRefreshTokens.clientId, row.clientId)).run();
+    });
+    throw new DeviceTokenError('invalid_grant', 'Refresh token was already rotated. Paired client revoked.');
+  }
   if (Date.parse(row.expiresAt) <= Date.now()) {
     db.delete(deviceRefreshTokens).where(eq(deviceRefreshTokens.id, row.id)).run();
     throw new DeviceTokenError('invalid_grant', 'Refresh token expired. Pair the device again.');
@@ -1009,10 +1227,10 @@ export function refreshDeviceToken(db: AppDb, refreshToken: string) {
   if (!client || client.revokedAt) throw new DeviceTokenError('invalid_grant', 'This connected client was disconnected.');
   const now = new Date().toISOString();
   db.transaction((tx) => {
-    tx.delete(deviceRefreshTokens).where(eq(deviceRefreshTokens.id, row.id)).run();
-    tx.delete(apiKeys).where(eq(apiKeys.clientId, client.id)).run();
+    tx.update(deviceRefreshTokens).set({ rotatedAt: now }).where(eq(deviceRefreshTokens.id, row.id)).run();
   });
-  const access = issueClientAccessToken(db, client);
+  // Rotate the existing client key in place to preserve its activity audit trail.
+  const access = rotateClientAccessToken(db, client);
   const refresh = issueRefreshToken(db, client.id);
   return {
     access_token: access.secret,
@@ -1081,6 +1299,8 @@ export function revokeAllConnectedClients(db: AppDb, userId: string): { ok: true
     .where(and(eq(connectedClients.userId, userId), isNull(connectedClients.revokedAt)))
     .all();
   for (const row of rows) revokeConnectedClient(db, userId, row.id);
+  // Also invalidate approved-but-unconsumed pairing codes so they cannot mint new clients.
+  db.delete(deviceCodes).where(and(eq(deviceCodes.userId, userId), isNull(deviceCodes.consumedAt))).run();
   return { ok: true, revoked: rows.length };
 }
 

@@ -4,6 +4,9 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { apiBinary, apiJson, apiText } from './api.ts';
 
+/** Encode a caller-supplied path/query value so it cannot escape its URL segment. */
+const enc = (value: string | number): string => encodeURIComponent(String(value)).replace(/\./g, '%2E');
+
 interface ChartRecord {
   id: string;
   title: string;
@@ -217,7 +220,7 @@ const text = (t: string): ToolResult => ({ content: [{ type: 'text', text: t }] 
 
 async function stateText(chart: ChartRecord, lead: string): Promise<string> {
   const filled = chart.cells.flat().filter((v) => v >= 0).length;
-  const ascii = await apiText(`/api/charts/${chart.id}/ascii`);
+  const ascii = await apiText(`/api/charts/${enc(chart.id)}/ascii`);
   const layers = chart.layers ?? [];
   const layerLine =
     layers.length > 1
@@ -245,7 +248,7 @@ function projectText(project: ProjectView, lead: string): string {
     parts,
     'Part palettes:',
     palettes,
-    `Edit one part with the normal chart tools using its chartId, or edit parts together with edit_project (atomic batch across parts). Render the composite with GET /api/projects/${project.id}/render.`,
+    `Edit one part with the normal chart tools using its chartId, or edit parts together with edit_project (atomic batch across parts). Render the composite with GET /api/projects/${enc(project.id)}/render.`,
   ].join('\n');
 }
 
@@ -553,7 +556,7 @@ export function createMcpServer(): McpServer {
         });
         if (showImage) {
           const size = previewSize(chart.width, chart.height);
-          const { bytes } = await apiBinary(`/api/charts/${chart.id}/render?cellSize=${size}&title=1&legend=1`);
+          const { bytes } = await apiBinary(`/api/charts/${enc(chart.id)}/render?cellSize=${size}&title=1&legend=1`);
           const img = await imagePreviewContent(bytes);
           if (img) content.push(img);
         }
@@ -595,11 +598,11 @@ export function createMcpServer(): McpServer {
       run(async () => {
         const mode = format ?? 'ascii';
         if (mode === 'ascii') {
-          const chart = await apiJson<ChartRecord>('GET', `/api/charts/${id}`);
+          const chart = await apiJson<ChartRecord>('GET', `/api/charts/${enc(id)}`);
           return text(await stateText(chart, `Chart state (${COORDS})`));
         }
         const queryFmt = mode === 'rle' ? 'rle' : 'rows';
-        const data = await apiJson<Record<string, unknown>>('GET', `/api/charts/${id}?format=${queryFmt}`);
+        const data = await apiJson<Record<string, unknown>>('GET', `/api/charts/${enc(id)}?format=${queryFmt}`);
         return text(JSON.stringify(data, null, 2));
       }),
   );
@@ -694,7 +697,7 @@ export function createMcpServer(): McpServer {
           affectedBbox?: { row1: number; col1: number; row2: number; col2: number } | null;
           chart: ChartRecord;
           applied: number;
-        }>('POST', `/api/charts/${id}/ops`, {
+        }>('POST', `/api/charts/${enc(id)}/ops`, {
           note: note ?? 'draw_cells',
           expectedVersion: expected_version,
           dryRun: dry_run,
@@ -729,7 +732,7 @@ export function createMcpServer(): McpServer {
     },
     ({ id, row, col, color, note, expected_version }) =>
       run(async () => {
-        const res = await apiJson<{ chart: ChartRecord }>('POST', `/api/charts/${id}/ops`, {
+        const res = await apiJson<{ chart: ChartRecord }>('POST', `/api/charts/${enc(id)}/ops`, {
           note: note ?? 'fill_region',
           expectedVersion: expected_version,
           ops: [{ type: 'fill', row, col, color }],
@@ -758,7 +761,7 @@ export function createMcpServer(): McpServer {
     },
     ({ id, row1, col1, row2, col2, color, outline, note, expected_version }) =>
       run(async () => {
-        const res = await apiJson<{ chart: ChartRecord }>('POST', `/api/charts/${id}/ops`, {
+        const res = await apiJson<{ chart: ChartRecord }>('POST', `/api/charts/${enc(id)}/ops`, {
           note: note ?? 'draw_rect',
           expectedVersion: expected_version,
           ops: [{ type: 'rect', row1, col1, row2, col2, color, outline: Boolean(outline) }],
@@ -785,7 +788,7 @@ export function createMcpServer(): McpServer {
     },
     ({ id, row1, col1, row2, col2, color, note, expected_version }) =>
       run(async () => {
-        const res = await apiJson<{ chart: ChartRecord }>('POST', `/api/charts/${id}/ops`, {
+        const res = await apiJson<{ chart: ChartRecord }>('POST', `/api/charts/${enc(id)}/ops`, {
           note: note ?? 'draw_line',
           expectedVersion: expected_version,
           ops: [{ type: 'line', row1, col1, row2, col2, color }],
@@ -814,7 +817,7 @@ export function createMcpServer(): McpServer {
     },
     ({ id, row, col, pattern, mapping, note, expected_version }) =>
       run(async () => {
-        const res = await apiJson<{ chart: ChartRecord }>('POST', `/api/charts/${id}/ops`, {
+        const res = await apiJson<{ chart: ChartRecord }>('POST', `/api/charts/${enc(id)}/ops`, {
           note: note ?? 'stamp_pattern',
           expectedVersion: expected_version,
           ops: [{ type: 'stamp', row, col, pattern, mapping: mapping ?? {} }],
@@ -856,7 +859,7 @@ export function createMcpServer(): McpServer {
     },
     ({ id, ops, note, expected_version }) =>
       run(async () => {
-        const res = await apiJson<{ chart: ChartRecord; applied: number }>('POST', `/api/charts/${id}/ops`, {
+        const res = await apiJson<{ chart: ChartRecord; applied: number }>('POST', `/api/charts/${enc(id)}/ops`, {
           note: note ?? 'edit_chart',
           expectedVersion: expected_version,
           ops,
@@ -929,7 +932,7 @@ export function createMcpServer(): McpServer {
             label = 'Fill section';
             break;
         }
-        const res = await apiJson<{ chart: ChartRecord }>('POST', `/api/charts/${id}/ops`, {
+        const res = await apiJson<{ chart: ChartRecord }>('POST', `/api/charts/${enc(id)}/ops`, {
           note: note ?? label,
           expectedVersion: expected_version,
           ops: [op],
@@ -967,7 +970,7 @@ export function createMcpServer(): McpServer {
         if (numbers !== undefined) params.set('numbers', numbers ? '1' : '0');
         if (legend !== undefined) params.set('legend', legend ? '1' : '0');
         if (title !== undefined) params.set('title', title ? '1' : '0');
-        const { bytes } = await apiBinary(`/api/charts/${id}/render?${params.toString()}`);
+        const { bytes } = await apiBinary(`/api/charts/${enc(id)}/render?${params.toString()}`);
         const size = pngSize(bytes);
         const base64 = Buffer.from(bytes).toString('base64');
         const info: string[] = [`Rendered chart ${id} as PNG${size ? ` (${size.width}x${size.height}px)` : ''}, ${Math.round(bytes.length / 1024)} KB.`];
@@ -1004,10 +1007,10 @@ export function createMcpServer(): McpServer {
       run(async () => {
         const fmt = format ?? 'markdown';
         if (fmt === 'json') {
-          const data = await apiJson<Record<string, unknown>>('GET', `/api/charts/${id}/instructions?format=json`);
+          const data = await apiJson<Record<string, unknown>>('GET', `/api/charts/${enc(id)}/instructions?format=json`);
           return text(JSON.stringify(data, null, 2));
         }
-        const out = await apiText(`/api/charts/${id}/instructions?format=${fmt}`);
+        const out = await apiText(`/api/charts/${enc(id)}/instructions?format=${fmt}`);
         return text(out);
       }),
   );
@@ -1032,7 +1035,7 @@ export function createMcpServer(): McpServer {
           summary: { rows: number; stitches: number; colorsUsed: number; maxColorsInRow: number };
           issues: Array<{ severity: string; row?: number; message: string }>;
           rows: Array<{ row: number; stitches: number; used: number; produced: number; expected: number | null; diff: number | null; colorsUsed: number }>;
-        }>('GET', `/api/charts/${id}/check`);
+        }>('GET', `/api/charts/${enc(id)}/check`);
         const lines = [
           `Chart check for ${id} (${result.craftName}): ${result.ok ? 'OK' : `${result.errorCount} error(s)`}${result.warningCount ? `, ${result.warningCount} warning(s)` : ''}.`,
           `Rows: ${result.summary.rows} · stitches: ${result.summary.stitches} · colors: ${result.summary.colorsUsed} · max colors/row: ${result.summary.maxColorsInRow}`,
@@ -1073,7 +1076,7 @@ export function createMcpServer(): McpServer {
             stitches: number;
             colorsUsed: number;
           }>;
-        }>('GET', `/api/charts/${id}/versions`);
+        }>('GET', `/api/charts/${enc(id)}/versions`);
         const lines = data.versions.map((v) => {
           const who = [v.actor, v.source].filter(Boolean).join('/');
           return `- v${v.version} — ${v.note ?? 'edit'}${who ? ` (${who})` : ''} — ${v.createdAt} — ${v.stitches} stitches, ${v.colorsUsed} colors`;
@@ -1110,7 +1113,7 @@ export function createMcpServer(): McpServer {
             colorCountsDelta: Array<{ id: string; name: string; before: number; after: number; delta: number }>;
             sampleChanges: Array<{ row: number; col: number; from: string | null; to: string | null }>;
           };
-        }>('GET', `/api/charts/${id}/versions/${version}/diff${qs}`);
+        }>('GET', `/api/charts/${enc(id)}/versions/${enc(version)}/diff${qs}`);
         const lines = [
           `Diff for ${id} v${data.fromVersion} → v${data.toVersion}: ${data.diff.summary}`,
           ...(data.note ? [`Note: ${data.note}`] : []),
@@ -1138,7 +1141,7 @@ export function createMcpServer(): McpServer {
     ({ id, version, expected_version }) =>
       run(async () => {
         const qs = expected_version !== undefined ? `?expectedVersion=${expected_version}` : '';
-        const chart = await apiJson<ChartRecord>('POST', `/api/charts/${id}/restore/${version}${qs}`);
+        const chart = await apiJson<ChartRecord>('POST', `/api/charts/${enc(id)}/restore/${enc(version)}${qs}`);
         return text(await stateText(chart, `Restored v${version} → now version ${chart.version}.`));
       }),
   );
@@ -1156,7 +1159,7 @@ export function createMcpServer(): McpServer {
     },
     ({ id, expected_version }) =>
       run(async () => {
-        await apiJson<{ ok: boolean }>('DELETE', `/api/charts/${id}`, undefined, expected_version !== undefined ? { 'if-match': `"${expected_version}"` } : undefined);
+        await apiJson<{ ok: boolean }>('DELETE', `/api/charts/${enc(id)}`, undefined, expected_version !== undefined ? { 'if-match': `"${expected_version}"` } : undefined);
         return text(`Moved chart ${id} to trash.`);
       }),
   );
@@ -1195,10 +1198,10 @@ export function createMcpServer(): McpServer {
     },
     ({ id, include_image }) =>
       run(async () => {
-        const project = await apiJson<ProjectView>('GET', `/api/projects/${id}`);
+        const project = await apiJson<ProjectView>('GET', `/api/projects/${enc(id)}`);
         const content: ToolResult['content'] = [{ type: 'text', text: projectText(project, `Project ${id} loaded.`) }];
         if (include_image) {
-          const { bytes } = await apiBinary(`/api/projects/${id}/render?width=640&labels=1`);
+          const { bytes } = await apiBinary(`/api/projects/${enc(id)}/render?width=640&labels=1`);
           const img = await imagePreviewContent(bytes);
           if (img) content.push(img);
         }
@@ -1230,7 +1233,7 @@ export function createMcpServer(): McpServer {
           project: ProjectView;
           applied: Array<{ chartId: string; label: string; applied: number; version: number }>;
           totalApplied: number;
-        }>('POST', `/api/projects/${id}/ops`, { note: note ?? 'edit_project', expectedVersion: expected_version, ops });
+        }>('POST', `/api/projects/${enc(id)}/ops`, { note: note ?? 'edit_project', expectedVersion: expected_version, ops });
         const summary = res.applied.map((a) => `${a.label}: ${a.applied} op(s) → v${a.version}`).join('; ');
         return text(projectText(res.project, `Applied ${res.totalApplied} op(s) across parts (${summary}).`));
       }),
@@ -1416,7 +1419,7 @@ export function createMcpServer(): McpServer {
           { type: 'text', text: projectText(project, `Imported ${sourceLabel} → created project "${project.title}" (${project.id}).`) },
         ];
         if (showImage) {
-          const { bytes } = await apiBinary(`/api/projects/${project.id}/render?width=640&labels=1`);
+          const { bytes } = await apiBinary(`/api/projects/${enc(project.id)}/render?width=640&labels=1`);
           const img = await imagePreviewContent(bytes);
           if (img) content.push(img);
         }
@@ -1480,7 +1483,7 @@ export function createMcpServer(): McpServer {
     },
     ({ id }) =>
       run(async () => {
-        const garment = await apiJson<Record<string, unknown>>('GET', `/api/garments/${id}`);
+        const garment = await apiJson<Record<string, unknown>>('GET', `/api/garments/${enc(id)}`);
         return text(JSON.stringify(garment, null, 2));
       }),
   );
@@ -1528,7 +1531,7 @@ export function createMcpServer(): McpServer {
       run(async () => {
         const updated = await apiJson<{ id: string; title: string; version: number }>(
           'PATCH',
-          `/api/garments/${id}`,
+          `/api/garments/${enc(id)}`,
           { title, state, expectedVersion: expected_version, strict: strict !== false },
         );
         return text(`Updated garment "${updated.title}" (${updated.id}) → v${updated.version}.`);
@@ -1554,7 +1557,7 @@ export function createMcpServer(): McpServer {
         const v = view ?? 'mockup';
         const fmt = format ?? 'png';
         const qs = new URLSearchParams({ format: fmt, view: v, ...(width ? { width: String(width) } : {}) });
-        const { bytes } = await apiBinary(`/api/garments/${id}/render?${qs.toString()}`);
+        const { bytes } = await apiBinary(`/api/garments/${enc(id)}/render?${qs.toString()}`);
         if (saveTo) {
           const target = resolve(process.cwd(), saveTo);
           await mkdir(dirname(target), { recursive: true });
@@ -1586,7 +1589,7 @@ export function createMcpServer(): McpServer {
     ({ id, format }) =>
       run(async () => {
         const fmt = format ?? 'markdown';
-        const out = await apiText(`/api/garments/${id}/instructions?format=${fmt}`);
+        const out = await apiText(`/api/garments/${enc(id)}/instructions?format=${fmt}`);
         return text(out);
       }),
   );
@@ -1684,7 +1687,7 @@ export function createMcpServer(): McpServer {
     },
     ({ id, expected_version }) =>
       run(async () => {
-        await apiJson<{ ok: boolean }>('DELETE', `/api/garments/${id}`, undefined, expected_version !== undefined ? { 'if-match': `"${expected_version}"` } : undefined);
+        await apiJson<{ ok: boolean }>('DELETE', `/api/garments/${enc(id)}`, undefined, expected_version !== undefined ? { 'if-match': `"${expected_version}"` } : undefined);
         return text(`Deleted garment ${id}.`);
       }),
   );
@@ -1724,7 +1727,7 @@ export function createMcpServer(): McpServer {
     },
     ({ project_id, part, expected_version }) =>
       run(async () => {
-        const project = await apiJson<ProjectView>('POST', `/api/projects/${project_id}/parts`, { ...part, expectedVersion: expected_version });
+        const project = await apiJson<ProjectView>('POST', `/api/projects/${enc(project_id)}/parts`, { ...part, expectedVersion: expected_version });
         return text(projectText(project, `Added part to project ${project_id}.`));
       }),
   );
@@ -1751,7 +1754,7 @@ export function createMcpServer(): McpServer {
     },
     ({ project_id, chart_id, label, placement, expected_version }) =>
       run(async () => {
-        const project = await apiJson<ProjectView>('PATCH', `/api/projects/${project_id}/parts/${chart_id}`, { label, placement, expectedVersion: expected_version });
+        const project = await apiJson<ProjectView>('PATCH', `/api/projects/${enc(project_id)}/parts/${enc(chart_id)}`, { label, placement, expectedVersion: expected_version });
         return text(projectText(project, `Updated part ${chart_id} in project ${project_id}.`));
       }),
   );
@@ -1772,7 +1775,7 @@ export function createMcpServer(): McpServer {
     ({ project_id, chart_id, delete_chart, expected_version }) =>
       run(async () => {
         const qs = delete_chart ? '?deleteChart=1' : '';
-        await apiJson<unknown>('DELETE', `/api/projects/${project_id}/parts/${chart_id}${qs}`, undefined, expected_version !== undefined ? { 'if-match': `"${expected_version}"` } : undefined);
+        await apiJson<unknown>('DELETE', `/api/projects/${enc(project_id)}/parts/${enc(chart_id)}${qs}`, undefined, expected_version !== undefined ? { 'if-match': `"${expected_version}"` } : undefined);
         return text(`Removed part ${chart_id} from project ${project_id}${delete_chart ? ' (chart moved to trash)' : ' (chart kept standalone)'}.`);
       }),
   );
@@ -1797,7 +1800,7 @@ export function createMcpServer(): McpServer {
           grid: grid ? '1' : '0',
           ...(width ? { width: String(width) } : {}),
         });
-        const { bytes } = await apiBinary(`/api/projects/${id}/render?${qs.toString()}`);
+        const { bytes } = await apiBinary(`/api/projects/${enc(id)}/render?${qs.toString()}`);
         const content: ToolResult['content'] = [{ type: 'text', text: `Rendered composite project ${id}.` }];
         const img = await imagePreviewContent(bytes);
         if (img) content.push(img);
@@ -1819,7 +1822,7 @@ export function createMcpServer(): McpServer {
     ({ id, format }) =>
       run(async () => {
         const fmt = format ?? 'markdown';
-        const out = await apiText(`/api/projects/${id}/instructions?format=${fmt}`);
+        const out = await apiText(`/api/projects/${enc(id)}/instructions?format=${fmt}`);
         return text(out);
       }),
   );
@@ -1839,7 +1842,7 @@ export function createMcpServer(): McpServer {
     ({ id, keep_charts, expected_version }) =>
       run(async () => {
         const qs = keep_charts ? '?keepCharts=1' : '';
-        await apiJson<{ ok: boolean }>('DELETE', `/api/projects/${id}${qs}`, undefined, expected_version !== undefined ? { 'if-match': `"${expected_version}"` } : undefined);
+        await apiJson<{ ok: boolean }>('DELETE', `/api/projects/${enc(id)}${qs}`, undefined, expected_version !== undefined ? { 'if-match': `"${expected_version}"` } : undefined);
         return text(`Moved project ${id} to trash${keep_charts ? ' (part charts kept standalone)' : ' (part charts also trashed)'}.`);
       }),
   );
@@ -1859,7 +1862,7 @@ export function createMcpServer(): McpServer {
     ({ chart_id, include_closed }) =>
       run(async () => {
         const qs = include_closed ? '?includeClosed=1' : '';
-        const data = await apiJson<{ drafts: Array<Record<string, any>> }>('GET', `/api/charts/${chart_id}/drafts${qs}`);
+        const data = await apiJson<{ drafts: Array<Record<string, any>> }>('GET', `/api/charts/${enc(chart_id)}/drafts${qs}`);
         if (data.drafts.length === 0) return text(`No drafts for chart ${chart_id}.`);
         const lines = data.drafts.map(
           (d) =>
@@ -1883,7 +1886,7 @@ export function createMcpServer(): McpServer {
     },
     ({ chart_id, name, from_version }) =>
       run(async () => {
-        const draft = await apiJson<Record<string, any>>('POST', `/api/charts/${chart_id}/drafts`, {
+        const draft = await apiJson<Record<string, any>>('POST', `/api/charts/${enc(chart_id)}/drafts`, {
           name,
           fromVersion: from_version,
         });
@@ -1901,7 +1904,7 @@ export function createMcpServer(): McpServer {
     },
     ({ id }) =>
       run(async () => {
-        const draft = await apiJson<Record<string, any>>('GET', `/api/drafts/${id}`);
+        const draft = await apiJson<Record<string, any>>('GET', `/api/drafts/${enc(id)}`);
         return text(
           [
             `Draft ${draft.id} — "${draft.name}" · v${draft.version} · base chart v${draft.baseVersion} · current chart v${draft.currentChartVersion} · status ${draft.status}`,
@@ -1926,7 +1929,7 @@ export function createMcpServer(): McpServer {
     ({ id, against }) =>
       run(async () => {
         const qs = against === 'base' ? '?against=base' : '';
-        const data = await apiJson<Record<string, any>>('GET', `/api/drafts/${id}/diff${qs}`);
+        const data = await apiJson<Record<string, any>>('GET', `/api/drafts/${enc(id)}/diff${qs}`);
         return text(
           [
             `Draft ${id} v${data.draftVersion} vs ${data.against} chart v${data.currentChartVersion}: ${data.diff?.summary ?? 'no changes'}`,
@@ -1954,7 +1957,7 @@ export function createMcpServer(): McpServer {
     },
     ({ id, ops, note, expected_version }) =>
       run(async () => {
-        const res = await apiJson<{ draft: Record<string, any>; applied: number }>('POST', `/api/drafts/${id}/ops`, {
+        const res = await apiJson<{ draft: Record<string, any>; applied: number }>('POST', `/api/drafts/${enc(id)}/ops`, {
           ops,
           note: note ?? 'edit_draft',
           expectedVersion: expected_version,
@@ -1990,7 +1993,7 @@ export function createMcpServer(): McpServer {
         if (numbers !== undefined) params.set('numbers', numbers ? '1' : '0');
         if (legend !== undefined) params.set('legend', legend ? '1' : '0');
         if (title !== undefined) params.set('title', title ? '1' : '0');
-        const { bytes } = await apiBinary(`/api/drafts/${id}/render?${params.toString()}`);
+        const { bytes } = await apiBinary(`/api/drafts/${enc(id)}/render?${params.toString()}`);
         const content: ToolResult['content'] = [
           { type: 'text', text: `Rendered draft ${id} preview (${bytes.length} bytes).` },
           { type: 'image', data: Buffer.from(bytes).toString('base64'), mimeType: 'image/png' },
@@ -2014,7 +2017,7 @@ export function createMcpServer(): McpServer {
     },
     ({ id, draft_version, chart_version, note }) =>
       run(async () => {
-        const res = await apiJson<{ chart: ChartRecord; draft: Record<string, any> }>('POST', `/api/drafts/${id}/merge`, {
+        const res = await apiJson<{ chart: ChartRecord; draft: Record<string, any> }>('POST', `/api/drafts/${enc(id)}/merge`, {
           draftVersion: draft_version,
           chartVersion: chart_version,
           note,
@@ -2035,7 +2038,7 @@ export function createMcpServer(): McpServer {
     },
     ({ id }) =>
       run(async () => {
-        await apiJson<{ ok: boolean }>('DELETE', `/api/drafts/${id}`);
+        await apiJson<{ ok: boolean }>('DELETE', `/api/drafts/${enc(id)}`);
         return text(`Discarded draft ${id}.`);
       }),
   );

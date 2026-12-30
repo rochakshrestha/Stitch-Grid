@@ -127,6 +127,7 @@ export const deviceRefreshTokens = sqliteTable('device_refresh_tokens', {
   tokenHash: text('token_hash').notNull().unique(),
   expiresAt: text('expires_at').notNull(),
   createdAt: text('created_at').notNull(),
+  rotatedAt: text('rotated_at'),
 });
 
 export const chartDrafts = sqliteTable('chart_drafts', {
@@ -269,6 +270,7 @@ export type ProjectPartRow = typeof projectParts.$inferSelect;
 
 export const knitCalibrationSamples = sqliteTable('knit_calibration_samples', {
   id: text('id').primaryKey(),
+  ownerId: text('owner_id').references(() => users.id, { onDelete: 'cascade' }),
   label: text('label').notNull(),
   width: integer('width').notNull(),
   height: integer('height').notNull(),
@@ -281,6 +283,7 @@ export const knitCalibrationSamples = sqliteTable('knit_calibration_samples', {
 
 export const knitCalibrationProfiles = sqliteTable('knit_calibration_profiles', {
   id: text('id').primaryKey(),
+  ownerId: text('owner_id').references(() => users.id, { onDelete: 'cascade' }),
   mode: text('mode').notNull().default('default'),
   params: text('params', { mode: 'json' }).$type<KnitShaderParams>().notNull(),
   updatedAt: text('updated_at').notNull(),

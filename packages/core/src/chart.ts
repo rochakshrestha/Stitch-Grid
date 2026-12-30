@@ -251,6 +251,9 @@ export function validateChartLayers(input: unknown, width: number, height: numbe
   if (!Array.isArray(input) || input.length === 0) {
     throw new ChartError('layers must be a non-empty array of { id, name, visible?, locked?, cells } objects.');
   }
+  if (input.length > LIMITS.maxLayers) {
+    throw new ChartError(`A chart can have at most ${LIMITS.maxLayers} layers.`);
+  }
   const usedIds = new Set<string>();
   return input.map((raw, idx) => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -316,9 +319,15 @@ export function parseSymbolRows(
   if (!Array.isArray(rows) || rows.length === 0 || rows.some((r) => typeof r !== 'string')) {
     throw new ChartError('rows must be a non-empty array of strings (one string per grid row), e.g. ["RR..", "RR.."].');
   }
+  if (rows.length > LIMITS.maxSide) {
+    throw new ChartError(`Symbol grid has too many rows (${rows.length}); maximum is ${LIMITS.maxSide}.`);
+  }
   const height = rows.length;
   const width = rows[0]!.length;
   if (width === 0) throw new ChartError('Symbol rows cannot be empty.');
+  if (width > LIMITS.maxSide) {
+    throw new ChartError(`Symbol grid is too wide (${width}); maximum is ${LIMITS.maxSide}.`);
+  }
   for (let r = 0; r < height; r++) {
     if (rows[r]!.length !== width) {
       throw new ChartError(`Symbol row ${r + 1} has ${rows[r]!.length} columns but row 1 has ${width}. All rows must have the same width.`);
@@ -828,14 +837,20 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
       for (let r = r1; r <= r2; r++) block.push(work.cells[r - 1]!.slice(c1 - 1, c2));
       const h = block.length;
       const w = block[0]?.length ?? 0;
+      const rowStride = h + gapRows;
+      const colStride = w + gapCols;
       for (let br = 0; br < repeatRows; br++) {
+        const baseRow = r1 + br * rowStride;
+        if (baseRow > height) break;
         for (let bc = 0; bc < repeatCols; bc++) {
+          const baseCol = c1 + bc * colStride;
+          if (baseCol > width) break;
           if (br === 0 && bc === 0) continue;
           for (let i = 0; i < h; i++) {
-            const nr = r1 + br * (h + gapRows) + i;
+            const nr = baseRow + i;
             if (nr < 1 || nr > height) continue;
             for (let j = 0; j < w; j++) {
-              const nc = c1 + bc * (w + gapCols) + j;
+              const nc = baseCol + j;
               if (nc < 1 || nc > width) continue;
               work.cells[nr - 1]![nc - 1] = block[i]![j]!;
             }
@@ -949,6 +964,9 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
       return;
     }
     case 'layerAdd': {
+      if (work.layers.length >= LIMITS.maxLayers) {
+        throw new ChartError(`layerAdd: a chart can have at most ${LIMITS.maxLayers} layers.`);
+      }
       const usedIds = work.layers.map((l) => l.id);
       let id: string;
       if (op.id !== undefined && op.id !== null && String(op.id).trim() !== '') {
@@ -965,6 +983,9 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
       return;
     }
     case 'layerDuplicate': {
+      if (work.layers.length >= LIMITS.maxLayers) {
+        throw new ChartError(`layerDuplicate: a chart can have at most ${LIMITS.maxLayers} layers.`);
+      }
       const source = layerById(work, op.id);
       const id = generateLayerId(work.layers.map((l) => l.id));
       const rawName = op.name === undefined || op.name === null ? '' : String(op.name).trim();
@@ -1064,6 +1085,9 @@ export function linePoints(row1: number, col1: number, row2: number, col2: numbe
 /** Apply a batch of ops atomically. Returns a new document (input is not mutated). */
 export function applyOps(doc: ChartDoc, ops: ChartOp[]): ChartDoc {
   if (!Array.isArray(ops)) throw new ChartError('"ops" must be an array of operations.');
+  if (ops.length > LIMITS.maxOps) {
+    throw new ChartError(`Too many operations in one batch (${ops.length}); maximum is ${LIMITS.maxOps}.`);
+  }
   const resolved = resolveChartLayers(doc);
   const work: Work = {
     doc: { ...doc, palette: doc.palette, cells: doc.cells },

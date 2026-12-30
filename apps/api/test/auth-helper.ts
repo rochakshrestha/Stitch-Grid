@@ -15,7 +15,7 @@ export async function cookieForNewUser(
   const res = await api.app.handle(
     new Request('http://localhost/api/auth/register', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-requested-with': 'StitchGrid' },
       body: JSON.stringify({ email, password, name }),
     }),
   );
@@ -43,6 +43,7 @@ export async function apiKeyForNewUser(
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        'x-requested-with': 'StitchGrid',
         cookie,
       },
       body: JSON.stringify({ name }),

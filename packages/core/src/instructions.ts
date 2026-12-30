@@ -1,5 +1,6 @@
 import { computeStats } from './chart.ts';
 import { describeGauge, finishedSizeForGrid, gaugeMetrics, normalizeGauge } from './gauge.ts';
+import { escapeMarkdown } from './markdown.ts';
 import { effectivePattern, effectiveStitch, isStitchAware, type EffectivePattern } from './pattern.ts';
 import { CRAFTS } from './presets.ts';
 import type { ChartDoc, CraftId, FinishedSize, GaugeSpec, StitchSpec } from './types.ts';
@@ -279,11 +280,11 @@ export function generateInstructions(doc: ChartDoc): Instructions {
 function finishedSizeLines(ins: Instructions): string[] {
   if (!ins.gauge || !ins.finishedSize) return [];
   const m = gaugeMetrics(ins.gauge);
-  const yarn = ins.gauge.yarn ? ` · yarn: ${ins.gauge.yarn}` : '';
+  const yarn = ins.gauge.yarn ? ` · yarn: ${escapeMarkdown(ins.gauge.yarn)}` : '';
   const g = ins.gauge;
   return [
     `**Finished size:** ${fmt(ins.finishedSize.widthCm)} × ${fmt(ins.finishedSize.heightCm)} cm (${ins.width} × ${ins.height} grid)  `,
-    `**Swatch gauge:** ${describeGauge(g)}${yarn} — ${fmt(m.stitchesPerCm)} stitches/cm · ${fmt(m.rowsPerCm)} rows/cm`,
+    `**Swatch gauge:** ${escapeMarkdown(describeGauge(g))}${yarn} — ${fmt(m.stitchesPerCm)} stitches/cm · ${fmt(m.rowsPerCm)} rows/cm`,
   ];
 }
 
@@ -305,15 +306,15 @@ function rowMarkdownLine(ins: Instructions, row: InstructionRow): string {
 
 export function instructionsToMarkdown(ins: Instructions): string {
   const out: string[] = [];
-  out.push(`# ${ins.title}`);
+  out.push(`# ${escapeMarkdown(ins.title)}`);
   out.push('');
-  out.push(`**Craft:** ${ins.craftName}  `);
+  out.push(`**Craft:** ${escapeMarkdown(ins.craftName)}  `);
   out.push(`**Grid:** ${ins.width} × ${ins.height}  `);
   out.push(`**Stitches / pieces:** ${ins.totalStitches}  `);
   out.push(`**Colors used:** ${ins.colorsUsed}`);
   if (ins.stitchAware) {
-    out.push(`**Pattern mode:** ${ins.pattern.mode} · start ${ins.pattern.start}  `);
-    out.push(`**Row word:** ${ins.pattern.rowWord}`);
+    out.push(`**Pattern mode:** ${escapeMarkdown(ins.pattern.mode)} · start ${escapeMarkdown(ins.pattern.start)}  `);
+    out.push(`**Row word:** ${escapeMarkdown(ins.pattern.rowWord)}`);
   }
   const sizeLines = finishedSizeLines(ins);
   if (sizeLines.length) {
@@ -323,7 +324,7 @@ export function instructionsToMarkdown(ins: Instructions): string {
   out.push('');
   if (ins.notes.length) {
     out.push('## Notes');
-    for (const n of ins.notes) out.push(`- ${n}`);
+    for (const n of ins.notes) out.push(`- ${escapeMarkdown(n)}`);
     out.push('');
   }
   if (ins.stitchAware) {
@@ -335,7 +336,7 @@ export function instructionsToMarkdown(ins: Instructions): string {
       const st = effectiveStitch({ ...c, name: c.name });
       const label = c.stitch?.label ?? st.label;
       out.push(
-        `| ${c.symbol} | ${label}${st.noStitch ? ' (no stitch)' : ''} | ${st.code} | ${c.name} | ${c.hex} | ${c.count} |`,
+        `| ${escapeMarkdown(c.symbol)} | ${escapeMarkdown(label)}${st.noStitch ? ' (no stitch)' : ''} | ${escapeMarkdown(st.code)} | ${escapeMarkdown(c.name)} | ${escapeMarkdown(c.hex)} | ${c.count} |`,
       );
     }
     out.push('');
@@ -344,7 +345,7 @@ export function instructionsToMarkdown(ins: Instructions): string {
     out.push('');
     out.push('| Symbol | Color | Hex | Count |');
     out.push('| --- | --- | --- | ---: |');
-    for (const c of ins.colors) out.push(`| ${c.symbol} | ${c.name} | ${c.hex} | ${c.count} |`);
+    for (const c of ins.colors) out.push(`| ${escapeMarkdown(c.symbol)} | ${escapeMarkdown(c.name)} | ${escapeMarkdown(c.hex)} | ${c.count} |`);
     out.push('');
   }
   out.push('## Row-by-row instructions');
@@ -361,8 +362,10 @@ export function instructionsToMarkdown(ins: Instructions): string {
   out.push('');
   out.push('```text');
   for (const row of ins.rows) {
-    if (ins.stitchAware) out.push(rowMarkdownLine(ins, row));
-    else out.push(`Row ${String(row.row).padStart(String(ins.height).length, ' ')}: ${row.text}`);
+    const line = ins.stitchAware
+      ? rowMarkdownLine(ins, row)
+      : `Row ${String(row.row).padStart(String(ins.height).length, ' ')}: ${row.text}`;
+    out.push(line.replace(/`/g, "'").replace(/[\r\n]+/g, ' '));
   }
   out.push('```');
   return out.join('\n');

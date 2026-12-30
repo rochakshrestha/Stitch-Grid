@@ -38,10 +38,15 @@ function RootLayout() {
   }, [queryClient]);
 
   const logout = async () => {
+    // Only clear local auth state after the server confirms the session was revoked.
+    await api.logout();
     try {
-      await api.logout();
+      for (let i = window.localStorage.length - 1; i >= 0; i--) {
+        const key = window.localStorage.key(i);
+        if (key && key.startsWith('stitchgrid.')) window.localStorage.removeItem(key);
+      }
     } catch {
-      /* clear local state even if the request failed */
+      /* ignore storage access errors */
     }
     queryClient.setQueryData<AuthMe>(['auth', 'me'], (prev) => ({
       authEnabled: prev?.authEnabled ?? true,
@@ -85,17 +90,20 @@ function RootLayout() {
 
   const authEnabled = meQuery.data?.authEnabled ?? true;
   const allowSignup = meQuery.data?.allowSignup ?? true;
+  const inviteRequired = meQuery.data?.inviteRequired ?? false;
   const passwordResetEmailEnabled = meQuery.data?.passwordResetEmailEnabled ?? false;
 
   if (authEnabled && !meQuery.data?.user) {
     return (
       <AuthGate
         allowSignup={allowSignup}
+        inviteRequired={inviteRequired}
         passwordResetEmailEnabled={passwordResetEmailEnabled}
         onAuthenticated={(authenticatedUser) => {
           queryClient.setQueryData<AuthMe>(['auth', 'me'], {
             authEnabled: true,
             allowSignup,
+            inviteRequired,
             passwordResetEmailEnabled,
             user: authenticatedUser,
           });

@@ -7,7 +7,7 @@ let api: Api;
 let authCookie = '';
 
 async function call(method: string, path: string, body?: unknown) {
-  const headers: Record<string, string> = { cookie: authCookie };
+  const headers: Record<string, string> = { cookie: authCookie, 'x-requested-with': 'StitchGrid' };
   if (body !== undefined) headers['content-type'] = 'application/json';
   const auto = await autoVersionHeader(api, method, path, headers, body);
   if (auto) headers['if-match'] = auto;

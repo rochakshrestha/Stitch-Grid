@@ -14,16 +14,19 @@ function readInitialResetToken(): string | null {
 
 export function AuthGate({
   allowSignup = true,
+  inviteRequired = false,
   passwordResetEmailEnabled = false,
   onAuthenticated,
 }: {
   allowSignup?: boolean;
+  inviteRequired?: boolean;
   passwordResetEmailEnabled?: boolean;
   onAuthenticated: (user: AuthUser) => void;
 }) {
   const [resetToken, setResetToken] = useState<string | null>(() => readInitialResetToken());
   const [mode, setMode] = useState<AuthMode>(() => (readInitialResetToken() ? 'reset' : 'login'));
   const [name, setName] = useState('');
+  const [inviteCode, setInviteCode] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -109,6 +112,10 @@ export function AuthGate({
       return;
     }
     if (activeMode === 'register') {
+      if (inviteRequired && !inviteCode.trim()) {
+        setError('Please enter your invite code.');
+        return;
+      }
       if (password.length < 8) {
         setError('Password must be at least 8 characters long.');
         return;
@@ -130,6 +137,7 @@ export function AuthGate({
               email: trimmedEmail,
               password,
               name: name.trim() || undefined,
+              ...(inviteRequired ? { inviteCode: inviteCode.trim() } : {}),
             })
           : await api.login({ email: trimmedEmail, password });
       onAuthenticated(res.user);
@@ -225,6 +233,25 @@ export function AuthGate({
                   placeholder="Your name"
                   className="input"
                   maxLength={80}
+                  disabled={submitting}
+                />
+              </div>
+            )}
+
+            {activeMode === 'register' && inviteRequired && (
+              <div>
+                <label htmlFor="auth-invite" className="label">
+                  Invite code
+                </label>
+                <input
+                  id="auth-invite"
+                  type="text"
+                  autoComplete="off"
+                  value={inviteCode}
+                  onChange={(e) => setInviteCode(e.target.value)}
+                  placeholder="Enter your invite code"
+                  className="input"
+                  required
                   disabled={submitting}
                 />
               </div>

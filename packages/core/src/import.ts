@@ -1284,8 +1284,11 @@ export function detectParts(image: RgbaImage, opts: DetectPartsOptions = {}): Pa
   };
 
   const regions: PartRegion[] = [];
+  const maxBandAttempts = Math.max(8, maxParts * 4);
+  let bandAttempts = 0;
   for (const band of rawBands) {
-    if (regions.length >= maxParts) break;
+    if (regions.length >= maxParts || bandAttempts >= maxBandAttempts) break;
+    bandAttempts++;
     const bandH = band.y1 - band.y0;
     const bandPitches: number[] = [];
     for (let y = band.y0; y < band.y1; y++) {

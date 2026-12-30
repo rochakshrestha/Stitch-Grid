@@ -215,6 +215,8 @@ interface SmtpResponse {
   lines: string[];
 }
 
+const MAX_SMTP_RESPONSE_BYTES = 256 * 1024;
+
 class SmtpSocket {
   private buffer = '';
   private waiters: Array<{ resolve: (r: SmtpResponse) => void; reject: (e: Error) => void }> = [];
@@ -243,6 +245,11 @@ class SmtpSocket {
   }
 
   private onData(chunk: Buffer) {
+    if (this.buffer.length + chunk.length > MAX_SMTP_RESPONSE_BYTES) {
+      this.fail(new Error('SMTP response exceeded the maximum allowed size.'));
+      this.socket.destroy();
+      return;
+    }
     this.buffer += chunk.toString('utf8');
     while (true) {
       const lines = this.buffer.split(/\r?\n/);
@@ -387,7 +394,10 @@ async function sendViaSmtp(config: EmailConfig, message: EmailMessage): Promise<
     let ehlo = await client.command(`EHLO ${ehloHost}`, [250]);
     let capabilities = ehlo.lines.map((l) => l.slice(4).toUpperCase());
 
-    if (!secure && capabilities.some((c) => c.startsWith('STARTTLS'))) {
+    if (!secure) {
+      if (!capabilities.some((c) => c.startsWith('STARTTLS'))) {
+        throw new Error('SMTP server does not offer STARTTLS; refusing to send credentials or messages over plaintext.');
+      }
       await client.command('STARTTLS', [220]);
       await client.upgradeTls(host);
       ehlo = await client.command(`EHLO ${ehloHost}`, [250]);

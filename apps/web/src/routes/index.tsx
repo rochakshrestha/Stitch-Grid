@@ -72,7 +72,13 @@ function HomePage() {
   const handleSignOut = async () => {
     setSigningOut(true);
     closeMobileNav();
-    await logout();
+    try {
+      await logout();
+    } catch (err) {
+      window.alert((err as Error)?.message || 'Sign out failed. Please check your connection and try again.');
+    } finally {
+      setSigningOut(false);
+    }
   };
   const craftsQuery = useQuery({ queryKey: ['crafts'], queryFn: api.listCrafts, staleTime: Infinity });
   const chartsQuery = useQuery({ queryKey: ['charts'], queryFn: api.listCharts });

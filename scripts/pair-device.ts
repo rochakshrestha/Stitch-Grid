@@ -11,6 +11,13 @@
  */
 import { saveCredentials, credentialsFilePath, type DeviceCredentials } from '../apps/mcp/src/api.ts';
 
+function sanitizeTerminal(value: unknown): string {
+  return String(value ?? '')
+    .replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[@-Z\\-_])/g, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .slice(0, 500);
+}
+
 function parseArgs(argv: string[]) {
   const out: { name?: string; scopes?: string[]; charts: string[]; noWait?: boolean } = { charts: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -47,7 +54,7 @@ const started = await postJson('/api/auth/device/code', {
   ...(args.charts.length > 0 ? { chartIds: args.charts } : {}),
 });
 if (!started.res.ok) {
-  console.error('Could not start pairing:', started.data.error || started.res.statusText);
+  console.error('Could not start pairing:', sanitizeTerminal(started.data.error || started.res.statusText));
   process.exit(1);
 }
 const { device_code, user_code, verification_uri_complete, expires_in, interval } = started.data as {
@@ -60,9 +67,9 @@ const { device_code, user_code, verification_uri_complete, expires_in, interval 
 
 console.log('');
 console.log('  Open this URL in your browser and approve the pairing request:');
-console.log(`  ${verification_uri_complete}`);
+console.log(`  ${sanitizeTerminal(verification_uri_complete)}`);
 console.log('');
-console.log(`  Or enter code: ${user_code}`);
+console.log(`  Or enter code: ${sanitizeTerminal(user_code)}`);
 console.log('');
 if (args.noWait) {
   console.log('Requested without waiting (--no-wait). Approve in the web UI, then exchange the device code manually.');
@@ -96,7 +103,7 @@ while (Date.now() < deadline) {
     console.error('Pairing code expired or invalid. Run the command again.');
     process.exit(1);
   }
-  console.error('Pairing failed:', poll.data.error_description || poll.data.error || poll.res.status);
+  console.error('Pairing failed:', sanitizeTerminal(poll.data.error_description || poll.data.error || poll.res.status));
   process.exit(1);
 }
 if (!tokens) {

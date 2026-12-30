@@ -13,6 +13,7 @@ afterAll(() => {
 
 async function req(path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
+  if (!headers.has('x-requested-with')) headers.set('x-requested-with', 'StitchGrid');
   if (init.body && !headers.has('content-type')) {
     headers.set('content-type', 'application/json');
   }

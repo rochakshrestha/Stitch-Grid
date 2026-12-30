@@ -1221,9 +1221,17 @@ export function detectGraphGrid(image: RgbaImage, opts: DetectGraphGridOptions =
 /**
  * Sample each grid square's clean *interior* dominant color into a crisp `cols × rows` RGBA raster.
  */
-export function sampleCleanCellRaster(image: RgbaImage, grid: GridSpec, insetFraction = 0.22): RgbaImage {
+export function sampleCleanCellRaster(
+  image: RgbaImage,
+  grid: GridSpec,
+  insetFraction = 0.22,
+  rowRange?: { start: number; end: number },
+): RgbaImage {
   const cols = Math.max(1, Math.round(grid.cols));
-  const rows = Math.max(1, Math.round(grid.rows));
+  const totalRows = Math.max(1, Math.round(grid.rows));
+  const startRow = rowRange ? clamp(Math.floor(rowRange.start), 0, totalRows) : 0;
+  const endRow = rowRange ? clamp(Math.floor(rowRange.end), startRow, totalRows) : totalRows;
+  const rows = endRow - startRow;
   const out = new Uint8ClampedArray(cols * rows * 4);
   const { width: w, height: h, data } = image;
 
@@ -1231,7 +1239,7 @@ export function sampleCleanCellRaster(image: RgbaImage, grid: GridSpec, insetFra
   const insetX = grid.cellWidth >= 5 ? clamp(grid.cellWidth * frac, 1, Math.max(1, grid.cellWidth * 0.34)) : 0;
   const insetY = grid.cellHeight >= 5 ? clamp(grid.cellHeight * frac, 1, Math.max(1, grid.cellHeight * 0.34)) : 0;
 
-  for (let r = 0; r < rows; r++) {
+  for (let r = startRow; r < endRow; r++) {
     const rawY0 = grid.offsetY + r * grid.cellHeight + insetY;
     const rawY1 = grid.offsetY + (r + 1) * grid.cellHeight - insetY;
     const cy = clamp(Math.floor(grid.offsetY + (r + 0.5) * grid.cellHeight), 0, h - 1);
@@ -1275,7 +1283,7 @@ export function sampleCleanCellRaster(image: RgbaImage, grid: GridSpec, insetFra
         }
       }
 
-      const o = (r * cols + c) * 4;
+      const o = ((r - startRow) * cols + c) * 4;
       if (total === 0 || opaque * 2 <= total || buckets.size === 0) {
         out[o] = 0;
         out[o + 1] = 0;
@@ -1317,6 +1325,8 @@ export function sampleCleanCellRaster(image: RgbaImage, grid: GridSpec, insetFra
 
   return { width: cols, height: rows, data: out };
 }
+
+const MAX_SHIFTED_BANDS = 24;
 
 /**
  * Refine a user-measured reference box against the entire crop's edge transitions.
@@ -1664,7 +1674,7 @@ export function sampleBandAwareCellRaster(
   bands: PatternBand[],
   insetFraction = 0.22,
 ): RgbaImage {
-  const shifted = bands.filter((b) => b.isShifted);
+  const shifted = bands.filter((b) => b.isShifted).slice(0, MAX_SHIFTED_BANDS);
   if (shifted.length === 0) return sampleCleanCellRaster(cropped, baseGrid, insetFraction);
 
   const cols = Math.max(1, Math.round(baseGrid.cols));
@@ -1673,6 +1683,9 @@ export function sampleBandAwareCellRaster(
   const out = new Uint8ClampedArray(baseRaster.data);
 
   for (const band of shifted) {
+    const startRow = clamp(Math.floor(band.startRow), 0, rows);
+    const endRow = clamp(Math.floor(band.endRow), startRow, rows);
+    if (endRow <= startRow) continue;
     const bandGrid: GridSpec = {
       offsetX: band.offsetX,
       offsetY: band.offsetY,
@@ -1681,11 +1694,9 @@ export function sampleBandAwareCellRaster(
       cols,
       rows,
     };
-    const bandRaster = sampleCleanCellRaster(cropped, bandGrid, insetFraction);
-    for (let r = band.startRow; r < Math.min(rows, band.endRow); r++) {
-      const start = r * cols * 4;
-      out.set(bandRaster.data.subarray(start, start + cols * 4), start);
-    }
+    const bandRaster = sampleCleanCellRaster(cropped, bandGrid, insetFraction, { start: startRow, end: endRow });
+    const offset = startRow * cols * 4;
+    out.set(bandRaster.data, offset);
   }
 
   return { width: cols, height: rows, data: out };

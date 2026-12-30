@@ -1,4 +1,5 @@
 export * from './types.ts';
+export * from './markdown.ts';
 export * from './gauge.ts';
 export * from './presets.ts';
 export * from './chart.ts';

@@ -6,6 +6,7 @@ let api: Api;
 
 async function call(method: string, path: string, body?: unknown, headers?: Record<string, string>) {
   const h = new Headers(headers);
+  if (!h.has('x-requested-with')) h.set('x-requested-with', 'StitchGrid');
   if (body !== undefined && !h.has('content-type')) h.set('content-type', 'application/json');
   const auto = await autoVersionHeader(api, method, path, h, body);
   if (auto) h.set('if-match', auto);
@@ -60,7 +61,7 @@ describe('auth gating', () => {
 
     const me = await call('GET', '/api/auth/me');
     expect(me.status).toBe(200);
-    expect(me.json).toEqual({ authEnabled: true, allowSignup: true, passwordResetEmailEnabled: false, user: null });
+    expect(me.json).toEqual({ authEnabled: true, allowSignup: true, inviteRequired: false, passwordResetEmailEnabled: false, user: null });
 
     const keys = await call('POST', '/api/auth/api-keys', { name: 'nope' });
     expect(keys.status).toBe(401);
@@ -216,7 +217,7 @@ describe('ownership isolation', () => {
         limited.app.handle(
           new Request('http://localhost/api/auth/login', {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
+            headers: { 'content-type': 'application/json', 'x-requested-with': 'StitchGrid' },
             body: JSON.stringify({ email: 'nobody@example.com', password: 'wrong-password' }),
           }),
         );
@@ -241,6 +242,7 @@ describe('API key hardening', () => {
     opts: { cookie?: string; key?: string; body?: unknown; headers?: Record<string, string> } = {},
   ): Promise<CallRes> {
     const h: Record<string, string> = { ...(opts.headers ?? {}) };
+    if (!h['x-requested-with']) h['x-requested-with'] = 'StitchGrid';
     if (opts.cookie) h.cookie = opts.cookie;
     if (opts.key) h.authorization = `Bearer ${opts.key}`;
     if (opts.body !== undefined) h['content-type'] = 'application/json';
@@ -365,7 +367,7 @@ describe('API key hardening', () => {
       const reg = await limited.app.handle(
         new Request('http://localhost/api/auth/register', {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', 'x-requested-with': 'StitchGrid' },
           body: JSON.stringify({ email: 'ratekey@example.com', password: 'correct-horse' }),
         }),
       );
@@ -373,7 +375,7 @@ describe('API key hardening', () => {
       const created = await limited.app.handle(
         new Request('http://localhost/api/auth/api-keys', {
           method: 'POST',
-          headers: { 'content-type': 'application/json', cookie },
+          headers: { 'content-type': 'application/json', 'x-requested-with': 'StitchGrid', cookie },
           body: JSON.stringify({ name: 'Rate limited' }),
         }),
       );
@@ -396,7 +398,7 @@ describe('device pairing flow, connected clients and chart-scoped keys', () => {
     const res = await api.app.handle(
       new Request('http://localhost/api/auth/register', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'x-requested-with': 'StitchGrid' },
         body: JSON.stringify({ email, password: 'correct-horse', name: 'Pair User' }),
       }),
     );
@@ -408,6 +410,7 @@ describe('device pairing flow, connected clients and chart-scoped keys', () => {
     opts: { cookie?: string; key?: string; body?: unknown; headers?: Record<string, string> } = {},
   ) {
     const h: Record<string, string> = { ...(opts.headers ?? {}) };
+    if (!h['x-requested-with']) h['x-requested-with'] = 'StitchGrid';
     if (opts.cookie) h.cookie = opts.cookie;
     if (opts.key) h.authorization = `Bearer ${opts.key}`;
     if (opts.body !== undefined) h['content-type'] = 'application/json';

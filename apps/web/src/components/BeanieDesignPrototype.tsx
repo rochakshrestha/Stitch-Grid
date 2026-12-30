@@ -44,6 +44,7 @@ import { Brand } from '@/components/Brand';
 import { CylinderView } from '@/components/beanie/CylinderView';
 import { FlatPlacementCanvas } from '@/components/beanie/FlatPlacementCanvas';
 import { StaticGridPreview } from '@/components/beanie/StaticGridPreview';
+import { readImageDimensions } from '@/lib/imageDimensions';
 import { cn } from '@/lib/utils';
 
 /* ------------------------------------------------------------------ */
@@ -270,7 +271,17 @@ function describeEase(ease: number): string {
 /* Image decode → quantized source motif                               */
 /* ------------------------------------------------------------------ */
 
+const MAX_SOURCE_FILE_BYTES = 30 * 1024 * 1024;
+const MAX_SOURCE_PIXELS = 40_000_000;
+
 async function fileToRgba(file: File): Promise<RgbaImage> {
+  if (file.size > MAX_SOURCE_FILE_BYTES) {
+    throw new Error('Image file is too large (maximum 30 MB).');
+  }
+  const dimensions = await readImageDimensions(file);
+  if (dimensions && dimensions.width * dimensions.height > MAX_SOURCE_PIXELS) {
+    throw new Error('Image dimensions are too large (maximum 40 megapixels).');
+  }
   const bitmap = await createImageBitmap(file);
   const scale = Math.min(1, 900 / Math.max(bitmap.width, bitmap.height));
   const width = Math.max(1, Math.round(bitmap.width * scale));

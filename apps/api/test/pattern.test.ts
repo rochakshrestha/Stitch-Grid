@@ -6,7 +6,7 @@ let api: Api;
 let authCookie = '';
 
 async function call(method: string, path: string, body?: unknown) {
-  const headers: Record<string, string> = { cookie: authCookie };
+  const headers: Record<string, string> = { cookie: authCookie, 'x-requested-with': 'StitchGrid' };
   if (body !== undefined) headers['content-type'] = 'application/json';
   const auto = await autoVersionHeader(api, method, path, headers, body);
   if (auto) headers['if-match'] = auto;
@@ -178,7 +178,7 @@ describe('pattern-aware API', () => {
     const id = created.json.id;
 
     const pdfRes = await api.app.handle(
-      new Request(`http://localhost/api/charts/${id}/render?format=pdf&title=1&download=1&pageCols=2&pageRows=2`, { headers: { cookie: authCookie } }),
+      new Request(`http://localhost/api/charts/${id}/render?format=pdf&title=1&download=1&pageCols=2&pageRows=2`, { headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' } }),
     );
     expect(pdfRes.status).toBe(200);
     expect(pdfRes.headers.get('content-type')).toBe('application/pdf');
@@ -190,13 +190,13 @@ describe('pattern-aware API', () => {
     expect(pdfText).toContain('Page 1 of 4');
 
     const onePage = await api.app.handle(
-      new Request(`http://localhost/api/charts/${id}/render?format=pdf&pageCols=2&pageRows=2&page=2`, { headers: { cookie: authCookie } }),
+      new Request(`http://localhost/api/charts/${id}/render?format=pdf&pageCols=2&pageRows=2&page=2`, { headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' } }),
     );
     const oneText = new TextDecoder().decode(new Uint8Array(await onePage.arrayBuffer()));
     expect(oneText).toContain('/Count 1');
     expect(oneText).toContain('Page 2 of 4');
 
-    const xlsxRes = await api.app.handle(new Request(`http://localhost/api/charts/${id}/render?format=xlsx&download=1`, { headers: { cookie: authCookie } }));
+    const xlsxRes = await api.app.handle(new Request(`http://localhost/api/charts/${id}/render?format=xlsx&download=1`, { headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' } }));
     expect(xlsxRes.status).toBe(200);
     expect(xlsxRes.headers.get('content-type')).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     expect(xlsxRes.headers.get('content-disposition')).toContain('pdf-sheet.xlsx');
@@ -206,7 +206,7 @@ describe('pattern-aware API', () => {
     expect(xlsxText).toContain('xl/workbook.xml');
     expect(xlsxText).toContain('xl/worksheets/sheet1.xml');
 
-    const docxRes = await api.app.handle(new Request(`http://localhost/api/charts/${id}/render?format=docx&title=1&download=1`, { headers: { cookie: authCookie } }));
+    const docxRes = await api.app.handle(new Request(`http://localhost/api/charts/${id}/render?format=docx&title=1&download=1`, { headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' } }));
     expect(docxRes.status).toBe(200);
     expect(docxRes.headers.get('content-type')).toBe('application/vnd.openxmlformats-officedocument.wordprocessingml.document');
     expect(docxRes.headers.get('content-disposition')).toContain('pdf-sheet.docx');

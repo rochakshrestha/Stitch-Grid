@@ -146,8 +146,12 @@ function extractSvgTitle(svgText: string): string | undefined {
  * Parse a Stitch Fiddle-style SVG (`<g id="Grid">` with one rect per cell)
  * into the same `ImportAnalysis` shape returned by `analyzeImage()`.
  */
+const MAX_SVG_SOURCE_CHARS = 5 * 1024 * 1024;
+const MAX_SVG_RECTS = 100_000;
+
 export function parseSvgGrid(svgText: string, options: SvgGridImportOptions = {}): ImportAnalysis {
   if (typeof svgText !== 'string' || !svgText.trim()) throw new ChartError('The SVG file is empty.');
+  if (svgText.length > MAX_SVG_SOURCE_CHARS) throw new ChartError('SVG is too large. Maximum size is 5 MB.');
   if (!looksLikeSvgText(svgText)) throw new ChartError('That file does not look like an SVG image.');
 
   // Remove comments so commented-out markup is never parsed as cells.
@@ -215,6 +219,9 @@ export function parseSvgGrid(svgText: string, options: SvgGridImportOptions = {}
       const fillOpacityRaw = attrs['fill-opacity'] ?? styleProperty(attrs.style, 'fill-opacity');
       const opacity = opacityRaw !== undefined && opacityRaw !== '' ? Number.parseFloat(opacityRaw) : 1;
       const fillOpacity = fillOpacityRaw !== undefined && fillOpacityRaw !== '' ? Number.parseFloat(fillOpacityRaw) : 1;
+      if (rects.length >= MAX_SVG_RECTS) {
+        throw new ChartError('SVG contains too many cell rectangles (maximum 100,000).');
+      }
       if ((Number.isFinite(opacity) && opacity <= 0) || (Number.isFinite(fillOpacity) && fillOpacity <= 0)) {
         rects.push({ x, y, width, height, fill: null });
         continue;

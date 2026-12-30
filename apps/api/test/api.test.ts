@@ -7,7 +7,7 @@ let api: Api;
 let authCookie = '';
 
 async function call(method: string, path: string, body?: unknown) {
-  const headers: Record<string, string> = { cookie: authCookie };
+  const headers: Record<string, string> = { cookie: authCookie, 'x-requested-with': 'StitchGrid' };
   if (body !== undefined) headers['content-type'] = 'application/json';
   const auto = await autoVersionHeader(api, method, path, headers, body);
   if (auto) headers['if-match'] = auto;
@@ -102,13 +102,13 @@ describe('charts lifecycle', () => {
     const chart = await call('GET', `/api/charts/${id}`);
     expect(chart.json.version).toBe(2); // failed batch did not change anything
 
-    const png = await api.app.handle(new Request(`http://localhost/api/charts/${id}/render?cellSize=16`, { headers: { cookie: authCookie } }));
+    const png = await api.app.handle(new Request(`http://localhost/api/charts/${id}/render?cellSize=16`, { headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' } }));
     expect(png.status).toBe(200);
     expect(png.headers.get('content-type')).toBe('image/png');
     const bytes = new Uint8Array(await png.arrayBuffer());
     expect(Array.from(bytes.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
 
-    const svg = await api.app.handle(new Request(`http://localhost/api/charts/${id}/render?format=svg`, { headers: { cookie: authCookie } }));
+    const svg = await api.app.handle(new Request(`http://localhost/api/charts/${id}/render?format=svg`, { headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' } }));
     expect(await svg.text()).toContain('<svg');
 
     const ins = await call('GET', `/api/charts/${id}/instructions?format=json`);
@@ -143,7 +143,7 @@ describe('charts lifecycle', () => {
     expect(styled.text).not.toContain('<line');
 
     const pageOneRes = await api.app.handle(
-      new Request(`http://localhost/api/charts/${id}/render?format=svg&pageCols=4&pageRows=4&page=1`, { headers: { cookie: authCookie } }),
+      new Request(`http://localhost/api/charts/${id}/render?format=svg&pageCols=4&pageRows=4&page=1`, { headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' } }),
     );
     expect(pageOneRes.status).toBe(200);
     expect(pageOneRes.headers.get('content-type')).toContain('image/svg+xml');
@@ -152,7 +152,7 @@ describe('charts lifecycle', () => {
     expect(pageOne).toContain('Page 1 of 4 · Rows 5–8 · Cols 5–8');
 
     const zipRes = await api.app.handle(
-      new Request(`http://localhost/api/charts/${id}/render?format=svg&pageCols=4&pageRows=4`, { headers: { cookie: authCookie } }),
+      new Request(`http://localhost/api/charts/${id}/render?format=svg&pageCols=4&pageRows=4`, { headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' } }),
     );
     expect(zipRes.status).toBe(200);
     expect(zipRes.headers.get('content-type')).toBe('application/zip');
@@ -424,7 +424,7 @@ describe('image & grid import', () => {
     previewForm.set('file', new File([svg], 'sun.svg', { type: 'image/svg+xml' }));
     previewForm.set('includePreview', 'true');
     const previewRes = await api.app.handle(
-      new Request('http://localhost/api/import/image', { method: 'POST', headers: { cookie: authCookie }, body: previewForm }),
+      new Request('http://localhost/api/import/image', { method: 'POST', headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' }, body: previewForm }),
     );
     expect(previewRes.status).toBe(200);
     const preview: any = await previewRes.json();
@@ -448,7 +448,7 @@ describe('image & grid import', () => {
 
     const sfSvg = await api.app.handle(
       new Request(`http://localhost/api/charts/${created.json.id}/render?format=svg&layout=stitchfiddle&cellSize=32`, {
-        headers: { cookie: authCookie },
+        headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' },
       }),
     );
     expect(sfSvg.status).toBe(200);
@@ -459,7 +459,7 @@ describe('image & grid import', () => {
     const roundTripForm = new FormData();
     roundTripForm.set('file', new File([sfText], 'roundtrip.svg', { type: 'image/svg+xml' }));
     const roundTripRes = await api.app.handle(
-      new Request('http://localhost/api/import/image', { method: 'POST', headers: { cookie: authCookie }, body: roundTripForm }),
+      new Request('http://localhost/api/import/image', { method: 'POST', headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' }, body: roundTripForm }),
     );
     expect(roundTripRes.status).toBe(200);
     const roundTrip: any = await roundTripRes.json();
@@ -469,7 +469,7 @@ describe('image & grid import', () => {
     const badForm = new FormData();
     badForm.set('file', new File(['<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>'], 'plain.svg', { type: 'image/svg+xml' }));
     const badRes = await api.app.handle(
-      new Request('http://localhost/api/import/image', { method: 'POST', headers: { cookie: authCookie }, body: badForm }),
+      new Request('http://localhost/api/import/image', { method: 'POST', headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' }, body: badForm }),
     );
     expect(badRes.status).toBe(400);
     expect((await badRes.json()).error).toContain('Grid');
@@ -483,7 +483,7 @@ describe('image & grid import', () => {
     form.set('maxColors', '6');
     form.set('backgroundTolerance', '40');
     form.set('includePreview', 'true');
-    const res = await api.app.handle(new Request('http://localhost/api/import/image', { method: 'POST', headers: { cookie: authCookie }, body: form }));
+    const res = await api.app.handle(new Request('http://localhost/api/import/image', { method: 'POST', headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' }, body: form }));
     expect(res.status).toBe(200);
     const data: any = await res.json();
     expect(data.width).toBe(8);
@@ -505,7 +505,7 @@ describe('image & grid import', () => {
     form2.set('title', 'Multipart cap');
     form2.set('craft', 'cross-stitch');
     form2.set('maxColors', '6');
-    const created = await api.app.handle(new Request('http://localhost/api/charts/import', { method: 'POST', headers: { cookie: authCookie }, body: form2 }));
+    const created = await api.app.handle(new Request('http://localhost/api/charts/import', { method: 'POST', headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' }, body: form2 }));
     expect(created.status).toBe(201);
     const chart: any = await created.json();
     expect(chart.title).toBe('Multipart cap');
@@ -673,7 +673,7 @@ describe('chart layers API', () => {
 
 describe('concurrency guard, trash and live presence', () => {
   async function raw(method: string, path: string, opts: { body?: unknown; headers?: Record<string, string> } = {}) {
-    const h: Record<string, string> = { cookie: authCookie, ...(opts.headers ?? {}) };
+    const h: Record<string, string> = { cookie: authCookie, 'x-requested-with': 'StitchGrid', ...(opts.headers ?? {}) };
     if (opts.body !== undefined) h['content-type'] = 'application/json';
     const res = await api.app.handle(
       new Request(`http://localhost${path}`, {
@@ -784,7 +784,7 @@ describe('concurrency guard, trash and live presence', () => {
     expect(presence.status).toBe(200);
     expect(presence.json.participants.some((p: any) => p.id === 'tab-1')).toBe(true);
 
-    const res = await api.app.handle(new Request(`http://localhost/api/charts/${id}/events`, { headers: { cookie: authCookie } }));
+    const res = await api.app.handle(new Request(`http://localhost/api/charts/${id}/events`, { headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' } }));
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('text/event-stream');
     const reader = res.body!.getReader();
@@ -798,7 +798,7 @@ describe('concurrency guard, trash and live presence', () => {
 
 describe('draft branches (visual merge workflow)', () => {
   async function raw(method: string, path: string, opts: { body?: unknown; headers?: Record<string, string> } = {}) {
-    const h: Record<string, string> = { cookie: authCookie, ...(opts.headers ?? {}) };
+    const h: Record<string, string> = { cookie: authCookie, 'x-requested-with': 'StitchGrid', ...(opts.headers ?? {}) };
     if (opts.body !== undefined) h['content-type'] = 'application/json';
     const res = await api.app.handle(
       new Request(`http://localhost${path}`, {

@@ -219,10 +219,29 @@ function intOrFallback(val: unknown, fallback: number, min: number, max: number)
   return Math.max(min, Math.min(max, Math.round(n)));
 }
 
+function clampSweaterGuides(raw: unknown): AiFitContext['sweaterGuides'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const sg = raw as Record<string, unknown>;
+  const int = (val: unknown, fallback: number, min: number, max: number) => intOrFallback(val, fallback, min, max);
+  const decreaseRows = Array.isArray(sg.yokeDecreaseRows)
+    ? sg.yokeDecreaseRows.slice(0, 80).map((v) => intOrFallback(v, 0, -10000, 10000))
+    : [];
+  return {
+    construction: String(sg.construction ?? '').trim().slice(0, 40),
+    neckLeftCol: int(sg.neckLeftCol, 0, -1000, 1000),
+    neckRightCol: int(sg.neckRightCol, 0, -1000, 1000),
+    neckDepthRows: int(sg.neckDepthRows, 0, 0, 1000),
+    armholeInsetCols: int(sg.armholeInsetCols, 0, 0, 1000),
+    armholeBottomRow: int(sg.armholeBottomRow, 0, -1000, 1000),
+    yokeBottomRow: int(sg.yokeBottomRow, 0, -1000, 1000),
+    yokeDecreaseRows: decreaseRows,
+  };
+}
+
 function clampContext(raw: unknown): AiFitContext {
   const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const warningsRaw = Array.isArray(obj.warnings) ? obj.warnings : [];
-  const motifsMetaRaw = Array.isArray(obj.motifsMeta) ? obj.motifsMeta : [];
+  const warningsRaw = Array.isArray(obj.warnings) ? obj.warnings.slice(0, 50) : [];
+  const motifsMetaRaw = Array.isArray(obj.motifsMeta) ? obj.motifsMeta.slice(0, 50) : [];
   return {
     cols: intOrFallback(obj.cols, 40, 8, 300),
     rows: intOrFallback(obj.rows, 40, 8, 300),
@@ -238,10 +257,7 @@ function clampContext(raw: unknown): AiFitContext {
     ribStartRow: intOrFallback(obj.ribStartRow, 40, 0, 300),
     maxFloat: intOrFallback(obj.maxFloat, 0, 0, 300),
     floatThreshold: intOrFallback(obj.floatThreshold, 5, 3, 15),
-    sweaterGuides:
-      obj.sweaterGuides && typeof obj.sweaterGuides === 'object'
-        ? (obj.sweaterGuides as AiFitContext['sweaterGuides'])
-        : null,
+    sweaterGuides: clampSweaterGuides(obj.sweaterGuides),
     warnings: warningsRaw.slice(0, 30).map((w) => {
       const wo = (w && typeof w === 'object' ? w : {}) as Record<string, unknown>;
       return {
