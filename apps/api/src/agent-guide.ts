@@ -19,7 +19,9 @@ export function agentGuide(baseUrl: string): string {
 - **Base URL:** ${base}
 - **MCP endpoint (Streamable HTTP):** ${base}/mcp
 - **This guide:** ${base}/llms.txt (also ${base}/agent.md)
-- **Web editor:** ${base}/
+- **Web studio (signed-in):** ${base}/ (public overview & MCP homepage: ${base}/?view=home)
+- **Feature guide & shortcuts:** ${base}/features
+- **Profile, API keys, paired clients & Trash:** ${base}/profile (\`?section=trash\`, \`?section=keys\`, \`?section=clients\`)
 - **API reference (Scalar):** ${base}/docs
 - **OpenAPI JSON:** ${base}/docs/json
 - **Health check:** ${base}/api/health
@@ -170,7 +172,7 @@ Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders
 - \`POST /api/charts/{id}/restore/{version}\` — restore a snapshot as a new version (requires \`If-Match\` / \`?expectedVersion=\`)
 - \`GET /api/charts/{id}/events\` — Server-Sent Events stream (session cookie) for chart version updates + presence; \`POST /api/charts/{id}/presence\` is an advisory presence heartbeat
 - **Draft branches** — \`POST /api/charts/{id}/drafts\` create an isolated draft snapshot; \`GET /api/charts/{id}/drafts\` list; \`GET /api/drafts/{id}\` detail + diff vs current; \`GET /api/drafts/{id}/diff?against=current|base\`; \`GET /api/drafts/{id}/render\` PNG/SVG preview; \`POST /api/drafts/{id}/ops\` edit draft (requires draft \`expectedVersion\` / \`If-Match\`); \`POST /api/drafts/{id}/merge\` merge with \`{ draftVersion, chartVersion }\` (guarded; returns 409 if either moved); \`DELETE /api/drafts/{id}\` discard. Drafts never touch the live chart until merged; merging creates a new chart version with full history.
-- \`GET /api/trash\` — list trashed charts/projects; \`POST /api/trash/charts/{id}/restore\`, \`DELETE /api/trash/charts/{id}\`, \`POST /api/trash/projects/{id}/restore\`, \`DELETE /api/trash/projects/{id}\` — restore or permanently purge
+- \`GET /api/trash\` — list trashed charts/projects (in web UI: Profile → Trash at \`/profile?section=trash\`); \`POST /api/trash/charts/{id}/restore\`, \`DELETE /api/trash/charts/{id}\`, \`POST /api/trash/projects/{id}/restore\`, \`DELETE /api/trash/projects/{id}\` — restore or permanently purge
 - \`POST /api/preview/render\` — stateless preview render from \`rows\`/\`cells\`/\`ops\` returning PNG/SVG/ASCII/JSON + metrics without saving anything
 - \`GET /api/projects\` — list multi-part projects (per-part + total stitch counts, gauge and finished sizes)
 - \`POST /api/projects\` — create a project from inline parts and/or attached \`chartId\`s with placement boxes
@@ -193,11 +195,19 @@ Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders
 
 - \`GET /api/garments/schema\` — published JSON Schema (\`GarmentLayoutState\`), examples (\`beanie\`, \`sweater\`, \`mittens\`), and size presets.
 - \`GET /api/garments\` / \`POST /api/garments\` / \`GET /api/garments/{id}\` / \`PUT /api/garments/{id}\` / \`PATCH /api/garments/{id}\` / \`DELETE /api/garments/{id}\` — CRUD with \`version\` / \`ETag\` / \`If-Match\`. Add \`?strict=1\` (or \`strict: true\`) to receive structured \`{ field, message, allowed?, hint? }\` validation errors instead of silent clamping.
+- \`POST /api/garments/{id}/duplicate\` — duplicate a saved garment project (including layout, stripes, and motif references).
 - \`POST /api/garment-studio/fit\` — deterministic fit engine (pure math, zero LLM calls, reproducible via \`seed\`). Accepts \`garment\`, \`size\` (preset id or \`{ widthCm, heightCm }\`), \`gauge\`, \`strategy\`, \`motifs\`, \`dryRun\`, and optional \`includePreview\`.
+- \`POST /api/garment-studio/ai-fit\` — optional AI-assisted garment placement & motif fitting (requires \`ai\` scope when API keys are used).
 - \`GET /api/garments/{id}/render\` — \`format=png|svg\`, \`view=mockup|schematic|flat\`.
 - \`GET /api/garments/{id}/instructions\` — assembly order, bands, yarn list, and warnings (\`format=markdown|text|json\`).
 - \`GET /api/garments/{id}/export\` — yarn stitch counts, weight/meterage estimates (when \`swatchWeightG\` is set), motif placements, float report (\`format=json|csv|markdown\`).
 - \`GET /api/garments/{id}/offline\` — self-contained offline HTML garment sheet (mockup + flat chart + yarn table + instructions).
+
+## Web studio routes & keyboard shortcuts
+
+- **Segregated homepage & studio:** Signed-out visitors see the public homepage (overview, features, 50 MCP tools, REST summary); signed-in users land directly on the Studio dashboard (\`/\`) with quick **New garment** and **New chart** header actions, and can revisit the overview anytime at \`/?view=home\`.
+- **Workspace URLs:** \`/charts/{id}\` (Chart Editor), \`/garments/{id}\` (standalone Garment Studio), \`/garment/{chartId}\` (fit chart to garment), \`/make/{chartId}\` (follow-along Make mode), \`/projects/{id}\` (multi-part composite studio), \`/features\` (interactive guide), \`/profile\` (identity, API keys, paired devices, server status & Trash).
+- **Quick transitions & shortcuts:** Press \`?\` or \`⌘/\` in either studio for the full shortcut sheet. In Garment Studio: \`E\` quick-edits selected motif pixels inline, \`⇧E\` opens the motif in the full Chart Editor, \`G\` toggles shaping guides, \`F\` toggles focus zoom loupe, \`Y\` toggles symbols, \`M\`/\`P\` toggle left/right panels (all accordions start closed). In Chart Editor: \`⌘⇧G\` jumps to Garment Studio, \`⇧G\` toggles grid lines, \`T\` toggles symbols, \`\\\` toggles Details, \`⌘S\` saves, \`⌘Z\`/\`⇧⌘Z\` undo/redo.
 
 ## MCP server (Streamable HTTP & stdio)
 
@@ -229,7 +239,7 @@ Or run the local stdio MCP bridge against any REST instance:
 }
 \`\`\`
 
-Auth is required: create a scoped key in the web app (Account settings → API keys; default \`read+write\`, add \`delete\`/\`ai\`/\`plugins\` only if needed) and send it as \`Authorization: Bearer sg_...\` (or \`"STITCHGRID_API_KEY": "sg_..."\` for stdio). Every MCP write tool is optimistic-concurrency guarded: it accepts optional \`expected_version\`, and if omitted the MCP server reads the current version first and sends \`If-Match\`. On 409 it reports the current version/actor/diff so the agent can re-read and retry.
+Auth is required: create a scoped key in the web app (Profile → API keys at \`/profile?section=keys\`; default \`read+write\`, add \`delete\`/\`ai\`/\`plugins\` only if needed) and send it as \`Authorization: Bearer sg_...\` (or \`"STITCHGRID_API_KEY": "sg_..."\` for stdio). Every MCP write tool is optimistic-concurrency guarded: it accepts optional \`expected_version\`, and if omitted the MCP server reads the current version first and sends \`If-Match\`. On 409 it reports the current version/actor/diff so the agent can re-read and retry.
 
 Claude Code one-liner (stdio) or HTTP:
 
@@ -240,7 +250,7 @@ claude mcp add stitchgrid -e STITCHGRID_API_URL=${base} -- bun run /absolute/pat
 
 Or pair a device with auto-rotating short-lived tokens (no static key in config): run \`STITCHGRID_API_URL=${base} bun run pair --name "My agent"\`, approve the printed link in the web app, and the stdio MCP server reads \`~/.config/stitchgrid/credentials.json\` (override with \`STITCHGRID_CREDENTIALS_FILE\`) and refreshes tokens automatically.
 
-Tools include:
+**50 MCP tools** registered:
 - **Charts:** \`list_crafts\`, \`create_chart\`, \`list_charts\`, \`get_chart\` (supports \`format=ascii|rows|rle|json\`), \`draw_cells\`, \`fill_region\`, \`draw_rect\`, \`draw_line\`, \`stamp_pattern\`, \`edit_chart\`, \`transform_region\`, \`preview_render\`, \`import_grid\`, \`import_image\`, \`render_chart\`, \`get_instructions\`, \`check_chart\`, \`create_qr_chart\`, \`list_versions\`, \`get_version_diff\`, \`restore_version\`, \`delete_chart\`
 - **Projects:** \`list_projects\`, \`get_project\`, \`create_project\`, \`edit_project\`, \`add_project_part\`, \`update_project_part\`, \`remove_project_part\`, \`render_project\`, \`project_instructions\`, \`import_project\`, \`delete_project\`
 - **Garments:** \`get_garment_schema\`, \`list_garments\`, \`get_garment\`, \`create_garment\`, \`edit_garment\`, \`render_garment\`, \`garment_instructions\`, \`fit_chart_to_garment\`, \`delete_garment\`

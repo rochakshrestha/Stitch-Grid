@@ -488,22 +488,23 @@ export function createApi(opts: ApiOptions = {}) {
             title: 'StitchGrid API',
             version: '0.1.0',
             description:
-              'REST API for grid-based craft charts: pixel art, cross-stitch, fuse beads, diamond painting, knitting and crochet. ' +
-              'The same operations power the web editor, this API and the StitchGrid MCP server for AI agents.\n\n' +
+              'REST API for grid-based craft charts, Garment Studio layouts, multi-part projects, and agent draft branches: pixel art, cross-stitch, fuse beads, diamond painting, knitting and crochet. ' +
+              'The same operations power the web studio, this API, and the **50-tool StitchGrid MCP server** (`/mcp`).\n\n' +
+              '**Quick links** — Agent quickstart: [`/llms.txt`](/llms.txt) · Overview homepage: [`/?view=home`](/?view=home) · Web studio: [`/`](/) · Profile, API keys & Trash: [`/profile`](/profile?section=trash)\n\n' +
               '**Conventions** — Rows and columns are 1-based (`row 1, col 1` is the top-left cell). ' +
               'Colors are referenced by palette color `id` (or hex / symbol). ' +
-              'Every mutating call creates an automatic version snapshot you can list and restore.',
+              'Every mutating call is optimistic-concurrency guarded (`If-Match` / `expectedVersion`) and creates an automatic version snapshot you can diff and restore.',
           },
           tags: [
             { name: 'Meta', description: 'Health check and craft presets' },
-            { name: 'Auth', description: 'User accounts, sessions and API keys' },
-            { name: 'Charts', description: 'Create, read, edit, render and export charts' },
-            { name: 'Import', description: 'Image → pattern import and one-shot grid import' },
+            { name: 'Auth', description: 'User accounts, sessions, scoped API keys, and device pairing' },
+            { name: 'Charts', description: 'Create, read, edit, render, check, and export charts' },
+            { name: 'Import', description: 'Image/SVG → pattern import and one-shot grid import' },
             { name: 'Projects', description: 'Multi-part projects: separate charts with independent grids edited separately or together' },
-            { name: 'Garments', description: 'Garment Studio schemas, deterministic fitting, mockups, schematics, instructions and exports' },
+            { name: 'Garments', description: 'Garment Studio schemas, standalone CRUD & duplicate, deterministic/AI fitting, mockups, schematics, instructions and exports' },
             { name: 'Knit Calibration', description: 'Global stockinette stitch photo ingestion and live preview shader calibration' },
             { name: 'History', description: 'Version snapshots, diffs and restore' },
-            { name: 'Trash', description: 'Soft-deleted charts/projects, restore and purge' },
+            { name: 'Trash', description: 'Soft-deleted charts/projects, restore and purge (web UI: Profile → Trash at /profile?section=trash)' },
             { name: 'Drafts', description: 'Draft branches for agents: create, edit, diff, render, merge or discard' },
           ],
         },
