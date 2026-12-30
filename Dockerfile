@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Debian/glibc base keeps prebuilt native binaries for sharp and @resvg/resvg-js working cleanly.
-FROM oven/bun:1-slim AS base
+FROM oven/bun:1-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS base
 WORKDIR /app
 
 # Stage 1: install all dependencies and build the Vite web editor.
