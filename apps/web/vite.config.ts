@@ -3,9 +3,18 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { tanstackRouter } from '@tanstack/router-plugin/vite';
 import { resolve } from 'node:path';
+import { pwaServiceWorkerPlugin } from './pwa/vite-plugin-pwa-sw.ts';
 
 export default defineConfig({
-  plugins: [tanstackRouter({ target: 'react', autoCodeSplitting: true }), react(), tailwindcss()],
+  plugins: [
+    tanstackRouter({ target: 'react', autoCodeSplitting: true }),
+    react(),
+    tailwindcss(),
+    pwaServiceWorkerPlugin({
+      templatePath: resolve(import.meta.dirname, 'pwa/sw-template.js'),
+      manifestPath: resolve(import.meta.dirname, 'public/manifest.webmanifest'),
+    }),
+  ],
   resolve: {
     alias: { '@': resolve(import.meta.dirname, 'src') },
   },

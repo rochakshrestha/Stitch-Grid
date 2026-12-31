@@ -8,6 +8,7 @@ This page documents every feature added in the recent editor, palette, layering,
 
 | Area | What’s new |
 | --- | --- |
+| **Installable desktop app (PWA)** | **Install desktop app** / **Install app** buttons, standalone window, taskbar/Dock icon, app shortcuts, offline shell and platform-specific install help. |
 | **Local-first studio** | Opens directly into the workspace without a login gate or account creation screen. |
 | **Editor toolbar & View menu** | Decluttered header clusters, grouped left tool rail with zoom `%` Fit readout, `SlidersHorizontal` View options menu, and a mobile `More` menu. |
 | **Canvas context menu** | Right-click any cell or active selection for viewport-clamped, shortcut-annotated actions. |
@@ -245,6 +246,19 @@ Both the docked **Live preview** pane and the full **Knit preview** modal now sh
 
 ---
 
+## 17. Install as a desktop app (PWA)
+
+StitchGrid can be installed as a Progressive Web App on Windows, macOS, Linux, iPhone and iPad. Installed copies open in their own window with a taskbar/Dock icon, app shortcuts and a cached offline shell.
+
+- **Install entry points:** the landing hero (**Install desktop app**), studio workspace header (**Install app**), profile header, and desktop/mobile menus. Buttons hide automatically when running in standalone mode.
+- **Native prompt on Chromium:** `beforeinstallprompt` is captured before React renders; clicking an install button opens the browser’s install dialog. If the prompt is unavailable, a dialog shows step-by-step instructions for Chrome, Edge, Safari’s **File → Add to Dock**, iOS **Share → Add to Home Screen**, or recommends a supported browser on Firefox.
+- **Manifest & icons:** `apps/web/public/manifest.webmanifest` sets `display: standalone`, theme/background colors, 192/512 `any` and `maskable` icons, and shortcuts for **Open studio** (`/?view=studio`) and **Feature guide** (`/features`).
+- **Generated service worker:** `apps/web/pwa/sw-template.js` + `apps/web/pwa/vite-plugin-pwa-sw.ts` emit `/sw.js` during `bun run build` with a deterministic content-hash cache version and complete precache list. Navigations are network-first with a cached-shell fallback; static assets are cache-first.
+- **Privacy boundary:** `/api/*`, `/docs`, `/mcp`, `/llms.txt`, `/agent.md` and non-GET requests bypass the service worker entirely — chart data and sessions are never cached.
+- **Offline UX:** if the server/network is unreachable, the cached shell opens to “The studio is offline” with a retry button (and auto-retries when the browser comes back online). Locally it still hints `bun run dev`; remote installs show a connection/server hint instead.
+
+---
+
 ## Where these features live
 
 | File | Role |
@@ -266,3 +280,7 @@ Both the docked **Live preview** pane and the full **Knit preview** modal now sh
 | `apps/web/src/components/editor/LayersPanel.tsx` | Inline rename, up/down reorder, stitch counts, selection-to-layer card, Merge down, Flatten |
 | `apps/web/src/lib/editor-view.ts` | Persisted `EditorViewOptions` (including `showCrosshair`) |
 | `apps/web/src/styles.css` | `.toolbar-group`, `.icon-btn`, and `focus-visible` ring styles |
+| `apps/web/public/manifest.webmanifest` + `apps/web/public/icons/` | PWA manifest, any/maskable 192–512 icons and Apple touch icon |
+| `apps/web/pwa/sw-template.js` + `apps/web/pwa/vite-plugin-pwa-sw.ts` | Build-time `/sw.js` generator and precache template (app shell only; API/docs bypass) |
+| `apps/web/src/lib/pwa.ts` + `apps/web/src/components/InstallAppButton.tsx` | Install lifecycle store, platform detection, native prompt helper, instruction dialog and service-worker registration |
+| `apps/api/src/app.ts` (static serving) | Serves `/manifest.webmanifest`, `/sw.js` and `/icons/*` in single-port production mode |

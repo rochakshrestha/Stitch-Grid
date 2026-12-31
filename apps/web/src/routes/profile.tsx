@@ -25,6 +25,7 @@ import {
   User,
 } from 'lucide-react';
 import { Brand } from '@/components/Brand';
+import { InstallAppButton } from '@/components/InstallAppButton';
 import { REST_ENDPOINTS } from '@/lib/restEndpoints';
 import { MCP_TOOL_COUNT, McpSetup, ToolChips } from '@/components/McpSetup';
 import { api, type ApiKeyActivity, type AuthMe } from '@/lib/api';
@@ -394,6 +395,7 @@ function ProfilePage() {
           </nav>
 
           <div className="flex shrink-0 items-center gap-2">
+            <InstallAppButton className="hidden btn btn-outline px-3.5 py-2 text-[13px] whitespace-nowrap shrink-0 sm:inline-flex" label="Install app" />
             {authEnabled ? (
               <button
                 type="button"

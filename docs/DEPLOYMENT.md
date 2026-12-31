@@ -55,6 +55,8 @@ It is automatically built and pushed by `.github/workflows/docker-publish.yml` w
 
 5. Click **Deploy**. Verify `https://<your-domain>/api/health` returns `{ "ok": true, ... }`.
 
+6. **Desktop install (PWA):** the deployed HTTPS site is installable from Chrome/Edge (**Install page as app** / **Apps → Install this site as an app**) and Safari (**File → Add to Dock**). Verify `/manifest.webmanifest`, `/sw.js` and `/icons/icon-192.png` return `200` on the public domain. HTTPS is required; the service worker only caches the static app shell and never `/api/*` responses.
+
 ---
 
 ## 3. Running locally (without GHCR)

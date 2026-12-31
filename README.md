@@ -21,6 +21,7 @@ StitchGrid is a cozy, local-first **pattern studio for pixel art, cross-stitch, 
 - **Pattern sheets ready for the craft table** — Beautiful row-by-row written instructions in Markdown, plain text or JSON, complete with symbols and color legends. Knitting/crochet charts use stitch codes (k3, p2, yo, k2tog…), RS/WS row directions, in-the-round and C2C modes, plus custom pattern notes.
 - **Exports for every maker** — Numbered chart PNG, high-res PNG, SVG, vector PDF print sheets (single or multi-page), colored XLSX spreadsheets, DOCX pattern documents, legend-only key sheets, selection-only exports, Markdown, plain text, JSON and share links. Shift printed starting row/column numbers and customize major/minor grid guide intervals.
 - **Take a chart offline** — Export a single self-contained **offline HTML** file with the chart, color/stitch key, written pattern sheet and interactive Make mode. It makes no network requests, opens straight from `file://` on a phone or laptop, and saves progress in the browser’s local storage — no server, account or internet connection needed.
+- **Install it like a desktop app (PWA)** — Open StitchGrid in Chrome, Edge or Safari on Windows, macOS or Linux and install it as a standalone app with its own window, taskbar/Dock icon, app shortcuts and cached offline shell — no separate desktop download required. Charts and projects still sync with your StitchGrid server.
 - **Your history, always safe** — Every edit creates a version snapshot you can browse and restore. Undo/redo works across resizes too.
 - **Smart palettes** — Add or edit colors, hex values and symbols inline, select every stitch of a color, replace or merge & drop colors across all layers, swap two colors across all layers, merge near-duplicate shades with a live preview slider, and remove unused colors in one click (protecting hidden layers).
 - **Layers** — Stack editable layers (bottom→top) with add, duplicate, inline rename, up/down reorder, stitch counts, visibility, lock, **merge down**, and **flatten all/visible** controls. Move or copy a selection straight onto a new layer from the selection bar, right-click menu or Layers panel. Every layer change is undoable and versioned.
@@ -86,6 +87,7 @@ Everything below works in the browser editor with full undo/redo (`⌘Z` / `Ctrl
 | Feature | What it does | How to use it |
 | --- | --- | --- |
 | **No-login local studio** | Opens straight into your workspace with no sign-up or login screen. | Launch the app and start creating or editing charts right away (`usr_local`). |
+| **Installable desktop app (PWA)** | Adds an **Install desktop app** / **Install app** button, standalone window, taskbar/Dock icon, app shortcuts and an offline app shell. | Click **Install desktop app** on the home page (or **Install app** in the studio/profile header), or use your browser’s install menu — see below. |
 | **Redesigned toolbar & View menu** | Decluttered header clusters, quiet metadata, toggle switches for grid/guide/symbols/numbers/selection bar, and a mobile `More` menu. | Click the **sliders icon** in the header for View options; on phones (`< 640px`), tap **⋯** (`More`) for extra tools and zoom controls. |
 | **Compact left tool rail** | Active color chip, grouped painting vs. selection vs. mirror tools, Grid & Symbols toggles, and a live zoom `%` readout. | Click the **color chip** to jump back to Draw (`B`), or click the **zoom `%`** readout to Fit to screen (`0`). |
 | **Right-click context menu** | Viewport-clamped menu with shortcut hints tailored to your selection or clicked cell. | **Right-click** any cell or selection to copy, cut, flip, rotate, fill, border, repeat, insert a row/col, pick/select color, or send to a new layer. |
@@ -128,7 +130,7 @@ STITCHGRID_API_KEY=sg_... bun run demo   # real MCP client creates "Sunset over 
 | Command | What it does |
 | --- | --- |
 | `bun run dev` | API (Elysia, `:3001`) + web editor (Vite, `:5173`) together |
-| `bun run build` | Build the web editor into `apps/web/dist` |
+| `bun run build` | Build the web editor into `apps/web/dist` (including the PWA manifest, icons and generated `sw.js`) |
 | `bun run start` | Production mode: one port (`:3001`) serves the API **and** the built web app (plus `/docs`) |
 | `bun run mcp` | The MCP server over stdio (this is what MCP clients launch) |
 | `bun run pair` | Device-code pairing flow; saves auto-refreshing credentials for MCP |
@@ -138,6 +140,26 @@ STITCHGRID_API_KEY=sg_... bun run demo   # real MCP client creates "Sunset over 
 | `bun run typecheck` | TypeScript check for core, API, MCP and scripts |
 
 Configuration lives in optional environment variables: `PORT` (default `3001`), `STITCHGRID_DB` (default `stitchgrid/data/stitchgrid.sqlite`, or `:memory:`), `STITCHGRID_API_URL` (default `http://localhost:3001`, used by MCP and scripts), `STITCHGRID_SESSION_DAYS` (default `30`) and `STITCHGRID_COOKIE_SECURE` (defaults to on when `NODE_ENV=production`). Accounts are required for `/api/*` data routes; charts and projects are scoped per user.
+
+---
+
+## 💻 Install as a desktop app (PWA)
+
+StitchGrid is an installable **Progressive Web App**. Installing gives it its own window, taskbar/Dock icon, Start menu/Launchpad entry, jump-list shortcuts and an offline app shell — with no Electron download or code signing. The install buttons live on the landing hero, the studio workspace header, the profile header and the mobile menus, and hide automatically when StitchGrid is already running as an installed app.
+
+- **Chrome / Edge (Windows, macOS, Linux):** click **Install desktop app** (or **Install app** in the studio), or use the install icon in the address bar. From the browser menu: Chrome → **Cast, save, and share → Install page as app**; Edge → **Apps → Install this site as an app**.
+- **Safari on macOS Sonoma (17) or later:** **File → Add to Dock…**.
+- **iPhone / iPad:** open in Safari → **Share → Add to Home Screen**.
+- **Other browsers:** the install button explains which browser to use (Firefox desktop does not install PWAs).
+
+**How it works**
+
+- `apps/web/public/manifest.webmanifest` declares the standalone display mode, theme/background colors, 192/512 + maskable icons and app shortcuts (`Open studio`, `Feature guide`).
+- `bun run build` generates `/sw.js` with a content-hash cache version and precaches every emitted JS/CSS/font asset, icon, the manifest and `/`. Navigations are network-first with a cached-shell fallback; static assets are cache-first.
+- The service worker **never intercepts or caches** `/api/*`, `/docs`, `/mcp`, `/llms.txt`, `/agent.md` or non-GET requests, so signed-in chart data, session cookies and API responses always come straight from the network.
+- The production API (`bun run start` / Docker image) serves `/manifest.webmanifest`, `/sw.js` and `/icons/*` alongside the SPA shell.
+
+> **Requirements:** installability needs **HTTPS** (or `http://localhost` / `http://127.0.0.1`) because browsers only register service workers in a secure context. An installed app still talks to your StitchGrid server for charts, garments, projects and AI features, so keep the server running or reachable. If it is unreachable, the cached shell opens to a branded offline screen with a **Try again** button; individual charts can still be taken fully offline via **Offline HTML** export.
 
 ---
 

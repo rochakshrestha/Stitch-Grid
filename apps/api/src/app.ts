@@ -81,6 +81,8 @@ export interface ApiOptions {
   dbPath?: string;
   /** Serve the built web app from apps/web/dist when present (default true). */
   serveWeb?: boolean;
+  /** Directory containing the built web app. Defaults to apps/web/dist. */
+  webDist?: string;
   /** Session lifetime in days. Defaults to STITCHGRID_SESSION_DAYS or 30. */
   sessionTtlDays?: number;
   /** Secure flag on the session cookie. Defaults to STITCHGRID_COOKIE_SECURE or HTTPS / NODE_ENV === 'production'. */
@@ -331,7 +333,7 @@ function docOf(record: charts.ChartSummary | ChartDoc): ChartDoc {
 export function createApi(opts: ApiOptions = {}) {
   const serveWeb = opts.serveWeb !== false;
   const { db, sqlite } = createDb(opts.dbPath ?? process.env.STITCHGRID_DB ?? DEFAULT_DB);
-  const webDist = resolve(import.meta.dir, '../../web/dist');
+  const webDist = resolve(opts.webDist ?? resolve(import.meta.dir, '../../web/dist'));
   const sessionTtlDays =
     opts.sessionTtlDays ?? (Number.parseInt(process.env.STITCHGRID_SESSION_DAYS ?? '', 10) || auth.DEFAULT_SESSION_TTL_DAYS);
   const authEnabled = opts.authEnabled ?? parseBool(process.env.STITCHGRID_AUTH_ENABLED, true);
@@ -3930,8 +3932,39 @@ export function createApi(opts: ApiOptions = {}) {
     app.get('/make/:id', () => html());
     app.get('/projects/:id', () => html());
     app.get('/favicon.svg', () => new Response(Bun.file(join(webDist, 'favicon.svg')), {
-      headers: { 'cache-control': 'public, max-age=86400' },
+      headers: { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' },
     }));
+    app.get('/manifest.webmanifest', () => {
+      const file = join(webDist, 'manifest.webmanifest');
+      if (!existsSync(file)) return new Response('Not found', { status: 404 });
+      return new Response(Bun.file(file), {
+        headers: {
+          'content-type': 'application/manifest+json; charset=utf-8',
+          'cache-control': 'no-cache',
+        },
+      });
+    });
+    app.get('/sw.js', () => {
+      const file = join(webDist, 'sw.js');
+      if (!existsSync(file)) return new Response('Not found', { status: 404 });
+      return new Response(Bun.file(file), {
+        headers: {
+          'content-type': 'text/javascript; charset=utf-8',
+          'cache-control': 'no-cache',
+          'service-worker-allowed': '/',
+        },
+      });
+    });
+    app.get('/icons/:file', ({ params }) => {
+      const name = String((params as Record<string, string>).file ?? '');
+      if (!/^[a-z0-9][a-z0-9-]*\.(png|svg)$/i.test(name)) return new Response('Not found', { status: 404 });
+      const file = join(webDist, 'icons', name);
+      if (!existsSync(file)) return new Response('Not found', { status: 404 });
+      const contentType = name.toLowerCase().endsWith('.svg') ? 'image/svg+xml' : 'image/png';
+      return new Response(Bun.file(file), {
+        headers: { 'content-type': contentType, 'cache-control': 'public, max-age=604800' },
+      });
+    });
     const assetMime: Record<string, string> = {
       '.js': 'text/javascript;charset=utf-8',
       '.mjs': 'text/javascript;charset=utf-8',

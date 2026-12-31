@@ -173,9 +173,11 @@ stitchgrid/
 │   ├── src/api.ts         #   API client
 │   └── scripts/demo-agent.ts
 ├── apps/web               # TanStack Router + Query + Form, Vite, Tailwind v4
+│   ├── pwa/               #   service-worker template + build plugin that emits /sw.js
+│   ├── public/            #   manifest.webmanifest, icons, favicon
 │   ├── src/routes/        #   `/` dashboard, `/charts/$chartId` editor, `/make/$chartId` make mode, prototype routes
-│   ├── src/components/    #   create panel, ImageImportStudio, chart cards, MCP setup, editor parts
-│   └── src/lib/           #   API client, utils, selection helpers, make-mode helpers
+│   ├── src/components/    #   create panel, ImageImportStudio, chart cards, MCP setup, InstallAppButton, editor parts
+│   └── src/lib/           #   API client, utils, pwa install helpers, selection helpers, make-mode helpers
 ├── scripts/               # dev runner, seed demo, (demo agent lives in apps/mcp)
 ├── data/                  # SQLite database (gitignored)
 └── exports/               # PNGs saved by render_chart saveTo
@@ -213,7 +215,13 @@ bun test
 - `apps/api/test/api.test.ts` — HTTP lifecycle against an in-memory DB (create, ops, atomic failures, render PNG magic bytes, instructions, offline HTML export, versions/restore, state replace incl. new dimensions, region ops, resize + swapColors, delete, validation), one-shot grid/image import, multipart image upload + preview PNG, symbol-row state replace, import error paths.
 - `apps/api/test/auth.test.ts` — auth gating, register/login/logout, cookie flags, session invalidation, per-user chart/project isolation, API key create/use/revoke and login rate limiting.
 - `apps/mcp/test/mcp.test.ts` — spawns the real MCP server over stdio against a test API and exercises tools (including `transform_region` copy/mirror/rotate/fill/delete, `import_grid`, `import_image` dry-run + create), image content, prompts and error paths.
+- `apps/api/test/pwa.test.ts` — production static serving for `/manifest.webmanifest`, `/sw.js` (root scope + no-cache) and `/icons/*`, including missing/unsafe filename rejection.
+- `apps/web/src/lib/pwa.test.ts` — install platform detection (Mac Safari, iOS/iPadOS, Chrome, Edge, Firefox) and platform-specific install instructions.
 - `apps/web/src/lib/selection.test.ts` — unit tests for duplicate placement (adjacent below/right/above/left, overlap fallback, no-room), similar-color distance, connected shape, pattern matching and pixel-mask transforms.
+
+## PWA / desktop install
+
+The web app ships as an installable PWA. `apps/web/public/manifest.webmanifest` and `apps/web/public/icons/` are copied to `apps/web/dist` by Vite; `apps/web/pwa/vite-plugin-pwa-sw.ts` emits `/sw.js` during `bun run build` with a content-hash cache name and precache list of all emitted assets. The API's production static handler serves `/manifest.webmanifest`, `/sw.js` and `/icons/*` (see `apps/api/src/app.ts`). Service-worker scopes bypass `/api/*`, `/docs`, `/mcp`, `/llms.txt`, `/agent.md`, `/sw.js` and non-GET requests so authenticated responses are never cached; navigations are network-first with a cached `/` fallback, while static assets are cache-first. Desktop installs need HTTPS or a localhost origin. Run `bun run build`, then verify with Chrome DevTools → Application → Manifest/Service Workers or `curl` the three asset paths.
 
 ## Feature branches & PRs
 

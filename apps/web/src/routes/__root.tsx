@@ -46,6 +46,16 @@ function RootLayout() {
     return () => window.removeEventListener('stitchgrid:unauthorized', onUnauthorized);
   }, [queryClient]);
 
+  useEffect(() => {
+    const onOnline = () => {
+      if (queryClient.getQueryState(['auth', 'me'])?.status === 'error') {
+        void queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
+      }
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [queryClient]);
+
   const logout = async () => {
     // Only clear local auth state after the server confirms the session was revoked.
     await api.logout();
@@ -80,13 +90,23 @@ function RootLayout() {
   }
 
   if (meQuery.isError) {
+    const isLocalHost =
+      typeof window !== 'undefined' &&
+      ['localhost', '127.0.0.1', '[::1]', '::1'].includes(window.location.hostname);
     return (
       <div className="paper-dots flex min-h-screen items-center justify-center px-5">
         <div className="card max-w-md p-6 text-center">
           <p className="font-display text-2xl font-semibold">The studio is offline</p>
           <p className="mt-2 text-sm leading-relaxed text-ink-soft">
-            The web app is up, but the StitchGrid API didn’t answer. Start it with{' '}
-            <code className="rounded bg-ink/5 px-1.5 py-0.5 font-mono text-xs">bun run dev</code> and try again.
+            The StitchGrid app is ready, but the server didn’t answer.{' '}
+            {isLocalHost ? (
+              <>
+                Start it with{' '}
+                <code className="rounded bg-ink/5 px-1.5 py-0.5 font-mono text-xs">bun run dev</code> and try again.
+              </>
+            ) : (
+              'Check your internet connection and make sure the StitchGrid server is running, then try again.'
+            )}
           </p>
           {(meQuery.error as Error)?.message && <p className="mt-3 text-xs text-coral-dark">{(meQuery.error as Error).message}</p>}
           <button type="button" onClick={() => void meQuery.refetch()} className="btn btn-outline mt-4">
