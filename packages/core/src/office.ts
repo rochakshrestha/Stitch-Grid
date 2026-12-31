@@ -276,6 +276,8 @@ export function renderChartDOCX(doc: ChartDoc, opts: DocxRenderOptions = {}): Ui
     borderOpacity: opts.borderOpacity,
     borderWidth: opts.borderWidth,
     gridOpacity: opts.gridOpacity,
+    gridColor: opts.gridColor,
+    gridContrast: opts.gridContrast,
     startCol: opts.startCol,
     startRow: opts.startRow,
     majorEvery: opts.majorEvery,

@@ -122,7 +122,7 @@ import { RepeatSplitDialog } from '@/components/editor/RepeatSplitDialog';
 import { EditorViewMenu } from '@/components/editor/EditorViewMenu';
 import { SpringPopover } from '@/components/SpringPopover';
 import { loadEditorViewOptions, saveEditorViewOptions, type EditorViewOptions } from '@/lib/editor-view';
-import { buildLayerHighlight } from '@/lib/layer-highlight';
+import { buildLayerHighlight, LAYER_HIGHLIGHT_DURATION_MS } from '@/lib/layer-highlight';
 import { formatFinishedSize } from '@/lib/gauge';
 import { KnitPreviewModal } from '@/components/editor/KnitPreviewModal';
 import { TabletPreviewWorkspace } from '@/components/editor/TabletPreviewWorkspace';
@@ -274,6 +274,9 @@ const ALT_KEY_LABEL =
     ? 'Option'
     : 'Alt';
 
+// Paint tools that keep the current tool active when a palette color is selected.
+const COLOR_PAINT_TOOLS: ReadonlySet<Tool> = new Set<Tool>(['draw', 'fill', 'line', 'rect']);
+
 const TOOLS: Array<{ id: Tool; icon: typeof Pencil; label: string; key: string; altTip?: string }> = [
   { id: 'draw', icon: Pencil, label: 'Draw', key: 'B', altTip: `${ALT_KEY_LABEL}-drag: copy selection · ${ALT_KEY_LABEL}-click: Pick color (I)` },
   { id: 'erase', icon: Eraser, label: 'Erase', key: 'E', altTip: `${ALT_KEY_LABEL}-drag: copy selection · ${ALT_KEY_LABEL}-click: Pick color (I)` },
@@ -310,6 +313,34 @@ function EditorPage() {
   const docRef = useRef<ChartRecord | null>(null);
   const [activeLayerId, setActiveLayerId] = useState('');
   const [selectedLayerGroupId, setSelectedLayerGroupId] = useState<string | null>(null);
+  const [layerHighlightPulse, setLayerHighlightPulse] = useState<{ startedAt: number; seq: number } | null>(null);
+  const layerHighlightTimerRef = useRef<number | null>(null);
+  const cancelLayerHighlight = useCallback(() => {
+    if (layerHighlightTimerRef.current !== null) {
+      window.clearTimeout(layerHighlightTimerRef.current);
+      layerHighlightTimerRef.current = null;
+    }
+    setLayerHighlightPulse(null);
+  }, []);
+  const pulseLayerHighlight = useCallback(() => {
+    if (layerHighlightTimerRef.current !== null) {
+      window.clearTimeout(layerHighlightTimerRef.current);
+    }
+    setLayerHighlightPulse((prev) => ({ startedAt: performance.now(), seq: (prev?.seq ?? 0) + 1 }));
+    layerHighlightTimerRef.current = window.setTimeout(() => {
+      layerHighlightTimerRef.current = null;
+      setLayerHighlightPulse(null);
+      setSelectedLayerGroupId(null);
+    }, LAYER_HIGHLIGHT_DURATION_MS);
+  }, []);
+  useEffect(
+    () => () => {
+      if (layerHighlightTimerRef.current !== null) {
+        window.clearTimeout(layerHighlightTimerRef.current);
+      }
+    },
+    [],
+  );
   const [selectedColorId, setSelectedColorId] = useState('');
   const [showSymbols, setShowSymbols] = useState(false);
   const [viewOptions, setViewOptions] = useState<EditorViewOptions>(() => loadEditorViewOptions());
@@ -790,6 +821,7 @@ function EditorPage() {
     setActiveLayerId(resolvedLayers.activeLayerId);
     activeLayerIdRef.current = resolvedLayers.activeLayerId;
     setSelectedLayerGroupId(null);
+    cancelLayerHighlight();
     setTitleInput(data.title);
     setSelectedColorId((cur) => (data.palette.some((c) => c.id === cur) ? cur : (data.palette[0]?.id ?? '')));
     setShowSymbols(CRAFTS[data.craft].showSymbols);
@@ -806,7 +838,7 @@ function EditorPage() {
     setRepeatAuto(null);
     setRepeatReview(null);
     setRepeatDialogOpen(false);
-  }, [chartQuery.data]);
+  }, [chartQuery.data, cancelLayerHighlight]);
 
   // Load the per-chart repeat-hint dismissal when switching charts.
   useEffect(() => {
@@ -1385,17 +1417,6 @@ function EditorPage() {
 
   /* ------------------------------- Callbacks -------------------------------- */
 
-  const handlePickColor = useCallback(
-    (idx: number) => {
-      const c = docRef.current?.palette[idx];
-      if (c) {
-        setSelectedColorId(c.id);
-        notify(`Picked ${c.name} (${c.symbol})`);
-      }
-    },
-    [notify],
-  );
-
   /** Switch tools; leaving the Select tool clears any active selection / paste placement. */
   const selectTool = useCallback((t: Tool) => {
     setTouchPanMode(false);
@@ -1409,6 +1430,33 @@ function EditorPage() {
       setPasteNewLayer(false);
     }
   }, []);
+
+  /** Picking a color should put you in a tool that actually paints with it. */
+  const activateColorTool = useCallback(() => {
+    if (touchPanMode || !COLOR_PAINT_TOOLS.has(tool)) {
+      selectTool('draw');
+    }
+  }, [selectTool, tool, touchPanMode]);
+
+  const handleSelectColor = useCallback(
+    (id: string, options?: { activateTool?: boolean }) => {
+      setSelectedColorId(id);
+      if (options?.activateTool) activateColorTool();
+    },
+    [activateColorTool],
+  );
+
+  const handlePickColor = useCallback(
+    (idx: number) => {
+      const c = docRef.current?.palette[idx];
+      if (c) {
+        setSelectedColorId(c.id);
+        activateColorTool();
+        notify(`Picked ${c.name} (${c.symbol})`);
+      }
+    },
+    [activateColorTool, notify],
+  );
 
   /** Apply a map of cell key → palette color id (or null to erase) as one atomic `set` op. */
   const applyCellSet = useCallback(
@@ -2175,6 +2223,7 @@ function EditorPage() {
       setSelectedLayerGroupId(null);
       setPasteMode(false);
       setPasteNewLayer(false);
+      pulseLayerHighlight();
       applyDoc({ ...cur, activeLayerId: id });
       queueRef.current = queueRef.current.then(async () => {
         const latest = docRef.current;
@@ -2187,7 +2236,7 @@ function EditorPage() {
         }
       });
     },
-    [applyDoc],
+    [applyDoc, pulseLayerHighlight],
   );
 
   /** Select a layer group for canvas highlighting; also activates its top member when needed. */
@@ -2209,9 +2258,10 @@ function EditorPage() {
       } else {
         setPasteMode(false);
         setPasteNewLayer(false);
+        pulseLayerHighlight();
       }
     },
-    [selectLayer],
+    [selectLayer, pulseLayerHighlight],
   );
 
   /** Move the selected stitches from the active layer onto a brand-new layer above it. */
@@ -2424,6 +2474,7 @@ function EditorPage() {
       activeLayerIdRef.current = resolved.activeLayerId;
       setActiveLayerId(resolved.activeLayerId);
       setSelectedLayerGroupId(null);
+      cancelLayerHighlight();
       applyDoc(chart);
       setTitleInput(chart.title);
       setSelectedColorId((cur) => (chart.palette.some((c) => c.id === cur) ? cur : (chart.palette[0]?.id ?? '')));
@@ -2438,7 +2489,7 @@ function EditorPage() {
       setHistoryOpen(false);
       notify(`Restored version ${version} as v${chart.version}`, 'success');
     },
-    [applyDoc, notify],
+    [applyDoc, cancelLayerHighlight, notify],
   );
 
   /** Manual "find repeating pattern" action: always scans the active layer and opens the review drawer. */
@@ -2514,7 +2565,7 @@ function EditorPage() {
     const index = cur.palette.findIndex((c) => c.id === selectedColorId);
     const nextIndex = (index < 0 ? 0 : (index + direction + cur.palette.length) % cur.palette.length);
     const next = cur.palette[nextIndex];
-    if (next) setSelectedColorId(next.id);
+    if (next) handleSelectColor(next.id, { activateTool: true });
   };
 
   const openOrReturnGarment = useCallback(() => {
@@ -2904,10 +2955,11 @@ function EditorPage() {
   useHotkey('Escape', () => setNewChartOpen(false), { enabled: newChartOpen });
 
   const stats = useMemo(() => (doc ? computeStats(doc) : null), [doc]);
-  const layerHighlight = useMemo(
+  const layerHighlightScope = useMemo(
     () => (doc ? buildLayerHighlight(doc, activeLayerId, selectedLayerGroupId) : null),
     [doc, activeLayerId, selectedLayerGroupId],
   );
+  const layerHighlight = layerHighlightPulse ? layerHighlightScope : null;
 
   /* --------------------------------- Render --------------------------------- */
 
@@ -3094,13 +3146,9 @@ function EditorPage() {
   const selW = rectSel ? rectSel.col2 - rectSel.col1 + 1 : 0;
   const selH = rectSel ? rectSel.row2 - rectSel.row1 + 1 : 0;
 
-  const selectionBarWrapCls = cn(
-    'pointer-events-none sticky top-3 z-10 flex items-start px-3',
-    selectionBarVertical ? 'justify-end' : 'justify-center',
-  );
   const selectionBarCardCls = cn(
     selectionBarPinned
-      ? 'card pointer-events-auto flex min-w-0 max-w-full gap-0.5 rounded-xl border-line bg-paper/70 p-1'
+      ? 'card pointer-events-auto flex min-w-0 max-w-full gap-0.5 rounded-t-none rounded-b-2xl border-t-0 border-line bg-cream/95 p-1.5 shadow-sm backdrop-blur'
       : 'card pointer-events-auto flex min-w-0 max-w-full gap-0.5 rounded-2xl bg-cream/95 p-1.5 shadow-pop backdrop-blur',
     selectionBarVertical
       ? selectionBarPinned
@@ -4293,11 +4341,6 @@ function EditorPage() {
             </div>
           </div>
         </div>
-        {selectionToolbar && selectionBarPinned && (
-          <div className="flex max-w-full items-start justify-start overflow-x-auto border-t border-line/70 bg-cream px-2 py-1.5 sm:justify-center sm:overflow-visible sm:px-3">
-            {selectionToolbar}
-          </div>
-        )}
       </header>
 
       {/* Tablet workspace mode switcher (640–1023px): Chart / Make / Preview */}
@@ -4367,7 +4410,7 @@ function EditorPage() {
           doc={doc}
           stats={stats}
           selectedColorId={currentColor.id}
-          onSelectColor={setSelectedColorId}
+          onSelectColor={handleSelectColor}
           onOps={applyOpsAndSave}
           onSelectColorStitches={handlePaletteSelectColor}
           onNotify={notify}
@@ -4375,17 +4418,6 @@ function EditorPage() {
 
         {/* Canvas viewport */}
         <div className="relative flex min-w-0 flex-1 flex-col">
-          {repeatHintDetection && (
-            <RepeatHintBanner
-              detection={repeatHintDetection}
-              onReview={() => {
-                if (!repeatHintDetection.match) return;
-                setRepeatReview(repeatHintDetection);
-                setRepeatDialogOpen(true);
-              }}
-              onDismiss={dismissRepeatHint}
-            />
-          )}
           <div
             ref={viewportRef}
             className={cn(
@@ -4408,15 +4440,37 @@ function EditorPage() {
               }
             }}
           >
-          {selectionToolbar && !selectionBarPinned && (
-            <div className={selectionBarWrapCls} style={{ height: 0 }}>
+          {/* Floating overlays — kept out of layout flow so the canvas never shifts when they appear. */}
+          <div className="pointer-events-none sticky inset-x-0 top-0 z-30 flex flex-col items-stretch" style={{ height: 0 }}>
+          {repeatHintDetection && (
+            <div className="pointer-events-auto w-full shrink-0 overflow-hidden rounded-b-2xl shadow-sm">
+              <RepeatHintBanner
+                detection={repeatHintDetection}
+                onReview={() => {
+                  if (!repeatHintDetection.match) return;
+                  setRepeatReview(repeatHintDetection);
+                  setRepeatDialogOpen(true);
+                }}
+                onDismiss={dismissRepeatHint}
+              />
+            </div>
+          )}
+
+          {selectionToolbar && (
+            <div
+              className={cn(
+                'pointer-events-none flex shrink-0 items-start px-3',
+                selectionBarPinned ? 'pt-0' : 'pt-3',
+                selectionBarVertical ? 'justify-end' : 'justify-center',
+              )}
+            >
               {selectionToolbar}
             </div>
           )}
 
           {/* Wand options strip */}
           {tool === 'wand' && !selection && (
-            <div className="pointer-events-none sticky top-3 z-10 flex items-start justify-center px-3" style={{ height: 0 }}>
+            <div className="pointer-events-none flex shrink-0 items-start justify-center px-3 pt-3">
               <div className="card thin-scroll pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl bg-cream/95 p-1.5 shadow-pop backdrop-blur">
                 <span className="mx-1.5 flex shrink-0 items-center gap-1.5 text-[12px] font-semibold text-ink">
                   <Wand2 className="h-3.5 w-3.5 text-teal" /> Wand
@@ -4467,7 +4521,7 @@ function EditorPage() {
 
           {/* Locked / hidden active layer safety banner */}
           {!pasteMode && (activeLayer.locked || !activeLayer.visible) && (
-            <div className="pointer-events-none sticky top-3 z-10 flex items-start justify-center px-3" style={{ height: 0 }}>
+            <div className="pointer-events-none flex shrink-0 items-start justify-center px-3 pt-3">
               <div
                 role="status"
                 className={cn(
@@ -4513,7 +4567,7 @@ function EditorPage() {
 
           {/* Paste placement banner */}
           {pasteMode && clipboard && (
-            <div className="pointer-events-none sticky top-3 z-10 flex items-start justify-center px-3" style={{ height: 0 }}>
+            <div className="pointer-events-none flex shrink-0 items-start justify-center px-3 pt-3">
               <div className="card pointer-events-auto flex max-w-full items-center gap-3 overflow-x-auto rounded-2xl bg-ink px-4 py-2.5 text-cream shadow-pop">
                 <ClipboardPaste className="h-4 w-4 shrink-0 text-butter" />
                 <span className="text-[12.5px] font-semibold whitespace-nowrap">
@@ -4531,6 +4585,7 @@ function EditorPage() {
               </div>
             </div>
           )}
+          </div>
 
           <div className="flex min-h-full w-max min-w-full items-center justify-center p-3 sm:p-6 lg:p-8">
             <EditorCanvas
@@ -4565,6 +4620,7 @@ function EditorPage() {
               gestureActive={pinching}
               repeatPreview={repeatDialogOpen ? (repeatReview?.match ?? null) : null}
               layerHighlight={layerHighlight}
+              layerHighlightStartedAt={layerHighlightPulse?.startedAt ?? null}
             />
           </div>
 
@@ -4734,7 +4790,7 @@ function EditorPage() {
               doc={doc}
               stats={stats}
               selectedColorId={currentColor.id}
-              onSelectColor={setSelectedColorId}
+              onSelectColor={handleSelectColor}
               onOps={applyOpsAndSave}
               onSelectColorStitches={handlePaletteSelectColor}
               onNotify={notify}

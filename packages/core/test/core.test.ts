@@ -31,6 +31,7 @@ import {
   type RgbaImage,
 } from '../src/index.ts';
 import { renderChartPNG, renderChartSVG } from '../src/render.ts';
+import { renderChartPDF } from '../src/pdf.ts';
 
 function makeDoc() {
   return createChartDoc({ id: 'test', title: 'Test', craft: 'pixel', width: 8, height: 6 });
@@ -578,6 +579,39 @@ describe('rendering', () => {
     const bold = renderChartSVG(doc, { borderOpacity: 1, borderWidth: 4, gridOpacity: 2 });
     expect(bold).toContain('<line');
     expect(bold).toContain('stroke-opacity="1" stroke-width="4"');
+  });
+
+  test('custom grid color and auto-contrast over dark cells', () => {
+    const doc = createChartDoc({
+      craft: 'pixel',
+      width: 4,
+      height: 2,
+      palette: [
+        { id: 'ink', name: 'Ink', hex: '#111111', symbol: 'I' },
+        { id: 'paper', name: 'Paper', hex: '#ffffff', symbol: 'P' },
+      ],
+      rows: ['IIPP', 'IIPP'],
+    });
+    const colored = renderChartSVG(doc, { gridColor: '#ff3366', gridOpacity: 1, showLegend: false, showNumbers: false });
+    expect(colored).toContain('stroke="#ff3366"');
+    expect(colored).not.toContain('stroke="#ffffff"');
+
+    const contrast = renderChartSVG(doc, { gridColor: '#ff3366', gridContrast: true, gridOpacity: 1, showLegend: false, showNumbers: false });
+    // Vertical line inside the dark region switches to white; the horizontal split uses both.
+    expect(contrast).toContain('stroke="#ffffff"');
+    expect(contrast).toContain('stroke="#ff3366"');
+    // Light grid segments get an opacity boost for legibility.
+    expect(contrast).toContain('stroke-opacity="0.12"');
+    // Default black grid on the same chart also auto-switches to white over the dark half.
+    const auto = renderChartSVG(doc, { gridContrast: true, gridOpacity: 1, showLegend: false, showNumbers: false });
+    expect(auto).toContain('stroke="#ffffff"');
+    expect(auto).toContain('stroke="#000000"');
+    // Stitch Fiddle layout passes manual/contrast grid colors through per cell.
+    const fiddle = renderChartSVG(doc, { layout: 'stitchfiddle', gridColor: '#ff3366', gridContrast: true });
+    expect(fiddle).toContain('stroke="#ff3366"');
+    expect(fiddle).toContain('stroke="#ffffff"');
+    // PDF accepts the same options without breaking.
+    expect(renderChartPDF(doc, { gridColor: '#ff3366', gridContrast: true }).length).toBeGreaterThan(400);
   });
 });
 

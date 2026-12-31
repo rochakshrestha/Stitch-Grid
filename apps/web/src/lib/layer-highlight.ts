@@ -1,5 +1,19 @@
 import { resolveChartLayers, type ChartRecord, type ChartLayer } from '@stitchgrid/core';
 
+/** How long the canvas highlight stays after selecting a layer or group. */
+export const LAYER_HIGHLIGHT_DURATION_MS = 5000;
+
+/** Blink cycle for the selected squares while the highlight is active. */
+export const LAYER_HIGHLIGHT_BLINK_PERIOD_MS = 900;
+
+/** Smooth blinking intensity (0.35–1) for the layer highlight; starts bright on selection. */
+export function layerHighlightBlink(elapsedMs: number): number {
+  const period = LAYER_HIGHLIGHT_BLINK_PERIOD_MS;
+  const phase = ((elapsedMs % period) + period) % period;
+  const wave = 0.5 + 0.5 * Math.cos((phase / period) * Math.PI * 2);
+  return 0.35 + 0.65 * wave;
+}
+
 export interface LayerHighlight {
   kind: 'layer' | 'group';
   /** Human-readable scope name shown in the Layers panel and status bar. */

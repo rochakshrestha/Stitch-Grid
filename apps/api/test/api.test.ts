@@ -142,6 +142,11 @@ describe('charts lifecycle', () => {
     expect(styled.text).toContain('stroke-opacity="1" stroke-width="4"');
     expect(styled.text).not.toContain('<line');
 
+    const coloredGrid = await call('GET', `/api/charts/${id}/render?format=svg&gridColor=%23e11d48&gridContrast=1&legend=0`);
+    expect(coloredGrid.status).toBe(200);
+    expect(coloredGrid.text).toContain('stroke="#e11d48"');
+    expect(coloredGrid.text).toContain('stroke="#ffffff"');
+
     const pageOneRes = await api.app.handle(
       new Request(`http://localhost/api/charts/${id}/render?format=svg&pageCols=4&pageRows=4&page=1`, { headers: { cookie: authCookie, 'x-requested-with': 'StitchGrid' } }),
     );

@@ -7,6 +7,12 @@ All notable changes to StitchGrid are documented in this file. The format is bas
 
 ### Added
 
+- **Export studio grid color, dark-cell contrast & faster live preview** — the Customize & split
+  export dialog now has a manual grid line color picker and an **Auto-contrast grid lines on dark
+  cells** toggle (new `gridColor` and `gridContrast` render options across SVG/PNG/PDF/Stitch Fiddle
+  layouts, DOCX and `GET /api/charts/:id/render`). Live preview now requests a vector SVG instead of
+  rasterizing full-resolution PNGs on the server, debounces rapid setting changes, keeps the
+  previous preview visible while updating, and no longer remounts the image on every keystroke.
 - **Layer groups & selected-layer canvas highlight** — layers can now be organized into named
   folders (`layerGroups: [{ id, name }]` + `layer.groupId`). New core ops `layerGroupCreate`,
   `layerGroupRename`, `layerGroupAssign`, `layerGroupUnassign` and `layerGroupRemove` keep grouped

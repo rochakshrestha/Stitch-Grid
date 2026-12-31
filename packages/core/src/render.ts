@@ -36,6 +36,10 @@ export interface RenderOptions {
   borderWidth?: number;
   /** Multiplier for grid line opacity, 0–2. Default 1 (0 hides grid lines). */
   gridOpacity?: number;
+  /** Base grid line color as `#rrggbb` (default `#000000`). */
+  gridColor?: string;
+  /** Automatically switch grid lines to a contrasting color over dark cells (default false). */
+  gridContrast?: boolean;
   /** Number printed for the rightmost (working-first) chart column (default 1; labels shift, cells stay the same). */
   startCol?: number;
   /** Number printed for the bottom (working-first) chart row (default 1). */
@@ -72,6 +76,41 @@ function luminance(hex: string): number {
   const g = ((n >> 8) & 255) / 255;
   const b = (n & 255) / 255;
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+const DEFAULT_GRID_COLOR = '#000000';
+const GRID_CONTRAST_LIGHT = '#ffffff';
+const GRID_CONTRAST_DARK = '#000000';
+const EMPTY_CELL_LUMINANCE = 0.97;
+/** Extra opacity on auto-contrasted grid segments so they stay readable over dark cells. */
+const GRID_CONTRAST_BOOST = 1.5;
+
+function normalizeGridColor(value: string | undefined): string {
+  if (typeof value === 'string') {
+    const match = /^#?([0-9a-f]{6})$/i.exec(value.trim());
+    if (match) return `#${match[1]!.toLowerCase()}`;
+  }
+  return DEFAULT_GRID_COLOR;
+}
+
+interface GridContrastPair {
+  base: string;
+  alt: string;
+  baseLum: number;
+  altLum: number;
+}
+
+function gridContrastPair(base: string): GridContrastPair {
+  const baseLum = luminance(base);
+  const alt = baseLum > 0.55 ? GRID_CONTRAST_DARK : GRID_CONTRAST_LIGHT;
+  return { base, alt, baseLum, altLum: luminance(alt) };
+}
+
+function pickGridColor(cellLum: number, pair: GridContrastPair): { color: string; alt: boolean } {
+  const baseDist = Math.abs(cellLum - pair.baseLum);
+  const altDist = Math.abs(cellLum - pair.altLum);
+  if (altDist > baseDist + 0.04) return { color: pair.alt, alt: true };
+  return { color: pair.base, alt: false };
 }
 
 const FONT = "'DM Sans', 'Helvetica Neue', Helvetica, Arial, sans-serif";
@@ -180,29 +219,91 @@ export function renderChartSVG(doc: ChartDoc, opts: RenderOptions = {}): string 
 
   // Grid lines (thicker/darker every 5 and 10 chart cells, even across page splits)
   if (showCells && showGrid && gridOpacity > 0) {
+    const gridColor = normalizeGridColor(opts.gridColor);
+    const contrastPair = opts.gridContrast === true ? gridContrastPair(gridColor) : null;
+    const paletteLum = contrastPair ? doc.palette.map((c) => luminance(c.hex)) : [];
+    const cellLumAt = (r: number, c: number) => {
+      const v = doc.cells[r - 1]?.[c - 1] ?? -1;
+      return v >= 0 && v < paletteLum.length ? paletteLum[v]! : EMPTY_CELL_LUMINANCE;
+    };
     const lw = Math.max(1, cell / 28);
     const minorOp = clamp(0.08 * gridOpacity, 0, 1);
     const midOp = clamp(0.2 * gridOpacity, 0, 1);
     const boldOp = clamp(0.42 * gridOpacity, 0, 1);
     const lineIsBold = (index: number) => majorEvery > 0 && index % majorEvery === 0;
     const lineIsMid = (index: number) => !lineIsBold(index) && minorEvery > 0 && index % minorEvery === 0;
+    const lineOpacity = (index: number) => (lineIsBold(index) ? boldOp : lineIsMid(index) ? midOp : minorOp);
+    const lineWidth = (index: number) => (lineIsBold(index) ? lw * 1.8 : lw);
+    const clampOp = (value: number) => clamp(value, 0, 1);
     for (let i = 1; i < cols; i++) {
       const globalCol = colStart - 1 + i;
-      const bold = lineIsBold(globalCol);
-      const mid = lineIsMid(globalCol);
       const x = originX + i * cell;
-      parts.push(
-        `<line x1="${x}" y1="${originY}" x2="${x}" y2="${originY + gridH}" stroke="#000" stroke-opacity="${bold ? boldOp : mid ? midOp : minorOp}" stroke-width="${bold ? lw * 1.8 : lw}"/>`,
-      );
+      const width = lineWidth(globalCol);
+      if (!contrastPair) {
+        parts.push(
+          `<line x1="${x}" y1="${originY}" x2="${x}" y2="${originY + gridH}" stroke="${gridColor}" stroke-opacity="${lineOpacity(globalCol)}" stroke-width="${width}"/>`,
+        );
+        continue;
+      }
+      const baseOp = lineOpacity(globalCol);
+      let runStart = rowStart;
+      let runColor = '';
+      let runOp = 0;
+      const flush = (endRow: number) => {
+        if (!runColor) return;
+        const y1 = originY + (runStart - rowStart) * cell;
+        const y2 = originY + (endRow - rowStart + 1) * cell;
+        parts.push(
+          `<line x1="${x}" y1="${y1}" x2="${x}" y2="${y2}" stroke="${runColor}" stroke-opacity="${runOp}" stroke-width="${width}"/>`,
+        );
+      };
+      for (let r = rowStart; r <= rowEnd; r++) {
+        const lum = (cellLumAt(r, globalCol) + cellLumAt(r, globalCol + 1)) / 2;
+        const picked = pickGridColor(lum, contrastPair);
+        const op = clampOp(baseOp * (picked.alt ? GRID_CONTRAST_BOOST : 1));
+        if (runColor && (picked.color !== runColor || op !== runOp)) {
+          flush(r - 1);
+          runStart = r;
+        }
+        runColor = picked.color;
+        runOp = op;
+      }
+      flush(rowEnd);
     }
     for (let i = 1; i < rows; i++) {
       const globalRow = rowStart - 1 + i;
-      const bold = lineIsBold(globalRow);
-      const mid = lineIsMid(globalRow);
       const y = originY + i * cell;
-      parts.push(
-        `<line x1="${originX}" y1="${y}" x2="${originX + gridW}" y2="${y}" stroke="#000" stroke-opacity="${bold ? boldOp : mid ? midOp : minorOp}" stroke-width="${bold ? lw * 1.8 : lw}"/>`,
-      );
+      const width = lineWidth(globalRow);
+      if (!contrastPair) {
+        parts.push(
+          `<line x1="${originX}" y1="${y}" x2="${originX + gridW}" y2="${y}" stroke="${gridColor}" stroke-opacity="${lineOpacity(globalRow)}" stroke-width="${width}"/>`,
+        );
+        continue;
+      }
+      const baseOp = lineOpacity(globalRow);
+      let runStart = colStart;
+      let runColor = '';
+      let runOp = 0;
+      const flush = (endCol: number) => {
+        if (!runColor) return;
+        const x1 = originX + (runStart - colStart) * cell;
+        const x2 = originX + (endCol - colStart + 1) * cell;
+        parts.push(
+          `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="${runColor}" stroke-opacity="${runOp}" stroke-width="${width}"/>`,
+        );
+      };
+      for (let c = colStart; c <= colEnd; c++) {
+        const lum = (cellLumAt(globalRow, c) + cellLumAt(globalRow + 1, c)) / 2;
+        const picked = pickGridColor(lum, contrastPair);
+        const op = clampOp(baseOp * (picked.alt ? GRID_CONTRAST_BOOST : 1));
+        if (runColor && (picked.color !== runColor || op !== runOp)) {
+          flush(c - 1);
+          runStart = c;
+        }
+        runColor = picked.color;
+        runOp = op;
+      }
+      flush(colEnd);
     }
   }
   if (showCells && borderOpacity > 1e-3 && borderWidth > 0) {
@@ -285,6 +386,10 @@ export function renderStitchFiddleSVG(doc: ChartDoc, opts: RenderOptions = {}): 
   const majorEvery = opts.majorEvery === undefined ? 10 : Math.max(0, Math.trunc(opts.majorEvery));
   const minorEvery = opts.minorEvery === undefined ? 5 : Math.max(0, Math.trunc(opts.minorEvery));
   const gridOpacity = clamp(opts.gridOpacity ?? 1, 0, 2);
+  const hasCustomGridColor = typeof opts.gridColor === 'string' && /^#?[0-9a-f]{6}$/i.test(opts.gridColor.trim());
+  const gridColor = normalizeGridColor(opts.gridColor);
+  const contrastPair = opts.gridContrast === true ? gridContrastPair(hasCustomGridColor ? gridColor : DEFAULT_GRID_COLOR) : null;
+  const paletteLum = contrastPair ? doc.palette.map((c) => luminance(c.hex)) : [];
 
   const slice = opts.slice;
   const colStart = clamp(Math.floor(slice?.colStart ?? 1), 1, doc.width);
@@ -327,7 +432,15 @@ export function renderStitchFiddleSVG(doc: ChartDoc, opts: RenderOptions = {}): 
       const fill = v >= 0 && v < doc.palette.length ? doc.palette[v]!.hex : 'none';
       const x = originX + (c - colStart) * cell;
       const y = originY + (r - rowStart) * cell;
-      const strokeAttrs = showGrid && gridOpacity > 0 ? ` stroke="#dddddd" stroke-width="${strokeWidth}"` : '';
+      let strokeAttrs = '';
+      if (showGrid && gridOpacity > 0) {
+        let stroke = hasCustomGridColor ? gridColor : '#dddddd';
+        if (contrastPair) {
+          const lum = v >= 0 && v < paletteLum.length ? paletteLum[v]! : EMPTY_CELL_LUMINANCE;
+          stroke = pickGridColor(lum, contrastPair).color;
+        }
+        strokeAttrs = ` stroke="${stroke}" stroke-width="${strokeWidth}"`;
+      }
       parts.push(`<rect x="${x}" y="${y}" width="${cell}" height="${cell}" fill="${fill}"${strokeAttrs}/>`);
     }
   }
@@ -337,11 +450,27 @@ export function renderStitchFiddleSVG(doc: ChartDoc, opts: RenderOptions = {}): 
   if (showGrid && gridOpacity > 0 && (majorEvery > 0 || minorEvery > 0)) {
     const lines: string[] = [];
     const highlightWidth = Math.max(1, strokeWidth * 2);
+    let highlightMajor = hasCustomGridColor ? gridColor : '#000000';
+    let highlightMinor = hasCustomGridColor ? gridColor : '#aaaaaa';
+    if (contrastPair) {
+      let sum = 0;
+      let count = 0;
+      for (let r = rowStart; r <= rowEnd; r++) {
+        for (let c = colStart; c <= colEnd; c++) {
+          const v = doc.cells[r - 1]![c - 1]!;
+          sum += v >= 0 && v < paletteLum.length ? paletteLum[v]! : EMPTY_CELL_LUMINANCE;
+          count++;
+        }
+      }
+      const picked = pickGridColor(count > 0 ? sum / count : EMPTY_CELL_LUMINANCE, contrastPair).color;
+      highlightMajor = picked;
+      highlightMinor = picked;
+    }
     const addLine = (x1: number, y1: number, x2: number, y2: number, index: number) => {
       const major = majorEvery > 0 && index % majorEvery === 0;
       const minor = minorEvery > 0 && index % minorEvery === 0;
       if (!major && !minor) return;
-      const stroke = major ? '#000000' : '#aaaaaa';
+      const stroke = major ? highlightMajor : highlightMinor;
       const opacity = clamp((major ? 0.65 : 0.4) * gridOpacity, 0, 1);
       lines.push(
         `<line x1="${roundSvg(x1)}" y1="${roundSvg(y1)}" x2="${roundSvg(x2)}" y2="${roundSvg(y2)}" stroke-linecap="none" stroke="${stroke}" stroke-opacity="${roundSvg(opacity)}" stroke-width="${highlightWidth}"/>`,

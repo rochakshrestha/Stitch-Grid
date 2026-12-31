@@ -169,6 +169,8 @@ function renderOptionsFromQuery(query: Record<string, string | undefined>): Rend
     borderOpacity: parseFloatInRange(query.borderOpacity, 0.55, 0, 1),
     borderWidth: parseFloatInRange(query.borderWidth, 1.5, 0, 8),
     gridOpacity: parseFloatInRange(query.gridOpacity, 1, 0, 2),
+    gridColor: query.gridColor?.trim() || undefined,
+    gridContrast: parseBool(query.gridContrast, false),
     startCol: parseSignedInt(query.startCol, 1, -9999, 9999),
     startRow: parseSignedInt(query.startRow, 1, -9999, 9999),
     majorEvery: parseOptionalInt(query.majorEvery, 0, 1000) ?? 10,
@@ -1632,6 +1634,8 @@ export function createApi(opts: ApiOptions = {}) {
             showNumbers: body.numbers !== false,
             showLegend: body.legend !== false,
             showTitle: body.showTitle === true,
+            gridColor: body.gridColor,
+            gridContrast: body.gridContrast === true,
           };
           const stats = computeStats(doc);
           if (format === 'ascii') {
@@ -1691,6 +1695,8 @@ export function createApi(opts: ApiOptions = {}) {
           numbers: t.Optional(t.Boolean()),
           legend: t.Optional(t.Boolean()),
           showTitle: t.Optional(t.Boolean()),
+          gridColor: t.Optional(t.String()),
+          gridContrast: t.Optional(t.Boolean()),
           includeMetrics: t.Optional(t.Boolean()),
         }),
         detail: {
@@ -2219,6 +2225,8 @@ export function createApi(opts: ApiOptions = {}) {
           borderOpacity: t.Optional(t.String({ description: '0–1 — opacity/darkness of the outer chart border (default 0.55)' })),
           borderWidth: t.Optional(t.String({ description: '0–8 — width of the outer chart border (default 1.5)' })),
           gridOpacity: t.Optional(t.String({ description: '0–2 — multiplier for grid line darkness (default 1, 0 hides lines)' })),
+          gridColor: t.Optional(t.String({ description: 'Grid line color as #rrggbb (default #000000)' })),
+          gridContrast: t.Optional(t.String({ description: '1/0 — auto-switch grid lines to a contrasting color over dark cells' })),
           startCol: t.Optional(t.String({ description: 'Starting column number printed at the rightmost column (default 1; numbering runs right to left; labels shift only)' })),
           startRow: t.Optional(t.String({ description: 'Starting row number printed beside the bottom row (default 1; numbering runs bottom to top)' })),
           majorEvery: t.Optional(t.String({ description: 'Highlight every Nth grid line (default 10; 0 disables)' })),

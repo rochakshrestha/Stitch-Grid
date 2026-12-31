@@ -18,6 +18,8 @@ export interface PdfRenderOptions {
   borderOpacity?: number;
   borderWidth?: number;
   gridOpacity?: number;
+  gridColor?: string;
+  gridContrast?: boolean;
   startCol?: number;
   startRow?: number;
   majorEvery?: number;
@@ -72,6 +74,16 @@ function rgb(color: [number, number, number], stroke = false): string {
 function luminance(hex: string): number {
   const [r, g, b] = hexToRgb(hex);
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function normalizePdfHex(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const match = /^#?([0-9a-f]{6})$/i.exec(value.trim());
+  return match ? `#${match[1]!.toLowerCase()}` : undefined;
+}
+
+function rgbLuminance(color: [number, number, number]): number {
+  return 0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2];
 }
 
 class PdfCanvas {
@@ -158,6 +170,13 @@ function drawPdfPage(doc: ChartDoc, page: ResolvedPage, opts: PdfRenderOptions, 
   const borderOpacity = clamp(opts.borderOpacity ?? 0.55, 0, 1);
   const borderWidth = clamp(opts.borderWidth ?? 1.5, 0, 8);
   const gridOpacity = clamp(opts.gridOpacity ?? 1, 0, 2);
+  const customGridHex = normalizePdfHex(opts.gridColor);
+  const gridBaseRgb: [number, number, number] = customGridHex ? hexToRgb(customGridHex) : black;
+  const gridBaseLum = rgbLuminance(gridBaseRgb);
+  const gridAltRgb: [number, number, number] = gridBaseLum > 0.55 ? [0, 0, 0] : [1, 1, 1];
+  const gridAltLum = rgbLuminance(gridAltRgb);
+  const gridContrast = opts.gridContrast === true;
+  const paletteLum = gridContrast ? doc.palette.map((p) => luminance(p.hex)) : [];
   const startCol = Number.isFinite(opts.startCol) ? Math.trunc(opts.startCol!) : 1;
   const startRow = Number.isFinite(opts.startRow) ? Math.trunc(opts.startRow!) : 1;
   const majorEvery = opts.majorEvery === undefined ? 10 : Math.max(0, Math.trunc(opts.majorEvery));
@@ -242,22 +261,79 @@ function drawPdfPage(doc: ChartDoc, page: ResolvedPage, opts: PdfRenderOptions, 
   // Grid lines
   if (showGrid && gridOpacity > 0) {
     const lw = Math.max(0.35, cell / 20);
-    const minor = blend(black, bg, clamp(0.08 * gridOpacity, 0, 1));
-    const mid = blend(black, bg, clamp(0.2 * gridOpacity, 0, 1));
-    const bold = blend(black, bg, clamp(0.42 * gridOpacity, 0, 1));
+    const minorOp = clamp(0.08 * gridOpacity, 0, 1);
+    const midOp = clamp(0.2 * gridOpacity, 0, 1);
+    const boldOp = clamp(0.42 * gridOpacity, 0, 1);
+    const minor = blend(gridBaseRgb, bg, minorOp);
+    const mid = blend(gridBaseRgb, bg, midOp);
+    const bold = blend(gridBaseRgb, bg, boldOp);
+    const cellLumAt = (r: number, c: number) => {
+      const v = doc.cells[r - 1]?.[c - 1] ?? -1;
+      return v >= 0 && v < paletteLum.length ? paletteLum[v]! : 0.97;
+    };
+    const gridSegmentColor = (cellLum: number, alpha: number): [number, number, number] => {
+      const baseDist = Math.abs(cellLum - gridBaseLum);
+      const altDist = Math.abs(cellLum - gridAltLum);
+      const useAlt = altDist > baseDist + 0.04;
+      return blend(useAlt ? gridAltRgb : gridBaseRgb, bg, clamp(alpha * (useAlt ? 1.5 : 1), 0, 1));
+    };
     for (let i = 1; i < page.cols; i++) {
       const globalCol = page.slice.colStart - 1 + i;
-      const color = lineIsBold(globalCol) ? bold : lineIsMid(globalCol) ? mid : minor;
       const width = lineIsBold(globalCol) ? lw * 1.8 : lw;
+      const alpha = lineIsBold(globalCol) ? boldOp : lineIsMid(globalCol) ? midOp : minorOp;
       const x = originX + i * cell;
-      canvas.line(x, originY, x, originY + gridH, color, width);
+      if (!gridContrast) {
+        const color = lineIsBold(globalCol) ? bold : lineIsMid(globalCol) ? mid : minor;
+        canvas.line(x, originY, x, originY + gridH, color, width);
+        continue;
+      }
+      let runStart = page.slice.rowStart;
+      let runColor: [number, number, number] | null = null;
+      const flush = (endRow: number) => {
+        if (!runColor) return;
+        const y1 = originY + (runStart - page.slice.rowStart) * cell;
+        const y2 = originY + (endRow - page.slice.rowStart + 1) * cell;
+        canvas.line(x, y1, x, y2, runColor, width);
+      };
+      for (let r = page.slice.rowStart; r <= page.slice.rowEnd; r++) {
+        const lum = (cellLumAt(r, globalCol) + cellLumAt(r, globalCol + 1)) / 2;
+        const color = gridSegmentColor(lum, alpha);
+        if (runColor && (color[0] !== runColor[0] || color[1] !== runColor[1] || color[2] !== runColor[2])) {
+          flush(r - 1);
+          runStart = r;
+        }
+        runColor = color;
+      }
+      flush(page.slice.rowEnd);
     }
     for (let i = 1; i < page.rows; i++) {
       const globalRow = page.slice.rowStart - 1 + i;
-      const color = lineIsBold(globalRow) ? bold : lineIsMid(globalRow) ? mid : minor;
       const width = lineIsBold(globalRow) ? lw * 1.8 : lw;
+      const alpha = lineIsBold(globalRow) ? boldOp : lineIsMid(globalRow) ? midOp : minorOp;
       const y = originY + i * cell;
-      canvas.line(originX, y, originX + gridW, y, color, width);
+      if (!gridContrast) {
+        const color = lineIsBold(globalRow) ? bold : lineIsMid(globalRow) ? mid : minor;
+        canvas.line(originX, y, originX + gridW, y, color, width);
+        continue;
+      }
+      let runStart = page.slice.colStart;
+      let runColor: [number, number, number] | null = null;
+      const flush = (endCol: number) => {
+        if (!runColor) return;
+        const x1 = originX + (runStart - page.slice.colStart) * cell;
+        const x2 = originX + (endCol - page.slice.colStart + 1) * cell;
+        canvas.line(x1, y, x2, y, runColor, width);
+      };
+      for (let c = page.slice.colStart; c <= page.slice.colEnd; c++) {
+        const lum = (cellLumAt(globalRow, c) + cellLumAt(globalRow + 1, c)) / 2;
+        const color = gridSegmentColor(lum, alpha);
+        if (runColor && (color[0] !== runColor[0] || color[1] !== runColor[1] || color[2] !== runColor[2])) {
+          flush(c - 1);
+          runStart = c;
+        }
+        runColor = color;
+      }
+      flush(page.slice.colEnd);
     }
   }
 

@@ -227,12 +227,13 @@ export function PaletteRail({
   doc: ChartRecord;
   stats: ChartStats;
   selectedColorId: string;
-  onSelectColor: (id: string) => void;
+  onSelectColor: (id: string, options?: { activateTool?: boolean }) => void;
   onOps: (ops: ChartOp[], note: string) => void;
   onSelectColorStitches: (colorId: string) => void;
   onNotify?: (text: string, kind?: 'info' | 'success' | 'error') => void;
 }) {
   const [popover, setPopover] = useState<ActivePopover>(null);
+  const lastSwatchClickRef = useRef<{ id: string; time: number } | null>(null);
 
   // Add color form
   const [newName, setNewName] = useState('');
@@ -329,13 +330,18 @@ export function PaletteRail({
   };
 
   const handleSwatchClick = (color: PaletteColor, el: HTMLElement) => {
-    if (color.id === selectedColorId) {
+    const now = Date.now();
+    const last = lastSwatchClickRef.current;
+    // Detect double activation ourselves so it works for mouse, keyboard and touch double-tap.
+    if (last && last.id === color.id && now - last.time < 500) {
+      lastSwatchClickRef.current = null;
       if (popover?.kind === 'edit' && popover.colorId === color.id) setPopover(null);
       else openEditPopover(color, el);
-    } else {
-      onSelectColor(color.id);
-      if (popover?.kind === 'edit') setPopover(null);
+      return;
     }
+    lastSwatchClickRef.current = { id: color.id, time: now };
+    if (popover?.kind === 'edit') setPopover(null);
+    onSelectColor(color.id, { activateTool: true });
   };
 
   const handleAddColor = () => {
@@ -1025,8 +1031,8 @@ export function PaletteRail({
                   key={c.id}
                   type="button"
                   onClick={(e) => handleSwatchClick(c, e.currentTarget)}
-                  title={`${c.name} (${c.symbol}) · ${visibleCountById.get(c.id) ?? 0} ${(visibleCountById.get(c.id) ?? 0) === 1 ? 'stitch' : 'stitches'}${active ? ' · tap again to edit' : ''}`}
-                  aria-label={`${c.name} (${c.symbol}), ${visibleCountById.get(c.id) ?? 0} stitches${active ? ', selected, tap again to edit' : ''}`}
+                  title={`${c.name} (${c.symbol}) · ${visibleCountById.get(c.id) ?? 0} ${(visibleCountById.get(c.id) ?? 0) === 1 ? 'stitch' : 'stitches'}${active ? ' · double-click to edit' : ''}`}
+                  aria-label={`${c.name} (${c.symbol}), ${visibleCountById.get(c.id) ?? 0} stitches${active ? ', selected, double-click to edit' : ''}`}
                   aria-pressed={active}
                   className={cn(
                     'flex h-9 w-9 shrink-0 touch-manipulation items-center justify-center rounded-xl border text-[10px] font-bold transition active:scale-95 cursor-pointer',
@@ -1101,8 +1107,8 @@ export function PaletteRail({
                 <button
                   type="button"
                   onClick={(e) => handleSwatchClick(c, e.currentTarget)}
-                  title={`${c.name} (${c.symbol})${c.stitch ? ` · ${c.stitch.noStitch ? 'no stitch' : `${c.stitch.code} ${c.stitch.consumes ?? 1}→${c.stitch.produces ?? 1}`}` : ''} · ${visibleCount} ${visibleCount === 1 ? 'stitch' : 'stitches'}${active ? ' · click to edit, merge, or swap' : ''}`}
-                  aria-label={`${c.name} (${c.symbol}), ${visibleCount} ${visibleCount === 1 ? 'stitch' : 'stitches'}`}
+                  title={`${c.name} (${c.symbol})${c.stitch ? ` · ${c.stitch.noStitch ? 'no stitch' : `${c.stitch.code} ${c.stitch.consumes ?? 1}→${c.stitch.produces ?? 1}`}` : ''} · ${visibleCount} ${visibleCount === 1 ? 'stitch' : 'stitches'}${active ? ' · double-click to edit, merge, or swap' : ''}`}
+                  aria-label={`${c.name} (${c.symbol}), ${visibleCount} ${visibleCount === 1 ? 'stitch' : 'stitches'}${active ? ', selected, double-click to edit' : ''}`}
                   aria-pressed={active}
                   className={cn(
                     'relative flex h-9 w-9 touch-manipulation items-center justify-center rounded-xl border text-[10.5px] font-bold transition-[transform,box-shadow,opacity,border-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/45 lg:h-8 lg:w-8 lg:rounded-lg lg:text-[10px]',
@@ -1119,7 +1125,7 @@ export function PaletteRail({
                 <span
                   aria-hidden="true"
                   className={cn(
-                    'pointer-events-none absolute -top-1.5 left-0 z-10 min-w-[15px] rounded-full border border-line bg-cream px-1 text-center text-[8.5px] leading-[12px] font-bold shadow-xs tabular-nums transition-opacity duration-150 group-hover:opacity-0',
+                    'pointer-events-none absolute -top-1.5 left-0 z-10 min-w-[15px] rounded-full border border-line bg-cream px-1 text-center text-[8.5px] leading-[12px] font-bold shadow-xs tabular-nums transition-opacity duration-150 group-hover:opacity-0 group-focus-within:opacity-0',
                     unused ? 'text-ink-soft/60' : 'text-ink',
                   )}
                 >
@@ -1134,7 +1140,7 @@ export function PaletteRail({
                   }}
                   title={`Edit ${c.name}`}
                   aria-label={`Edit ${c.name}`}
-                  className="absolute -top-1.5 left-0 z-20 hidden h-4 w-4 items-center justify-center rounded-full border border-line bg-cream text-ink shadow-xs transition-transform duration-150 hover:scale-105 group-hover:flex cursor-pointer"
+                  className="absolute -top-1.5 left-0 z-20 hidden h-4 w-4 items-center justify-center rounded-full border border-line bg-cream text-ink shadow-xs transition-transform duration-150 hover:scale-105 group-hover:flex group-focus-within:flex cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/50"
                 >
                   <Pencil className="h-2.5 w-2.5" />
                 </button>

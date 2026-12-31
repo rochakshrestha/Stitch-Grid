@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { applyOps, createChartDoc, type ChartRecord } from '@stitchgrid/core';
-import { buildLayerHighlight } from './layer-highlight.ts';
+import { buildLayerHighlight, LAYER_HIGHLIGHT_BLINK_PERIOD_MS, LAYER_HIGHLIGHT_DURATION_MS, layerHighlightBlink } from './layer-highlight.ts';
 
 function makeChart(): ChartRecord {
   const base = createChartDoc({ id: 't', title: 'T', craft: 'pixel', width: 4, height: 3 });
@@ -44,5 +44,12 @@ describe('layer highlight scope', () => {
     expect(fallback.kind).toBe('layer');
     expect(fallback.label).toBe('Base');
     expect(fallback.cells.sort()).toEqual(['1,1', '1,2']);
+  });
+
+  test('highlight lasts 5 seconds and blinks smoothly', () => {
+    expect(LAYER_HIGHLIGHT_DURATION_MS).toBe(5000);
+    expect(layerHighlightBlink(0)).toBeCloseTo(1);
+    expect(layerHighlightBlink(LAYER_HIGHLIGHT_BLINK_PERIOD_MS / 2)).toBeCloseTo(0.35);
+    expect(layerHighlightBlink(LAYER_HIGHLIGHT_BLINK_PERIOD_MS)).toBeCloseTo(1);
   });
 });

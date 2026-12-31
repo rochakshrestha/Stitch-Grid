@@ -3,7 +3,7 @@ import { flattenLayers, gridColLabel, gridRowLabel, resolveChartLayers, type Cha
 import { cn, contrastText, linePoints } from '@/lib/utils';
 import { GRID_CONTRAST_STYLES, numberIndexesForMode, type EditorViewOptions } from '@/lib/editor-view';
 import { clampMoveOffset, isCellsSelection, parseKey, planNonOverwritingMove, selectionBounds, type CellsSelectionMode, type RectSelection, type Selection, type WandMode } from '@/lib/selection';
-import type { LayerHighlight } from '@/lib/layer-highlight';
+import { layerHighlightBlink, type LayerHighlight } from '@/lib/layer-highlight';
 import { PointerOwnership, coalescedPointerSamples } from '@/lib/tablet-input';
 
 export type { Selection } from '@/lib/selection';
@@ -104,6 +104,8 @@ interface EditorCanvasProps {
   repeatPreview?: RepeatMatch | null;
   /** Selected layer/group highlight overlay on the canvas. */
   layerHighlight?: LayerHighlight | null;
+  /** High-resolution timestamp of when the highlight was triggered, used for the blink animation. */
+  layerHighlightStartedAt?: number | null;
 }
 
 export interface EditorCanvasHandle {
@@ -131,7 +133,7 @@ function insideSel(cell: Cell, sel: RectSelection): boolean {
 }
 
 export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(function EditorCanvas(props, ref) {
-  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive = false, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry = NO_SYMMETRY, onContextMenu, allowTouchInk = false, onPenEvent, repeatPreview = null, layerHighlight = null } = props;
+  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive = false, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry = NO_SYMMETRY, onContextMenu, allowTouchInk = false, onPenEvent, repeatPreview = null, layerHighlight = null, layerHighlightStartedAt = null } = props;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hover, setHover] = useState<Cell | null>(null);
   const strokeRef = useRef<StrokeState | null>(null);
@@ -150,8 +152,8 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
   /** Offscreen committed-cells layer (background + doc fills + symbols); live stroke/overlays blit it. */
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const baseDepsRef = useRef<{ doc: ChartRecord; cellSize: number; showSymbols: boolean; cssW: number; cssH: number; dpr: number } | null>(null);
-  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent, repeatPreview, layerHighlight });
-  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent, repeatPreview, layerHighlight };
+  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent, repeatPreview, layerHighlight, layerHighlightStartedAt });
+  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent, repeatPreview, layerHighlight, layerHighlightStartedAt };
 
   const refreshRect = useCallback(() => {
     rectRef.current = canvasRef.current?.getBoundingClientRect() ?? null;
@@ -444,10 +446,16 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
       ctx.strokeRect(0.5, 0.5, Math.max(0, cssW - 1), Math.max(0, cssH - 1));
     };
 
-    const drawLayerHighlight = (hl: LayerHighlight) => {
+    const drawLayerHighlight = (hl: LayerHighlight, elapsedMs: number) => {
       const selected = new Set(hl.cells);
       const has = (r: number, c: number) => selected.has(`${r},${c}`);
-      const accent = hl.kind === 'group' ? '#6d59b0' : '#22736c';
+      const rgb = hl.kind === 'group' ? '109,89,176' : '34,115,108';
+      const pulse = layerHighlightBlink(elapsedMs);
+      const points: Array<[number, number]> = [];
+      for (const key of hl.cells) {
+        const [r, c] = parseKey(key);
+        if (r >= 1 && r <= d.height && c >= 1 && c <= d.width) points.push([r, c]);
+      }
       // Dim coloured squares that do not belong to the selected layer/group.
       ctx.save();
       ctx.fillStyle = 'rgba(29,43,47,0.26)';
@@ -458,12 +466,14 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
           }
         }
       }
-      // Tint the selected squares, then trace the outside boundary of the selected shapes.
-      ctx.fillStyle = hl.kind === 'group' ? 'rgba(109,89,176,0.16)' : 'rgba(34,115,108,0.14)';
+      // Blink the selected squares bright, then tint them and trace the outside boundary.
+      ctx.fillStyle = `rgba(255,255,255,${(0.3 * pulse).toFixed(3)})`;
+      for (const [r, c] of points) {
+        ctx.fillRect((c - 1) * cs, (r - 1) * cs, cs, cs);
+      }
+      ctx.fillStyle = `rgba(${rgb},${(0.1 + 0.2 * pulse).toFixed(3)})`;
       ctx.beginPath();
-      for (const key of hl.cells) {
-        const [r, c] = parseKey(key);
-        if (r < 1 || r > d.height || c < 1 || c > d.width) continue;
+      for (const [r, c] of points) {
         const x = (c - 1) * cs;
         const y = (r - 1) * cs;
         ctx.fillRect(x, y, cs, cs);
@@ -487,10 +497,10 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
       ctx.lineWidth = Math.max(2.4, Math.min(3.4, cs * 0.11));
-      ctx.strokeStyle = 'rgba(255,255,255,0.88)';
+      ctx.strokeStyle = `rgba(255,255,255,${(0.55 + 0.45 * pulse).toFixed(3)})`;
       ctx.stroke();
       ctx.lineWidth = Math.max(1.3, Math.min(2, cs * 0.065));
-      ctx.strokeStyle = accent;
+      ctx.strokeStyle = `rgba(${rgb},${(0.5 + 0.5 * pulse).toFixed(3)})`;
       ctx.stroke();
       ctx.restore();
     };
@@ -551,7 +561,9 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
 
     const hl = p.layerHighlight;
     if (hl && hl.cells.length > 0 && !moveActive && !paste && !shape && !(strokeMap && strokeMap.size > 0)) {
-      drawLayerHighlight(hl);
+      const startedAt = p.layerHighlightStartedAt;
+      const elapsedMs = startedAt != null ? Math.max(0, performance.now() - startedAt) : 0;
+      drawLayerHighlight(hl, elapsedMs);
     }
 
     const drawSelBox = (sel: RectSelection, dim: boolean, strokeColor = '#e0603c') => {
@@ -765,7 +777,25 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
   // Redraw when visual props or hover cell change (avoids full repaints on unrelated parent renders).
   useEffect(() => {
     redraw();
-  }, [redraw, doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, symmetry, gestureActive, hover, repeatPreview, layerHighlight]);
+  }, [redraw, doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, symmetry, gestureActive, hover, repeatPreview, layerHighlight, layerHighlightStartedAt]);
+
+  // Animate the alternating blink on the selected layer's squares while the highlight is showing.
+  const highlightAnimating = Boolean(layerHighlight && layerHighlight.cells.length > 0 && layerHighlightStartedAt != null);
+  useEffect(() => {
+    if (!highlightAnimating) return;
+    let frame = 0;
+    let lastDraw = 0;
+    const tick = (now: number) => {
+      // Blink is a slow pulse; cap repaints so large charts don't redraw the whole canvas at 60fps.
+      if (now - lastDraw >= 50) {
+        lastDraw = now;
+        redraw();
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [highlightAnimating, layerHighlightStartedAt, redraw]);
 
   const addStrokeCell = (cell: Cell) => {
     const stroke = strokeRef.current;

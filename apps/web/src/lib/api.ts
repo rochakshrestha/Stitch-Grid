@@ -337,6 +337,8 @@ export interface RenderUrlOptions {
   borderOpacity?: number;
   borderWidth?: number;
   gridOpacity?: number;
+  gridColor?: string;
+  gridContrast?: boolean;
   startRow?: number;
   startCol?: number;
   majorEvery?: number;
@@ -682,6 +684,8 @@ export function renderUrl(id: string, opts: RenderUrlOptions = {}): string {
   if (opts.borderOpacity !== undefined) params.set('borderOpacity', String(opts.borderOpacity));
   if (opts.borderWidth !== undefined) params.set('borderWidth', String(opts.borderWidth));
   if (opts.gridOpacity !== undefined) params.set('gridOpacity', String(opts.gridOpacity));
+  if (opts.gridColor !== undefined) params.set('gridColor', opts.gridColor);
+  if (opts.gridContrast !== undefined) params.set('gridContrast', opts.gridContrast ? '1' : '0');
   if (opts.startRow !== undefined) params.set('startRow', String(opts.startRow));
   if (opts.startCol !== undefined) params.set('startCol', String(opts.startCol));
   if (opts.majorEvery !== undefined) params.set('majorEvery', String(opts.majorEvery));

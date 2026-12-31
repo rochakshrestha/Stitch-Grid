@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useHotkey } from '@tanstack/react-hotkeys';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Braces,
@@ -9,6 +10,7 @@ import {
   FileText,
   Frame,
   Image as ImageIcon,
+  Loader2,
   Scissors,
   X,
 } from 'lucide-react';
@@ -38,6 +40,8 @@ interface ExportSettings {
   borderOpacity: number;
   borderWidth: number;
   gridOpacity: number;
+  gridColor: string;
+  gridContrast: boolean;
   startCol: number;
   startRow: number;
   majorEvery: number;
@@ -62,6 +66,8 @@ function defaultSettings(doc: ChartRecord): ExportSettings {
     borderOpacity: 0.55,
     borderWidth: 1.5,
     gridOpacity: 1,
+    gridColor: '#000000',
+    gridContrast: false,
     startCol: 1,
     startRow: 1,
     majorEvery: 10,
@@ -143,6 +149,59 @@ function SliderRow({
   );
 }
 
+function useDebouncedValue<T>(value: T, delay: number): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    if (delay <= 0 || debounced === value) return;
+    const timer = window.setTimeout(() => setDebounced(value), delay);
+    return () => window.clearTimeout(timer);
+  }, [value, delay, debounced]);
+  return debounced;
+}
+
+function PreviewImage({ src, dirty, alt }: { src: string; dirty: boolean; alt: string }) {
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const failed = failedSrc === src;
+  const waitingForSrc = loadedSrc !== src;
+  const pending = !failed && (dirty || waitingForSrc);
+  return (
+    <div className="relative flex min-h-[320px] w-full items-center justify-center">
+      <img
+        src={src}
+        alt={alt}
+        decoding="async"
+        onLoad={() => {
+          setLoadedSrc(src);
+          setFailedSrc(null);
+        }}
+        onError={() => setFailedSrc(src)}
+        className={cn(
+          'max-h-[56vh] w-auto max-w-full rounded-lg border border-line bg-white object-contain shadow-pop transition-opacity',
+          pending && loadedSrc ? 'opacity-55' : 'opacity-100',
+          failed && 'hidden',
+        )}
+      />
+      {pending && !loadedSrc && (
+        <div className="flex items-center gap-2 rounded-xl border border-line bg-white/90 px-3 py-2 text-[11.5px] font-medium text-ink-soft shadow-pop">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" /> Rendering preview…
+        </div>
+      )}
+      {pending && loadedSrc && (
+        <div className="pointer-events-none absolute top-2 right-2 flex items-center gap-1.5 rounded-full border border-line bg-white/90 px-2 py-1 text-[10.5px] font-semibold text-ink-soft shadow-sm">
+          <Loader2 className="h-3 w-3 animate-spin" /> Updating
+        </div>
+      )}
+      {failed && (
+        <div className="flex max-w-sm items-center gap-2 rounded-xl border border-line bg-white/90 px-4 py-3 text-[11.5px] text-ink-soft shadow-pop">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+          Preview failed — try a smaller cell size or fewer options.
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ExportDialog({ open, onClose, doc, selection }: ExportDialogProps) {
   const [settings, setSettings] = useState<ExportSettings>(() => defaultSettings(doc));
   const [previewPage, setPreviewPage] = useState(1);
@@ -161,8 +220,6 @@ export function ExportDialog({ open, onClose, doc, selection }: ExportDialogProp
     if (!settings.split) return planPages(doc.width, doc.height);
     return planPages(doc.width, doc.height, settings.pageCols || 1, settings.pageRows || 1);
   }, [doc.width, doc.height, settings.split, settings.pageCols, settings.pageRows]);
-
-  if (!open) return null;
 
   const totalPages = settings.split ? layout.totalPages : 1;
   const activePage = Math.min(Math.max(1, previewPage), totalPages);
@@ -184,6 +241,8 @@ export function ExportDialog({ open, onClose, doc, selection }: ExportDialogProp
     borderOpacity: settings.borderOpacity,
     borderWidth: settings.borderWidth,
     gridOpacity: settings.gridOpacity,
+    gridColor: settings.gridColor,
+    gridContrast: settings.gridContrast,
     startCol: settings.startCol,
     startRow: settings.startRow,
     majorEvery: settings.majorEvery,
@@ -196,14 +255,20 @@ export function ExportDialog({ open, onClose, doc, selection }: ExportDialogProp
     settings.selectionOnly && selection
       ? { row1: selection.row1, row2: selection.row2, col1: selection.col1, col2: selection.col2 }
       : {};
-  const previewUrl = renderUrl(doc.id, {
+  // SVG previews are vector and render in a few ms server-side (PNG rasterization can take
+  // a second or more on large charts); debounce so dragging sliders doesn't queue requests.
+  const desiredPreviewUrl = renderUrl(doc.id, {
     ...baseOpts,
     ...sliceOpts,
-    format: settings.format === 'pdf' || officeFormat ? 'png' : settings.format,
+    format: 'svg',
     ...(settings.split && !officeFormat
       ? { pageCols: clampedCols, pageRows: clampedRows, page: activePage }
       : {}),
   });
+  const previewUrl = useDebouncedValue(desiredPreviewUrl, 160);
+  const previewDirty = desiredPreviewUrl !== previewUrl;
+
+  if (!open) return null;
 
   const downloadUrl = renderUrl(doc.id, {
     ...baseOpts,
@@ -390,6 +455,36 @@ export function ExportDialog({ open, onClose, doc, selection }: ExportDialogProp
                   disabled={!settings.grid}
                   onChange={(v) => update({ gridOpacity: v / 100 })}
                 />
+                <div className={cn('rounded-xl border border-line bg-paper/70 p-3', (!settings.grid || !settings.cells) && 'opacity-50')}>
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-[11.5px] font-semibold text-ink">Grid line color</div>
+                      <div className="text-[10.5px] leading-relaxed text-ink-soft">Manual color for regular and guide lines.</div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <input
+                        type="color"
+                        value={settings.gridColor}
+                        disabled={!settings.grid || !settings.cells}
+                        onChange={(e) => update({ gridColor: e.target.value })}
+                        className="h-8 w-10 cursor-pointer rounded-lg border border-line bg-white p-0.5 disabled:cursor-not-allowed"
+                        aria-label="Grid line color"
+                      />
+                      <span className="w-16 font-mono text-[10.5px] font-semibold uppercase text-ink-soft">{settings.gridColor}</span>
+                    </div>
+                  </div>
+                  <div className="mt-2">
+                    <CheckOption
+                      label="Auto-contrast grid lines on dark cells"
+                      checked={settings.gridContrast}
+                      disabled={!settings.grid || !settings.cells}
+                      onChange={(v) => update({ gridContrast: v })}
+                    />
+                  </div>
+                  <p className="mt-1.5 text-[10.5px] leading-relaxed text-ink-soft">
+                    Auto-contrast switches lines to a light color over dark cells and keeps your chosen color elsewhere.
+                  </p>
+                </div>
                 <div className="grid grid-cols-2 gap-3">
                   <label className="block">
                     <span className="mb-1 block text-[11px] font-semibold text-ink">Start column number (rightmost)</span>
@@ -554,12 +649,7 @@ export function ExportDialog({ open, onClose, doc, selection }: ExportDialogProp
               )}
             </div>
             <div className="flex flex-1 items-center justify-center overflow-auto p-4">
-              <img
-                key={previewUrl}
-                src={previewUrl}
-                alt={`Export preview of ${doc.title}`}
-                className="max-h-[56vh] w-auto max-w-full rounded-lg border border-line bg-white object-contain shadow-pop"
-              />
+              <PreviewImage src={previewUrl} dirty={previewDirty} alt={`Export preview of ${doc.title}`} />
             </div>
             <div className="border-t border-line px-4 py-2 text-[10.5px] text-ink-soft">
               Preview URL: <button type="button" onClick={copyPreview} className="font-mono underline decoration-dotted hover:text-ink cursor-pointer">{previewUrl}</button>
