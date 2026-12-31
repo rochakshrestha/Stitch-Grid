@@ -16,12 +16,13 @@ import {
   MousePointer2,
   Pencil,
   Plus,
+  Shirt,
   X,
 } from 'lucide-react';
 import { Brand } from '@/components/Brand';
 import { GaugeSettingCard } from '@/components/GaugeForm';
 import { ShortcutsHelpDialog } from '@/components/ShortcutsHelpDialog';
-import { api, projectInstructionsUrl, projectRenderUrl, type GaugeSpec, type ProjectOp, type ProjectPartView, type ProjectView } from '@/lib/api';
+import { api, garmentRenderUrl, projectInstructionsUrl, projectRenderUrl, type GaugeSpec, type ProjectOp, type ProjectPartView, type ProjectView } from '@/lib/api';
 import { formatFinishedSize } from '@/lib/gauge';
 import { projectShortcutGroups } from '@/lib/shortcuts';
 import { cn, relativeTime } from '@/lib/utils';
@@ -132,6 +133,14 @@ function ToolbarButton({
   );
 }
 
+function garmentTypeLabel(type: string): string {
+  if (type === 'beanie') return 'Beanie';
+  if (type === 'sweater') return 'Sweater';
+  if (type === 'cardigan') return 'Cardigan';
+  if (type === 'mittens') return 'Mittens';
+  return 'Free size';
+}
+
 function ProjectWorkspacePage() {
   const { projectId } = Route.useParams();
   const query = useQuery({
@@ -169,6 +178,9 @@ function ProjectWorkspacePage() {
 
 function ProjectWorkspace({ project }: { project: ProjectView }) {
   const queryClient = useQueryClient();
+  const chartsLibraryQuery = useQuery({ queryKey: ['charts'], queryFn: api.listCharts });
+  const projectsListQuery = useQuery({ queryKey: ['projects'], queryFn: api.listProjects });
+  const garmentsLibraryQuery = useQuery({ queryKey: ['garments'], queryFn: api.listGarments });
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stageViewport, setStageViewport] = useState({ width: 0, height: 800 });
@@ -179,7 +191,26 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
   } | null>(null);
 
   const orderedParts = useMemo(() => [...project.parts].sort((a, b) => a.order - b.order), [project.parts]);
+  const hasParts = orderedParts.length > 0;
   const bounds = useMemo(() => projectBounds(project), [project]);
+
+  const availableCharts = useMemo(() => {
+    const assigned = new Set<string>();
+    for (const listed of projectsListQuery.data?.projects ?? []) {
+      for (const part of listed.parts) assigned.add(part.chartId);
+    }
+    for (const part of project.parts) assigned.add(part.chartId);
+    return (chartsLibraryQuery.data?.charts ?? []).filter((chart) => !assigned.has(chart.id));
+  }, [chartsLibraryQuery.data, project.parts, projectsListQuery.data]);
+
+  const availableGarments = useMemo(() => {
+    const assigned = new Set<string>();
+    for (const listed of projectsListQuery.data?.projects ?? []) {
+      for (const garment of listed.garments ?? []) assigned.add(garment.id);
+    }
+    for (const garment of project.garments) assigned.add(garment.id);
+    return (garmentsLibraryQuery.data?.garments ?? []).filter((garment) => !assigned.has(garment.id));
+  }, [garmentsLibraryQuery.data, project.garments, projectsListQuery.data]);
 
   // Track the canvas stage so zoom is relative to the fitted (whole-pattern) size.
   useEffect(() => {
@@ -201,7 +232,7 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
       ro.disconnect();
       window.removeEventListener('resize', update);
     };
-  }, []);
+  }, [hasParts]);
 
   const [tool, setTool] = useState<Tool>('pencil');
   const [activeChartId, setActiveChartId] = useState(() => orderedParts[0]?.chartId ?? '');
@@ -214,6 +245,9 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [labelDraft, setLabelDraft] = useState('');
+  const [chartToAttach, setChartToAttach] = useState('');
+  const [garmentToAttach, setGarmentToAttach] = useState('');
+  const [linkBusy, setLinkBusy] = useState(false);
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
 
@@ -244,7 +278,7 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
     };
     stage.addEventListener('wheel', onWheel, { passive: false });
     return () => stage.removeEventListener('wheel', onWheel);
-  }, []);
+  }, [hasParts]);
 
   const activePart = orderedParts.find((p) => p.chartId === activeChartId) ?? orderedParts[0] ?? null;
   const fitCanvasWidth =
@@ -734,6 +768,84 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
     }
   };
 
+  const attachChart = async () => {
+    if (!chartToAttach || linkBusy) return;
+    setError(null);
+    setLinkBusy(true);
+    try {
+      const updated = await api.addProjectPart(project.id, { chartId: chartToAttach }, versionRef.current);
+      versionRef.current = updated.version;
+      setProjectCache(updated);
+      setChartToAttach('');
+      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      void queryClient.invalidateQueries({ queryKey: ['charts'] });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not attach the chart.');
+      void queryClient.invalidateQueries({ queryKey: ['project', project.id] });
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+
+  const detachChart = async (chartId: string) => {
+    if (linkBusy) return;
+    setError(null);
+    setLinkBusy(true);
+    try {
+      const updated = await api.removeProjectPart(project.id, chartId, undefined, versionRef.current);
+      versionRef.current = updated.version;
+      setProjectCache(updated);
+      if (activeChartId === chartId) {
+        setActiveChartId(updated.parts[0]?.chartId ?? '');
+        setSelection([]);
+      }
+      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      void queryClient.invalidateQueries({ queryKey: ['charts'] });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not detach the chart.');
+      void queryClient.invalidateQueries({ queryKey: ['project', project.id] });
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+
+  const attachGarment = async () => {
+    if (!garmentToAttach || linkBusy) return;
+    setError(null);
+    setLinkBusy(true);
+    try {
+      const updated = await api.addProjectGarment(project.id, garmentToAttach, versionRef.current);
+      versionRef.current = updated.version;
+      setProjectCache(updated);
+      setGarmentToAttach('');
+      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      void queryClient.invalidateQueries({ queryKey: ['garments'] });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not attach the garment.');
+      void queryClient.invalidateQueries({ queryKey: ['project', project.id] });
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+
+  const detachGarment = async (garmentId: string) => {
+    if (linkBusy) return;
+    setError(null);
+    setLinkBusy(true);
+    try {
+      const updated = await api.removeProjectGarment(project.id, garmentId, versionRef.current);
+      versionRef.current = updated.version;
+      setProjectCache(updated);
+      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      void queryClient.invalidateQueries({ queryKey: ['garments'] });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not detach the garment.');
+      void queryClient.invalidateQueries({ queryKey: ['project', project.id] });
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+
   const selectedPartsCount = new Set(selection.map((s) => s.chartId)).size;
   const selectionLabel =
     selection.length > 0
@@ -757,8 +869,14 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
               <h1 className="truncate font-display text-xl leading-tight font-semibold sm:text-2xl">{project.title}</h1>
               <span className="inline-flex items-center gap-1 rounded-full bg-teal-soft px-2 py-0.5 text-[10px] font-bold tracking-wide text-teal-dark uppercase">
                 <Layers className="h-3 w-3" />
-                {project.partCount} parts
+                {project.partCount} chart{project.partCount === 1 ? '' : 's'}
               </span>
+              {project.garmentCount > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-coral-soft px-2 py-0.5 text-[10px] font-bold tracking-wide text-coral-dark uppercase">
+                  <Shirt className="h-3 w-3" />
+                  {project.garmentCount} garment{project.garmentCount === 1 ? '' : 's'}
+                </span>
+              )}
               <span className="rounded-full bg-ink/5 px-2 py-0.5 text-[10.5px] font-semibold text-ink-soft">v{project.version}</span>
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-ink-soft">
@@ -778,14 +896,16 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <a
-              href={projectRenderUrl(project.id, { format: 'png', width: 1800, labels: showLabels, download: true })}
-              className="btn btn-outline px-3 py-2 text-[12px]"
-              title="Download composite PNG"
-            >
-              <Download className="h-3.5 w-3.5" />
-              Composite PNG
-            </a>
+            {project.partCount > 0 && (
+              <a
+                href={projectRenderUrl(project.id, { format: 'png', width: 1800, labels: showLabels, download: true })}
+                className="btn btn-outline px-3 py-2 text-[12px]"
+                title="Download composite PNG"
+              >
+                <Download className="h-3.5 w-3.5" />
+                Composite PNG
+              </a>
+            )}
             <a href={projectInstructionsUrl(project.id, 'markdown')} target="_blank" rel="noreferrer" className="btn btn-outline px-3 py-2 text-[12px]">
               <FileText className="h-3.5 w-3.5" />
               Instructions
@@ -795,8 +915,28 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
       </header>
 
       <main className="mx-auto grid max-w-[1500px] gap-4 px-4 py-5 sm:px-6 lg:grid-cols-[minmax(0,1fr)_340px]">
+        {error && (
+          <div className="flex items-start gap-2 rounded-2xl border border-coral/30 bg-coral-soft px-3 py-2 text-[12px] font-medium text-coral-dark lg:col-span-2">
+            <span className="flex-1">{error}</span>
+            <button type="button" onClick={() => setError(null)} aria-label="Dismiss error" className="rounded p-0.5 hover:bg-black/5">
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
         {/* Canvas column */}
         <section className="min-w-0 space-y-3">
+          {!hasParts ? (
+            <div className="card flex flex-col items-center justify-center border-dashed px-6 py-16 text-center">
+              <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-teal-soft text-teal-dark">
+                <Layers className="h-7 w-7" />
+              </span>
+              <h2 className="mt-4 font-display text-2xl font-semibold text-ink">No charts in this project yet</h2>
+              <p className="mt-1 max-w-md text-sm leading-relaxed text-ink-soft">
+                Attach an existing chart from the sidebar to start a composite canvas, or group garments here without any charts.
+              </p>
+            </div>
+          ) : (
+            <>
           {/* Part tabs */}
           <div className="card flex flex-wrap items-center gap-1.5 p-2">
             <span className="px-2 text-[10.5px] font-bold tracking-wide text-ink-soft uppercase">Active part</span>
@@ -881,15 +1021,6 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
             </div>
           )}
 
-          {error && (
-            <div className="flex items-start gap-2 rounded-2xl border border-coral/30 bg-coral-soft px-3 py-2 text-[12px] font-medium text-coral-dark">
-              <span className="flex-1">{error}</span>
-              <button type="button" onClick={() => setError(null)} aria-label="Dismiss error" className="rounded p-0.5 hover:bg-black/5">
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
-
           <div ref={stageRef} className="card editor-bg overscroll-contain overflow-auto p-3 sm:p-4">
             <div className={cn(zoom > 1 ? 'mx-auto w-max' : 'flex w-full justify-center')}>
               <canvas
@@ -918,6 +1049,8 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
             (workspace coordinates) to fill or erase every touched stitch in one atomic batch. Changes save automatically; each part keeps
             its own version history.
           </p>
+            </>
+          )}
         </section>
 
         {/* Sidebar */}
@@ -1049,6 +1182,16 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
                         <FileText className="h-3 w-3" />
                         Sheet
                       </a>
+                      <button
+                        type="button"
+                        onClick={() => void detachChart(part.chartId)}
+                        disabled={linkBusy}
+                        className="btn btn-outline px-2 py-1 text-[11px] disabled:opacity-50"
+                        title="Detach this chart from the project; the chart stays in your library"
+                      >
+                        <X className="h-3 w-3" />
+                        Detach
+                      </button>
                     </div>
                   </div>
                 );
@@ -1075,6 +1218,161 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
                 <p className="mt-1.5 text-[10.5px] text-ink-soft">Press Enter or click away to save.</p>
               </div>
             )}
+
+            <div className="mt-3 border-t border-line pt-3">
+              <div className="label mb-1.5">Attach existing chart</div>
+              <div className="flex items-center gap-2">
+                <select
+                  value={chartToAttach}
+                  onChange={(e) => setChartToAttach(e.target.value)}
+                  className="input min-w-0 flex-1 px-2.5 py-1.5 text-[12px]"
+                  aria-label="Choose chart to attach"
+                  disabled={linkBusy || availableCharts.length === 0}
+                >
+                  <option value="">
+                    {chartsLibraryQuery.isLoading
+                      ? 'Loading charts…'
+                      : availableCharts.length === 0
+                        ? 'No ungrouped charts available'
+                        : 'Choose a chart…'}
+                  </option>
+                  {availableCharts.map((chart) => (
+                    <option key={chart.id} value={chart.id}>
+                      {chart.title} · {chart.width}×{chart.height}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void attachChart()}
+                  disabled={!chartToAttach || linkBusy}
+                  className="btn btn-outline shrink-0 px-2.5 py-1.5 text-[11.5px] disabled:opacity-50"
+                >
+                  <Plus className="h-3 w-3" />
+                  Attach
+                </button>
+              </div>
+              <p className="mt-1.5 text-[10.5px] text-ink-soft">
+                The chart becomes a composite part and stays editable in its own editor.
+              </p>
+            </div>
+          </div>
+
+          {/* Garments grouped in this project */}
+          <div className="card p-4">
+            <div className="label mb-0 flex items-center justify-between">
+              <span className="inline-flex items-center gap-1.5">
+                <Shirt className="h-3.5 w-3.5 text-coral-dark" />
+                Garments
+              </span>
+              <span className="text-[10.5px] font-semibold text-ink-soft tabular-nums">{project.garmentCount}</span>
+            </div>
+            {project.garments.length === 0 ? (
+              <p className="mt-3 rounded-xl border border-dashed border-line px-3 py-3 text-[11.5px] leading-relaxed text-ink-soft">
+                No garments grouped here yet. Attach a standalone Garment Studio project to keep it with this project.
+              </p>
+            ) : (
+              <div className="mt-3 max-h-[360px] space-y-2 overflow-y-auto pr-1">
+                {project.garments.map((garment) => (
+                  <div key={garment.id} className="rounded-2xl border border-line bg-cream/55 p-2.5">
+                    <div className="flex items-start gap-2.5">
+                      <img
+                        src={garmentRenderUrl(garment.id, {
+                          format: 'svg',
+                          view: 'mockup',
+                          width: 120,
+                          grid: false,
+                          numbers: false,
+                          legend: false,
+                          title: false,
+                          v: garment.version,
+                        })}
+                        alt={`Preview of ${garment.title}`}
+                        className="h-14 w-14 shrink-0 rounded-lg border border-line bg-white object-contain p-1"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <Link
+                          to="/garments/$garmentId"
+                          params={{ garmentId: garment.id }}
+                          className="block truncate text-[12.5px] font-semibold text-ink hover:text-coral-dark"
+                        >
+                          {garment.title}
+                        </Link>
+                        <div className="mt-0.5 text-[10.5px] text-ink-soft">
+                          {garmentTypeLabel(garment.garment)} · {garment.widthCm}×{garment.heightCm} cm
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-ink-soft/80">
+                          {garment.motifCount} motif{garment.motifCount === 1 ? '' : 's'}
+                          {garment.stripeCount > 0 ? ` · ${garment.stripeCount} stripe${garment.stripeCount === 1 ? '' : 's'}` : ''} · v
+                          {garment.version}
+                        </div>
+                      </div>
+                      <span
+                        className="mt-0.5 h-3 w-3 shrink-0 rounded-full border border-black/10"
+                        style={{ backgroundColor: garment.baseYarnHex }}
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                      <Link
+                        to="/garments/$garmentId"
+                        params={{ garmentId: garment.id }}
+                        className="btn btn-outline px-2 py-1 text-[11px]"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        Open garment
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => void detachGarment(garment.id)}
+                        disabled={linkBusy}
+                        className="btn btn-outline px-2 py-1 text-[11px] disabled:opacity-50"
+                        title="Detach this garment from the project; the garment is kept"
+                      >
+                        <X className="h-3 w-3" />
+                        Detach
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="mt-3 border-t border-line pt-3">
+              <div className="label mb-1.5">Attach existing garment</div>
+              <div className="flex items-center gap-2">
+                <select
+                  value={garmentToAttach}
+                  onChange={(e) => setGarmentToAttach(e.target.value)}
+                  className="input min-w-0 flex-1 px-2.5 py-1.5 text-[12px]"
+                  aria-label="Choose garment to attach"
+                  disabled={linkBusy || availableGarments.length === 0}
+                >
+                  <option value="">
+                    {garmentsLibraryQuery.isLoading
+                      ? 'Loading garments…'
+                      : availableGarments.length === 0
+                        ? 'No ungrouped garments available'
+                        : 'Choose a garment…'}
+                  </option>
+                  {availableGarments.map((garment) => (
+                    <option key={garment.id} value={garment.id}>
+                      {garment.title} · {garmentTypeLabel(garment.garment)}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => void attachGarment()}
+                  disabled={!garmentToAttach || linkBusy}
+                  className="btn btn-outline shrink-0 px-2.5 py-1.5 text-[11.5px] disabled:opacity-50"
+                >
+                  <Plus className="h-3 w-3" />
+                  Attach
+                </button>
+              </div>
+              <p className="mt-1.5 text-[10.5px] text-ink-soft">Garments stay standalone and can be detached at any time.</p>
+            </div>
           </div>
 
           <GaugeSettingCard
@@ -1101,6 +1399,12 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
               <span>Total stitches</span>
               <span className="font-semibold text-ink">{project.totalStitches.toLocaleString()}</span>
             </div>
+            {project.garmentCount > 0 && (
+              <div className="mt-1 flex items-center justify-between">
+                <span>Grouped garments</span>
+                <span className="font-semibold text-ink">{project.garmentCount}</span>
+              </div>
+            )}
             {project.parts
               .filter((part) => part.finishedSize)
               .map((part) => (

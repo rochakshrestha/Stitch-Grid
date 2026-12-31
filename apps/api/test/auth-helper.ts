@@ -82,7 +82,7 @@ function guardTarget(method: string, path: string): string | null {
   if (chartRestore) return `/api/charts/${chartRestore[1]}`;
   const chartItem = /^\/api\/charts\/([^/]+)$/.exec(p);
   if (chartItem && !['import', 'qr'].includes(chartItem[1]!)) return `/api/charts/${chartItem[1]}`;
-  const projectOps = /^\/api\/projects\/([^/]+)\/(?:ops|parts)(?:\/.*)?$/.exec(p);
+  const projectOps = /^\/api\/projects\/([^/]+)\/(?:ops|parts|garments)(?:\/.*)?$/.exec(p);
   if (projectOps) return `/api/projects/${projectOps[1]}`;
   const projectItem = /^\/api\/projects\/([^/]+)$/.exec(p);
   if (projectItem) return `/api/projects/${projectItem[1]}`;

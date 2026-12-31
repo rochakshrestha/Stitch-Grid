@@ -83,20 +83,23 @@ ${crafts}
 - **One-shot image import.** Send the same image/grid/sampling/color/background/crop fields to \`POST ${base}/api/charts/import\` with \`craft\` (and optional \`title\`) to create a finished chart whose version 1 already contains the imported artwork. Alternatively save the preview response with \`POST /api/charts\` using \`{ craft, palette, cells }\`.
 - **MCP tools:** \`import_grid\` creates a chart from \`rows\` or \`cells\` in one call; \`import_image\` reads a local \`file_path\` (or \`image_base64\`; PNG/JPG/WebP/GIF/TIFF or Stitch Fiddle SVG), supports \`width\`/\`height\`/\`offset_x\`/\`offset_y\`/\`cell_width\`/\`cell_height\`/\`sample\`/\`max_colors\`/\`palette\`/\`background\`/\`crop\`, and returns a preview PNG. Call it with \`dry_run: true\` first to check the grid overlay and palette without saving, then with \`dry_run: false\` to create the chart. For multi-gauge mockups, \`import_project\` proposes parts (crops, grids, palettes, stitch counts) with \`dry_run: true\` and saves them as one project with \`dry_run: false\` (optionally passing adjusted \`parts\`); \`list_projects\`, \`get_project\` and \`edit_project\` manage projects and atomic multi-part edits.
 
-## Multi-part projects (cap body + cuff, etc.)
+## Projects (group charts and/or garments)
 
-Mockups sometimes stack bands with **different stitch gauges** (e.g. a 50-column cap body above an 80-column cuff — a 5:8 pitch ratio). A single grid cannot represent both without distorting stitches, so StitchGrid models them as a **project** with **parts**: each part is a normal chart with its own grid, palette, cells, version history and tools, plus a placement box in shared project pixels.
+Projects are containers for related work. They can group **charts** (as composite "parts", each with its own grid, palette, cells, version history and placement box in shared project pixels) and/or **standalone Garment Studio projects**. A chart or garment belongs to at most one project. Projects can start empty or be created with existing \`chartId\`s / \`garmentIds\` with placement boxes.
+
+Use projects for multi-gauge mockups, an outfit (sweater garment + hat chart + companion charts), or any grouping you want to organize together.
 
 1. **Propose parts** from an image: call \`POST ${base}/api/import/image\` with \`proposeParts: true\` (multipart or JSON). Besides the usual single-grid preview it returns \`parts[]\`: horizontal sections separated by stitch-pitch shifts or phase/half-cell-offset motif bands, each with \`crop: {x,y,width,height}\`, \`grid\`, \`width\`, \`height\`, \`palette\`, \`cells\`, \`symbolRows\`, \`diagnostics\`, \`stats\` and \`confidence\`. Review/adjust crops, grids and labels before saving.
-2. **Save as a project**: \`POST ${base}/api/projects\` with \`{ title, craft?, sourceWidth?, sourceHeight?, parts: [ { label, placement: {x,y,width,height}, chart: { craft?, palette?, cells?|rows?, width?, height? } } | { label, placement, chartId } ] }\`. Inline parts are created atomically; existing charts can be attached by \`chartId\` (a chart can belong to only one project).
+2. **Save as a project**: \`POST ${base}/api/projects\` with \`{ title, craft?, sourceWidth?, sourceHeight?, parts: [ { label, placement: {x,y,width,height}, chart: { craft?, palette?, cells?|rows?, width?, height? } } | { label, placement, chartId } ], garmentIds?: [garmentId] }\`. Inline parts are created atomically; existing charts can be attached by \`chartId\` and garments by \`garmentIds\` (each belongs to only one project). Both arrays are optional, so a project can start empty or contain only garments.
 3. **Edit a part separately**: use all the normal chart endpoints/tools with the part's chart id (\`POST /api/charts/{chartId}/ops\`, render, instructions, versions…).
 4. **Edit parts together (composite)**: \`POST ${base}/api/projects/{id}/ops\` with \`{ ops: [ { part: "<chartId or label>", ...chartOp }, ... ], note? }\`. Ops are validated then applied atomically across parts in one transaction; each affected part gets a new version and the project version increments.
 5. **Inspect / arrange / render**:
    - \`GET ${base}/api/projects\` — summaries with per-part and total stitch counts
    - \`GET ${base}/api/projects/{id}\` — full parts (placement + charts + totals)
    - \`PATCH ${base}/api/projects/{id}\` — rename \`{ title }\`
-   - \`POST ${base}/api/projects/{id}/parts\` — add a part; \`PATCH ${base}/api/projects/{id}/parts/{chartId}\` — relabel/move (\`{ label?, placement? }\`); \`DELETE …/parts/{chartId}\` — detach (add \`?deleteChart=1\` to delete the chart)
-   - \`DELETE ${base}/api/projects/{id}\` — delete project + part charts (add \`?keepCharts=1\` to keep charts standalone)
+   - \`POST ${base}/api/projects/{id}/parts\` — add a chart part; \`PATCH ${base}/api/projects/{id}/parts/{chartId}\` — relabel/move (\`{ label?, placement? }\`); \`DELETE …/parts/{chartId}\` — detach (add \`?deleteChart=1\` to delete the chart)
+   - \`POST ${base}/api/projects/{id}/garments\` with \`{ garmentId }\` — attach an existing garment; \`DELETE ${base}/api/projects/{id}/garments/{garmentId}\` — detach it (the garment is kept)
+   - \`DELETE ${base}/api/projects/{id}\` — delete project + part charts (add \`?keepCharts=1\` to keep charts standalone); attached garments are detached and kept
    - \`GET ${base}/api/projects/{id}/render\` — composite PNG/SVG at true physical scale (\`format\`, \`width\`, \`grid=1\`, \`labels=1\`, \`background\`, \`download=1\`)
    - \`GET ${base}/api/projects/{id}/instructions\` — written instructions for every part plus totals and finished sizes (\`format=markdown|text|json\`)
    - Project gauge: pass \`gauge: { swatchWidthCm, swatchHeightCm, stitches, rows, yarn? }\` on \`POST /api/projects\` / \`PATCH /api/projects/{id}\` (or per-part \`gauge\` on inline charts). Parts inherit the project gauge unless they set their own; each part reports \`gauge\` and \`finishedSize\`.
@@ -176,10 +179,11 @@ Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders
 - **Draft branches** — \`POST /api/charts/{id}/drafts\` create an isolated draft snapshot; \`GET /api/charts/{id}/drafts\` list; \`GET /api/drafts/{id}\` detail + diff vs current; \`GET /api/drafts/{id}/diff?against=current|base\`; \`GET /api/drafts/{id}/render\` PNG/SVG preview; \`POST /api/drafts/{id}/ops\` edit draft (requires draft \`expectedVersion\` / \`If-Match\`); \`POST /api/drafts/{id}/merge\` merge with \`{ draftVersion, chartVersion }\` (guarded; returns 409 if either moved); \`DELETE /api/drafts/{id}\` discard. Drafts never touch the live chart until merged; merging creates a new chart version with full history.
 - \`GET /api/trash\` — list trashed charts/projects (in web UI: Profile → Trash at \`/profile?section=trash\`); \`POST /api/trash/charts/{id}/restore\`, \`DELETE /api/trash/charts/{id}\`, \`POST /api/trash/projects/{id}/restore\`, \`DELETE /api/trash/projects/{id}\` — restore or permanently purge
 - \`POST /api/preview/render\` — stateless preview render from \`rows\`/\`cells\`/\`ops\` returning PNG/SVG/ASCII/JSON + metrics without saving anything
-- \`GET /api/projects\` — list multi-part projects (per-part + total stitch counts, gauge and finished sizes)
-- \`POST /api/projects\` — create a project from inline parts and/or attached \`chartId\`s with placement boxes
-- \`GET /api/projects/{id}\` / \`PATCH /api/projects/{id}\` / \`DELETE /api/projects/{id}\` — get, rename, delete (default deletes part charts; \`keepCharts=1\` detaches)
-- \`POST /api/projects/{id}/parts\` / \`PATCH /api/projects/{id}/parts/{chartId}\` / \`DELETE /api/projects/{id}/parts/{chartId}\` — add, relabel/move, detach parts
+- \`GET /api/projects\` — list projects with chart parts, grouped garments, totals, gauge and finished sizes
+- \`POST /api/projects\` — create a project from chart parts (inline or attached \`chartId\`s) and/or existing \`garmentIds\`; may be empty
+- \`GET /api/projects/{id}\` / \`PATCH /api/projects/{id}\` / \`DELETE /api/projects/{id}\` — get, rename, delete (default deletes part charts; \`keepCharts=1\` detaches; garments are always kept)
+- \`POST /api/projects/{id}/parts\` / \`PATCH /api/projects/{id}/parts/{chartId}\` / \`DELETE /api/projects/{id}/parts/{chartId}\` — add, relabel/move, detach chart parts
+- \`POST /api/projects/{id}/garments\` / \`DELETE /api/projects/{id}/garments/{garmentId}\` — attach/detach existing garments
 - \`POST /api/projects/{id}/ops\` — atomic multi-part ops (each op has a \`part\` selector: chart id or label; requires project \`If-Match\`/\`expectedVersion\`)
 - \`GET /api/projects/{id}/render\` — composite PNG/SVG of all parts at true physical scale (\`format\`, \`width\`, \`grid\`, \`labels\`, \`background\`, \`download\`)
 - \`GET /api/projects/{id}/instructions\` — per-part instructions + project totals (\`format=markdown|text|json\`)

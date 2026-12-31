@@ -175,7 +175,91 @@ describe('projects API', () => {
       parts: [{ label: 'Nope', chartId: 'does-not-exist' }],
     });
     expect(missing.status).toBe(404);
-    expect((await call('POST', '/api/projects', { title: 'Empty', parts: [] })).status).toBe(400);
+
+    // Projects can start empty and have charts/garments grouped later.
+    const empty = await call('POST', '/api/projects', { title: 'Empty', parts: [] });
+    expect(empty.status).toBe(201);
+    expect(empty.json.partCount).toBe(0);
+    expect(empty.json.garmentCount).toBe(0);
+    expect(empty.json.parts).toEqual([]);
+    expect(empty.json.garments).toEqual([]);
+  });
+
+  test('projects group standalone garments together with chart parts', async () => {
+    const garmentA = await call('POST', '/api/garments', { title: 'Winter beanie', garment: 'beanie' });
+    expect(garmentA.status).toBe(201);
+    const garmentB = await call('POST', '/api/garments', { title: 'Matching mittens', garment: 'mittens' });
+    expect(garmentB.status).toBe(201);
+
+    // Create a garment-only project using garmentIds (no chart parts required).
+    const created = await call('POST', '/api/projects', {
+      title: 'Winter set',
+      garmentIds: [garmentA.json.id],
+    });
+    expect(created.status).toBe(201);
+    const project = created.json;
+    expect(project.partCount).toBe(0);
+    expect(project.garmentCount).toBe(1);
+    expect(project.garments).toHaveLength(1);
+    expect(project.garments[0]).toMatchObject({
+      id: garmentA.json.id,
+      title: 'Winter beanie',
+      garment: 'beanie',
+      version: 1,
+    });
+    expect(project.totalStitches).toBe(0);
+
+    // The list summary carries grouped garments too.
+    const listed = await call('GET', '/api/projects');
+    const summary = listed.json.projects.find((p: any) => p.id === project.id);
+    expect(summary.garmentCount).toBe(1);
+    expect(summary.garments[0].id).toBe(garmentA.json.id);
+
+    // Attach another garment and a chart part to the existing project.
+    const withGarment = await call('POST', `/api/projects/${project.id}/garments`, { garmentId: garmentB.json.id });
+    expect(withGarment.status).toBe(200);
+    expect(withGarment.json.version).toBe(2);
+    expect(withGarment.json.garmentCount).toBe(2);
+    expect(withGarment.json.garments.map((g: any) => g.id)).toEqual([garmentA.json.id, garmentB.json.id]);
+
+    const chart = await call('POST', '/api/charts', { title: 'Hat chart', craft: 'knitting', width: 4, height: 4 });
+    const attachedChart = await call('POST', `/api/projects/${project.id}/parts`, {
+      label: 'Hat chart',
+      chartId: chart.json.id,
+    });
+    expect(attachedChart.status).toBe(200);
+    expect(attachedChart.json.partCount).toBe(1);
+    expect(attachedChart.json.garmentCount).toBe(2);
+
+    // A garment can only belong to one project at a time.
+    const duplicate = await call('POST', `/api/projects/${project.id}/garments`, { garmentId: garmentB.json.id });
+    expect(duplicate.status).toBe(400);
+    expect(duplicate.json.error).toContain('already part of project');
+    const other = await call('POST', '/api/projects', { title: 'Other' });
+    expect(other.status).toBe(201);
+    const steal = await call('POST', `/api/projects/${other.json.id}/garments`, { garmentId: garmentB.json.id });
+    expect(steal.status).toBe(400);
+    expect((await call('POST', `/api/projects/${project.id}/garments`, { garmentId: 'gm_missing' })).status).toBe(404);
+
+    // Detach keeps the garment, and detach errors are clear.
+    const detached = await call('DELETE', `/api/projects/${project.id}/garments/${garmentB.json.id}`);
+    expect(detached.status).toBe(200);
+    expect(detached.json.garmentCount).toBe(1);
+    expect((await call('GET', `/api/garments/${garmentB.json.id}`)).status).toBe(200);
+    expect((await call('DELETE', `/api/projects/${project.id}/garments/${garmentB.json.id}`)).status).toBe(404);
+
+    // Instructions mention grouped garments, and deleting a project detaches garments (does not delete them).
+    const md = await call('GET', `/api/projects/${project.id}/instructions?format=markdown`);
+    expect(md.status).toBe(200);
+    expect(md.text).toContain('Garments');
+    expect(md.text).toContain('Winter beanie');
+    const deleted = await call('DELETE', `/api/projects/${project.id}`);
+    expect(deleted.status).toBe(200);
+    expect((await call('GET', `/api/garments/${garmentA.json.id}`)).status).toBe(200);
+    // Detached garment can now be grouped into another project.
+    const regrouped = await call('POST', `/api/projects/${other.json.id}/garments`, { garmentId: garmentA.json.id });
+    expect(regrouped.status).toBe(200);
+    expect(regrouped.json.garmentCount).toBe(1);
   });
 
   test('parts can be edited separately and together atomically', async () => {

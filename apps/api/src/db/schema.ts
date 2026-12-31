@@ -265,8 +265,20 @@ export const projectParts = sqliteTable('project_parts', {
   createdAt: text('created_at').notNull(),
 });
 
+export const projectGarments = sqliteTable('project_garments', {
+  garmentId: text('garment_id')
+    .primaryKey()
+    .references(() => garments.id, { onDelete: 'cascade' }),
+  projectId: text('project_id')
+    .notNull()
+    .references(() => projects.id, { onDelete: 'cascade' }),
+  sortOrder: integer('sort_order').notNull().default(0),
+  createdAt: text('created_at').notNull(),
+});
+
 export type ProjectRow = typeof projects.$inferSelect;
 export type ProjectPartRow = typeof projectParts.$inferSelect;
+export type ProjectGarmentRow = typeof projectGarments.$inferSelect;
 
 export const knitCalibrationSamples = sqliteTable('knit_calibration_samples', {
   id: text('id').primaryKey(),

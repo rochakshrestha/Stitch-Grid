@@ -13,6 +13,7 @@ import {
   instructionsToText,
   isCraftId,
   normalizeGauge,
+  normalizeGarmentLayout,
   normalizePattern,
   projectStats,
   resolveChartLayers,
@@ -22,6 +23,7 @@ import {
   type ChartRecord,
   type CraftId,
   type FinishedSize,
+  type GarmentType,
   type GaugeSpec,
   type Instructions,
   type PaletteInputColor,
@@ -29,7 +31,7 @@ import {
   type ProjectDoc,
   type ProjectPartDoc,
 } from '@stitchgrid/core';
-import { chartVersions, charts, projectParts, projects, type ChartRow, type ProjectRow } from './db/schema.ts';
+import { chartVersions, charts, garments, projectGarments, projectParts, projects, type ChartRow, type GarmentRow, type ProjectRow } from './db/schema.ts';
 import type { AppDb } from './db/client.ts';
 import { NotFoundError, PreconditionRequiredError, VersionConflictError, type MutationMeta } from './charts.ts';
 
@@ -102,7 +104,10 @@ export interface CreateProjectRequest {
   sourceHeight?: number;
   note?: string;
   gauge?: unknown;
-  parts: ProjectPartInput[];
+  /** Chart parts to include. May be empty when garmentIds are supplied, or for an empty project. */
+  parts?: ProjectPartInput[];
+  /** Existing standalone garments to group into the new project. */
+  garmentIds?: string[];
 }
 
 export interface ProjectPartView {
@@ -121,6 +126,20 @@ export interface ProjectPartView {
   chart: ChartRecord;
 }
 
+export interface ProjectGarmentView {
+  id: string;
+  title: string;
+  garment: GarmentType;
+  baseYarnHex: string;
+  widthCm: number;
+  heightCm: number;
+  motifCount: number;
+  stripeCount: number;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ProjectView {
   id: string;
   title: string;
@@ -131,9 +150,11 @@ export interface ProjectView {
   gauge: GaugeSpec | null;
   version: number;
   partCount: number;
+  garmentCount: number;
   totalStitches: number;
   colorsUsed: number;
   parts: ProjectPartView[];
+  garments: ProjectGarmentView[];
   createdAt: string;
   updatedAt: string;
 }
@@ -234,8 +255,71 @@ function getPartRows(db: AppDb, projectId: string, includeDeletedCharts = false)
     .all();
 }
 
+function getProjectGarmentRows(db: AppDb, projectId: string): Array<{ link: typeof projectGarments.$inferSelect; garment: GarmentRow }> {
+  return db
+    .select({ link: projectGarments, garment: garments })
+    .from(projectGarments)
+    .innerJoin(garments, eq(projectGarments.garmentId, garments.id))
+    .where(eq(projectGarments.projectId, projectId))
+    .orderBy(asc(projectGarments.sortOrder), asc(projectGarments.garmentId))
+    .all();
+}
+
+function toProjectGarmentView(row: GarmentRow): ProjectGarmentView {
+  const state = normalizeGarmentLayout(row.state);
+  return {
+    id: row.id,
+    title: row.title,
+    garment: state.garment,
+    baseYarnHex: state.baseYarnHex,
+    widthCm: state.targetSize.widthCm,
+    heightCm: state.targetSize.heightCm,
+    motifCount: state.motifs.length,
+    stripeCount: state.stripes.length,
+    version: row.version ?? 1,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function normalizeGarmentIds(value: unknown): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value)) throw new ChartError('"garmentIds" must be an array of garment ids.');
+  const out: string[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const raw = value[i];
+    if (typeof raw !== 'string' || !raw.trim()) throw new ChartError(`garmentIds[${i}] must be a non-empty string.`);
+    const id = raw.trim();
+    if (!out.includes(id)) out.push(id);
+  }
+  if (out.length > 100) throw new ChartError('A project can group at most 100 garments.');
+  return out;
+}
+
+function ensureGarmentAttachable(db: AppDb, garmentId: string, ownerId?: string): GarmentRow {
+  if (!garmentId || typeof garmentId !== 'string') throw new ChartError('garmentId must be a non-empty string.');
+  const garmentWhere = ownerId === undefined
+    ? eq(garments.id, garmentId)
+    : and(eq(garments.id, garmentId), eq(garments.ownerId, ownerId));
+  const row = db.select().from(garments).where(garmentWhere).get();
+  if (!row) throw new NotFoundError(`Garment "${garmentId}" not found.`);
+  const existing = db.select().from(projectGarments).where(eq(projectGarments.garmentId, garmentId)).get();
+  if (existing) {
+    const ownerProject = db.select({ title: projects.title, deletedAt: projects.deletedAt }).from(projects).where(eq(projects.id, existing.projectId)).get();
+    if (ownerProject && !ownerProject.deletedAt) {
+      throw new ChartError(`Garment "${garmentId}" is already part of project "${ownerProject.title}" (${existing.projectId}). Detach it first.`);
+    }
+    if (ownerProject?.deletedAt) {
+      db.delete(projectGarments).where(eq(projectGarments.garmentId, garmentId)).run();
+    }
+  }
+  return row;
+}
+
 function buildProjectView(db: AppDb, row: ProjectRow): ProjectView {
   const partRows = getPartRows(db, row.id);
+  const garmentRows = getProjectGarmentRows(db, row.id);
+  const garmentViews = garmentRows.map(({ garment }) => toProjectGarmentView(garment));
   const projectGauge = row.gauge ?? null;
   const parts: ProjectPartView[] = partRows.map(({ part, chart }) => {
     const stats = computeStats(toChartDoc(chart));
@@ -265,9 +349,11 @@ function buildProjectView(db: AppDb, row: ProjectRow): ProjectView {
     gauge: projectGauge,
     version: row.version,
     partCount: parts.length,
+    garmentCount: garmentViews.length,
     totalStitches: stats.totalStitches,
     colorsUsed: stats.colorsUsed,
     parts,
+    garments: garmentViews,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -370,6 +456,7 @@ function ensureChartUnattached(db: AppDb, chartId: string): void {
 interface PreparedPart {
   chartId?: string;
   doc?: ChartDoc;
+  craft?: CraftId;
   label: string;
   placement: Placement;
   note?: string;
@@ -384,8 +471,8 @@ function prepareParts(
   startBottom = 0,
   ownerId?: string,
 ): PreparedPart[] {
-  if (!Array.isArray(rawParts) || rawParts.length === 0) {
-    throw new ChartError('Project needs at least one part (array "parts" with chartId or inline chart data).');
+  if (!Array.isArray(rawParts)) {
+    throw new ChartError('"parts" must be an array of parts (each with chartId or inline chart data).');
   }
   const prepared: PreparedPart[] = [];
   let bottom = startBottom;
@@ -406,14 +493,14 @@ function prepareParts(
       if (!row) throw new NotFoundError(`Chart "${chartId}" not found.`);
       ensureChartUnattached(db, chartId);
       const placement = resolvePlacement(part.placement, toChartDoc(row), bottom);
-      prepared.push({ chartId, label, placement });
+      prepared.push({ chartId, craft: row.craft as CraftId, label, placement });
       bottom = Math.max(bottom, placement.y + placement.height);
       continue;
     }
     const { input, craft, title } = inlineChartInput(part, defaultCraft, `${projectTitle} — ${label}`);
     const doc = createChartDoc({ ...input, craft, title });
     const placement = resolvePlacement(part.placement, doc, bottom);
-    prepared.push({ doc, label, placement, note: part.note });
+    prepared.push({ doc, craft, label, placement, note: part.note });
     bottom = Math.max(bottom, placement.y + placement.height);
   }
   return prepared;
@@ -427,8 +514,10 @@ export function createProject(db: AppDb, input: CreateProjectRequest, ownerId?: 
   const sourceWidth = normalizeSide(input.sourceWidth, 'width');
   const sourceHeight = normalizeSide(input.sourceHeight, 'height');
   const gauge = normalizeGauge(input.gauge);
-  const prepared = prepareParts(db, input.parts, title, defaultCraft, 0, 0, ownerId);
-  const projectCraft = requestedCraft ?? prepared.find((p) => p.doc)?.doc?.craft ?? defaultCraft;
+  const garmentIds = normalizeGarmentIds(input.garmentIds);
+  const garmentRows = garmentIds.map((garmentId) => ensureGarmentAttachable(db, garmentId, ownerId));
+  const prepared = prepareParts(db, input.parts ?? [], title, defaultCraft, 0, 0, ownerId);
+  const projectCraft = requestedCraft ?? prepared.find((p) => p.craft)?.craft ?? (garmentRows.length > 0 ? 'knitting' : defaultCraft);
 
   // Generate a collision-free project id.
   let id = generateProjectId();
@@ -501,6 +590,16 @@ export function createProject(db: AppDb, input: CreateProjectRequest, ownerId?: 
         })
         .run();
     });
+    garmentRows.forEach((garmentRow, index) => {
+      tx.insert(projectGarments)
+        .values({
+          garmentId: garmentRow.id,
+          projectId: id,
+          sortOrder: index,
+          createdAt: now,
+        })
+        .run();
+    });
   });
   return getProject(db, id, ownerId);
 }
@@ -521,11 +620,14 @@ export function listProjects(db: AppDb, ownerId?: string): Array<{
   craft: CraftId;
   sourceWidth: number | null;
   sourceHeight: number | null;
+  gauge: GaugeSpec | null;
   version: number;
   partCount: number;
+  garmentCount: number;
   totalStitches: number;
   colorsUsed: number;
   parts: ReturnType<typeof projectStats>['parts'];
+  garments: ProjectGarmentView[];
   createdAt: string;
   updatedAt: string;
 }> {
@@ -547,9 +649,11 @@ export function listProjects(db: AppDb, ownerId?: string): Array<{
         gauge: view.gauge,
         version: view.version,
         partCount: view.partCount,
+        garmentCount: view.garmentCount,
         totalStitches: view.totalStitches,
         colorsUsed: view.colorsUsed,
         parts: stats.parts,
+        garments: view.garments,
         createdAt: view.createdAt,
         updatedAt: view.updatedAt,
       };
@@ -602,6 +706,8 @@ export function deleteProject(
         tx.update(charts).set({ deletedAt: now, updatedAt: now }).where(eq(charts.id, chartId)).run();
       }
     }
+    // Garments are standalone first-class records: deleting a project detaches them instead of trashing them.
+    tx.delete(projectGarments).where(eq(projectGarments.projectId, id)).run();
   });
   return { ok: true, id: row.id, deletedCharts: opts.keepCharts ? [] : chartIds };
 }
@@ -803,6 +909,65 @@ export function removeProjectPart(
   return getProject(db, projectId, ownerId);
 }
 
+export function addProjectGarment(
+  db: AppDb,
+  projectId: string,
+  garmentId: string,
+  ownerId?: string,
+  meta?: MutationMeta,
+): ProjectView {
+  const project = requireProjectRow(db, projectId, ownerId);
+  assertProjectVersion(project, meta?.expectedVersion);
+  const garment = ensureGarmentAttachable(db, garmentId, ownerId);
+  const existingLinks = getProjectGarmentRows(db, projectId);
+  const now = new Date().toISOString();
+  db.transaction((tx) => {
+    tx.insert(projectGarments)
+      .values({
+        garmentId: garment.id,
+        projectId,
+        sortOrder: existingLinks.length,
+        createdAt: now,
+      })
+      .run();
+    const res = tx.update(projects)
+      .set({ version: project.version + 1, updatedAt: now })
+      .where(and(eq(projects.id, projectId), eq(projects.version, meta!.expectedVersion!)))
+      .returning().all();
+    if (res.length === 0) assertProjectVersion(requireProjectRow(db, projectId, ownerId, true), meta?.expectedVersion);
+  });
+  return getProject(db, projectId, ownerId);
+}
+
+export function removeProjectGarment(
+  db: AppDb,
+  projectId: string,
+  garmentId: string,
+  ownerId?: string,
+  meta?: MutationMeta,
+): ProjectView {
+  const project = requireProjectRow(db, projectId, ownerId);
+  assertProjectVersion(project, meta?.expectedVersion);
+  const existing = db
+    .select()
+    .from(projectGarments)
+    .where(and(eq(projectGarments.projectId, projectId), eq(projectGarments.garmentId, garmentId)))
+    .get();
+  if (!existing) throw new NotFoundError(`Garment "${garmentId}" is not attached to project "${projectId}".`);
+  const now = new Date().toISOString();
+  db.transaction((tx) => {
+    tx.delete(projectGarments)
+      .where(and(eq(projectGarments.projectId, projectId), eq(projectGarments.garmentId, garmentId)))
+      .run();
+    const res = tx.update(projects)
+      .set({ version: project.version + 1, updatedAt: now })
+      .where(and(eq(projects.id, projectId), eq(projects.version, meta!.expectedVersion!)))
+      .returning().all();
+    if (res.length === 0) assertProjectVersion(requireProjectRow(db, projectId, ownerId, true), meta?.expectedVersion);
+  });
+  return getProject(db, projectId, ownerId);
+}
+
 export interface ProjectOpResult {
   project: ProjectView;
   applied: Array<{ chartId: string; label: string; applied: number; version: number }>;
@@ -941,6 +1106,7 @@ export interface ProjectInstructions {
     totalStitches: number;
     colorsUsed: number;
     partCount: number;
+    garmentCount: number;
     gauge: GaugeSpec | null;
   };
   parts: Array<{
@@ -949,6 +1115,7 @@ export interface ProjectInstructions {
     placement: Placement;
     instructions: Instructions;
   }>;
+  garments: ProjectGarmentView[];
 }
 
 export function getProjectInstructions(db: AppDb, id: string, ownerId?: string): ProjectInstructions {
@@ -961,6 +1128,7 @@ export function getProjectInstructions(db: AppDb, id: string, ownerId?: string):
       totalStitches: view.totalStitches,
       colorsUsed: view.colorsUsed,
       partCount: view.partCount,
+      garmentCount: view.garmentCount,
       gauge: view.gauge,
     },
     parts: view.parts.map((p) => ({
@@ -969,6 +1137,7 @@ export function getProjectInstructions(db: AppDb, id: string, ownerId?: string):
       placement: p.placement,
       instructions: generateInstructions({ ...p.chart, gauge: p.gauge ?? p.chart.gauge ?? null }),
     })),
+    garments: view.garments,
   };
 }
 
@@ -992,6 +1161,7 @@ export function projectInstructionsToMarkdown(data: ProjectInstructions): string
   out.push(`# ${escapeMarkdown(data.project.title)}`);
   out.push('');
   out.push(`**Parts:** ${data.project.partCount}  `);
+  out.push(`**Garments:** ${data.project.garmentCount}  `);
   out.push(`**Stitches / pieces:** ${data.project.totalStitches}  `);
   out.push(`**Colors used:** ${data.project.colorsUsed}`);
   if (data.project.gauge) {
@@ -1010,6 +1180,15 @@ export function projectInstructionsToMarkdown(data: ProjectInstructions): string
       `- **${escapeMarkdown(part.label)}** (\`${escapeMarkdown(part.chartId).replace(/`/g, "'")}\`) — ${part.instructions.width} × ${part.instructions.height}, ${part.instructions.totalStitches} stitches${size}`,
     );
   }
+  if (data.garments.length > 0) {
+    out.push('');
+    out.push('## Garments');
+    for (const garment of data.garments) {
+      out.push(
+        `- **${escapeMarkdown(garment.title)}** (\`${escapeMarkdown(garment.id).replace(/`/g, "'")}\`) — ${garment.garment}, ${fmtCm(garment.widthCm)} × ${fmtCm(garment.heightCm)} cm, ${garment.motifCount} motif(s)`,
+      );
+    }
+  }
   for (const part of data.parts) {
     out.push('');
     out.push('---');
@@ -1023,7 +1202,10 @@ export function projectInstructionsToMarkdown(data: ProjectInstructions): string
 
 export function projectInstructionsToText(data: ProjectInstructions): string {
   const out: string[] = [];
-  out.push(`${data.project.title} — ${data.project.partCount} parts — ${data.project.totalStitches} stitches total`);
+  out.push(`${data.project.title} — ${data.project.partCount} parts — ${data.project.garmentCount} garments — ${data.project.totalStitches} stitches total`);
+  if (data.garments.length > 0) {
+    out.push(`Garments: ${data.garments.map((g) => `${g.title} (${g.garment}, ${g.id})`).join('; ')}`);
+  }
   if (data.project.gauge) {
     out.push(`Swatch gauge: ${describeGauge(data.project.gauge)}${data.project.gauge.yarn ? ` (${data.project.gauge.yarn})` : ''}`);
   }

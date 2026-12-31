@@ -3085,7 +3085,7 @@ export function createApi(opts: ApiOptions = {}) {
           projects: all.filter((p) => set.has(p.id) || (p.parts.length > 0 && p.parts.every((part) => set.has(part.chartId)))),
         };
       },
-      { detail: { tags: ['Projects'], summary: 'List multi-part projects (newest first)' } },
+      { detail: { tags: ['Projects'], summary: 'List projects with chart parts, grouped garments, totals (newest first)' } },
     )
     .post(
       '/api/projects',
@@ -3110,21 +3110,30 @@ export function createApi(opts: ApiOptions = {}) {
             }),
           ),
           note: t.Optional(t.String()),
-          parts: t.Array(t.Any(), {
-            description:
-              'Parts (at least one). Each part: { label?, placement?: {x,y,width,height}, chartId } to attach an existing chart, ' +
-              'or inline chart data: { label?, placement?, chart?: { craft?, title?, width?, height?, palette?, cells?, rows?, symbolRows?, mapping? }, note? } ' +
-              '(inline chart fields may also be supplied directly on the part).',
-          }),
+          parts: t.Optional(
+            t.Array(t.Any(), {
+              description:
+                'Chart parts to include (optional). Each part: { label?, placement?: {x,y,width,height}, chartId } to attach an existing chart, ' +
+                'or inline chart data: { label?, placement?, chart?: { craft?, title?, width?, height?, palette?, cells?, rows?, symbolRows?, mapping? }, note? } ' +
+                '(inline chart fields may also be supplied directly on the part).',
+            }),
+          ),
+          garmentIds: t.Optional(
+            t.Array(t.String({ maxLength: 80 }), {
+              maxItems: 100,
+              description: 'Existing standalone garment ids to group into this project.',
+            }),
+          ),
         }),
         detail: {
           tags: ['Projects'],
-          summary: 'Create a multi-part project (parts keep their own grids, palettes & versions)',
+          summary: 'Create a project (group chart parts and/or standalone garments)',
           description: [
-            'A project groups charts ("parts") that belong to one piece — e.g. a cap body (50×56) and a cuff (80×28) with different stitch gauges.',
-            'Each part is a normal chart row (own grid, palette, cells, versions and REST/MCP tools) plus a placement box `{x,y,width,height}` in shared project/source pixels.',
-            'Parts can be created inline (same fields as POST /api/charts) or attached by `chartId`. Attaching a chart that already belongs to another project is rejected.',
-            'All parts and the project are created atomically in one transaction. Edit parts individually via `/api/charts/{partId}/ops`, or together via `POST /api/projects/{id}/ops` and render the composite with `GET /api/projects/{id}/render`.',
+            'A project groups charts ("parts") and/or standalone Garment Studio projects that belong to one piece — e.g. a cap body (50×56) and a cuff (80×28), or a sweater with its companion charts.',
+            'Each chart part is a normal chart row (own grid, palette, cells, versions and REST/MCP tools) plus a placement box `{x,y,width,height}` in shared project/source pixels.',
+            'Parts can be created inline (same fields as POST /api/charts) or attached by `chartId`; existing garments can be grouped by `garmentIds`. A chart or garment can belong to only one project.',
+            'A project can start empty (`parts: []` / omitted `parts`) and have charts or garments attached later. All supplied items and the project are created atomically in one transaction.',
+            'Edit parts individually via `/api/charts/{partId}/ops`, together via `POST /api/projects/{id}/ops`, attach/detach charts or garments via `/api/projects/{id}/parts` and `/api/projects/{id}/garments`, and render the composite with `GET /api/projects/{id}/render`.',
           ].join('\n'),
         },
       },
@@ -3138,7 +3147,7 @@ export function createApi(opts: ApiOptions = {}) {
           return handleError(set, err);
         }
       },
-      { params: t.Object({ id: t.String() }), detail: { tags: ['Projects'], summary: 'Get a project with all parts (placement + full charts + totals)' } },
+      { params: t.Object({ id: t.String() }), detail: { tags: ['Projects'], summary: 'Get a project with all chart parts and grouped garments' } },
     )
     .patch(
       '/api/projects/:id',
@@ -3265,6 +3274,49 @@ export function createApi(opts: ApiOptions = {}) {
           expectedVersion: t.Optional(t.String()),
         }),
         detail: { tags: ['Projects'], summary: 'Remove a part from a project (detaches the chart by default; requires expectedVersion / If-Match)' },
+      },
+    )
+    .post(
+      '/api/projects/:id/garments',
+      ({ params, body, request, query, set, authCtx }) => {
+        try {
+          const meta = resolveActorMeta(request, authCtx, body as { expectedVersion?: number; actor?: string; source?: string }, query);
+          return projects.addProjectGarment(db, params.id, body.garmentId, ownerOf(authCtx), meta);
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        query: t.Object({ expectedVersion: t.Optional(t.String()) }),
+        body: t.Object({
+          garmentId: t.String({ minLength: 1, description: 'Existing standalone garment id to attach to this project' }),
+          expectedVersion: t.Optional(t.Integer({ minimum: 1 })),
+        }),
+        detail: {
+          tags: ['Projects'],
+          summary: 'Attach an existing garment to a project (requires expectedVersion / If-Match)',
+          description: 'A garment can belong to only one project. Detach it first from its current project before attaching it elsewhere.',
+        },
+      },
+    )
+    .delete(
+      '/api/projects/:id/garments/:garmentId',
+      ({ params, query, request, set, authCtx }) => {
+        try {
+          const meta = resolveActorMeta(request, authCtx, undefined, query);
+          return projects.removeProjectGarment(db, params.id, params.garmentId, ownerOf(authCtx), meta);
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String(), garmentId: t.String() }),
+        query: t.Object({ expectedVersion: t.Optional(t.String()) }),
+        detail: {
+          tags: ['Projects'],
+          summary: 'Detach a garment from a project without deleting it (requires expectedVersion / If-Match)',
+        },
       },
     )
     .post(

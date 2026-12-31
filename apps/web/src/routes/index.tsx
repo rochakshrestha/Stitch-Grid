@@ -25,6 +25,7 @@ import { DevicePairDialog } from '@/components/DevicePairDialog';
 import type { CreateChartMode } from '@/components/CreateChartPanel';
 import { ChartCard } from '@/components/ChartCard';
 import { ProjectCard } from '@/components/ProjectCard';
+import { ProjectGroupDialog, type ProjectGroupSelection } from '@/components/ProjectGroupDialog';
 import { api, garmentRenderUrl } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { CRAFT_META, cn } from '@/lib/utils';
@@ -80,6 +81,7 @@ function HomePage() {
   const [chartSort, setChartSort] = useState<'recent' | 'name' | 'stitches' | 'size'>('recent');
   const [createMode, setCreateMode] = useState<CreateChartMode>('blank');
   const [newGarmentModalOpen, setNewGarmentModalOpen] = useState(false);
+  const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
   const [confirmDeleteGarmentId, setConfirmDeleteGarmentId] = useState<string | null>(null);
   const closeMobileNav = () => setMobileNavOpen(false);
 
@@ -109,6 +111,20 @@ function HomePage() {
       setNewGarmentModalOpen(false);
       void queryClient.invalidateQueries({ queryKey: ['garments'] });
       void navigate({ to: '/garments/$garmentId', params: { garmentId: created.id } });
+    },
+  });
+
+  const createProjectMut = useMutation({
+    mutationFn: (selection: ProjectGroupSelection) =>
+      api.createProject({
+        title: selection.title || undefined,
+        parts: selection.chartIds.map((chartId) => ({ chartId })),
+        garmentIds: selection.garmentIds,
+      }),
+    onSuccess: (created) => {
+      setNewProjectModalOpen(false);
+      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+      void navigate({ to: '/projects/$projectId', params: { projectId: created.id } });
     },
   });
 
@@ -159,6 +175,12 @@ function HomePage() {
   const openNewGarmentModal = () => {
     closeMobileNav();
     setNewGarmentModalOpen(true);
+  };
+
+  const openNewProjectModal = () => {
+    closeMobileNav();
+    createProjectMut.reset();
+    setNewProjectModalOpen(true);
   };
 
   const jumpToNewChart = () => {
@@ -227,6 +249,19 @@ function HomePage() {
     </div>
   );
 
+  const newProjectDialog = (
+    <ProjectGroupDialog
+      open={newProjectModalOpen}
+      onClose={() => setNewProjectModalOpen(false)}
+      charts={charts}
+      garments={garments}
+      projects={projects}
+      pending={createProjectMut.isPending}
+      error={createProjectMut.isError ? (createProjectMut.error as Error)?.message || 'Could not create project.' : null}
+      onCreate={(selection) => createProjectMut.mutate(selection)}
+    />
+  );
+
   // Segregated Homepage view when opened via /?view=home
   if (view === 'home') {
     return (
@@ -251,6 +286,7 @@ function HomePage() {
           />
         </Suspense>
         {newGarmentModal}
+        {newProjectDialog}
       </>
     );
   }
@@ -404,6 +440,7 @@ function HomePage() {
 
       <DevicePairDialog open={Boolean(pairCode)} code={pairCode} onClose={closePairDialog} />
       {newGarmentModal}
+      {newProjectDialog}
 
       <main>
         {/* Focused Workspace Header */}
@@ -664,7 +701,7 @@ function HomePage() {
         <section id="projects" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-12 sm:scroll-mt-20 sm:px-5 sm:pb-14">
           <div className="mb-5 flex flex-wrap items-end justify-between gap-3 sm:mb-6">
             <div>
-              <div className="text-[11px] font-semibold tracking-[0.12em] text-coral uppercase">Multi-part studio</div>
+              <div className="text-[11px] font-semibold tracking-[0.12em] text-coral uppercase">Group your work</div>
               <h2 className="mt-1 flex items-center gap-3 font-display text-3xl font-semibold tracking-tight sm:text-4xl">
                 Your projects
                 {projects.length > 0 && (
@@ -672,9 +709,16 @@ function HomePage() {
                 )}
               </h2>
             </div>
-            <p className="max-w-md text-sm leading-relaxed text-ink-soft">
-              Mockups with different stitch gauges live as one project with separate, editable charts on a composite canvas.
-            </p>
+            <div className="flex flex-col items-start gap-2.5 sm:items-end">
+              <p className="max-w-md text-sm leading-relaxed text-ink-soft">
+                Group charts and garments into projects — from multi-gauge mockups to a whole outfit or collection — with separate, editable
+                charts on a composite canvas.
+              </p>
+              <button type="button" onClick={openNewProjectModal} className="btn btn-primary px-4 py-2.5 text-[13px]">
+                <Plus className="h-4 w-4" strokeWidth={2.5} />
+                New project
+              </button>
+            </div>
           </div>
 
           {projectsQuery.isLoading ? (
@@ -694,13 +738,20 @@ function HomePage() {
                 <div>
                   <h3 className="font-display text-xl font-semibold">No projects yet</h3>
                   <p className="mt-0.5 max-w-xl text-sm leading-relaxed text-ink-soft">
-                    Choose <strong className="font-semibold text-ink">Multi-part import</strong> above, upload a mockup, and review the proposed crop boxes and grids.
+                    Create a project to group existing charts and/or garments, or choose{' '}
+                    <strong className="font-semibold text-ink">Multi-part import</strong> above to split a mockup into a composite project.
                   </p>
                 </div>
               </div>
-              <a href="#new" className="btn btn-primary shrink-0 px-4 py-2.5 text-[13px]">
-                Import a multi-part mockup
-              </a>
+              <div className="flex shrink-0 flex-wrap items-center justify-center gap-2">
+                <button type="button" onClick={openNewProjectModal} className="btn btn-primary px-4 py-2.5 text-[13px]">
+                  <Plus className="h-4 w-4" strokeWidth={2.5} />
+                  New project
+                </button>
+                <a href="#new" className="btn btn-outline px-4 py-2.5 text-[13px]">
+                  Import a mockup
+                </a>
+              </div>
             </div>
           ) : (
             <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
