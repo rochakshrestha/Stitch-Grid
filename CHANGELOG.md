@@ -7,6 +7,18 @@ All notable changes to StitchGrid are documented in this file. The format is bas
 
 ### Added
 
+- **Layer groups & selected-layer canvas highlight** — layers can now be organized into named
+  folders (`layerGroups: [{ id, name }]` + `layer.groupId`). New core ops `layerGroupCreate`,
+  `layerGroupRename`, `layerGroupAssign`, `layerGroupUnassign` and `layerGroupRemove` keep grouped
+  layers contiguous in the stack (existing reorder rejects splitting a group), `layerAdd` accepts an
+  optional `groupId` to insert a blank layer into a group, and `layerDuplicate` preserves group
+  membership. Groups persist through `charts.layer_groups`, snapshots/undo/redo and
+  `PUT /api/charts/:id/state`, and empty groups are pruned. The editor’s Layers panel renders
+  collapsible group folders with inline rename, group visibility/lock toggles and ungroup, plus a
+  per-layer group menu (new group, group with layer below, move to existing group, remove from
+  group). Selecting an individual layer highlights its coloured squares on the canvas (teal tint /
+  outline with other squares dimmed); selecting a group highlights all visible member layers
+  (lilac) and shows the active group in the status bar.
 - **Double / halve a selection in place** — new `scaleRegion` core op scales a rectangular section
   inside the chart: `factor: 2` turns every stitch into a 2×2 block; `factor: 0.5` samples each 2×2
   block back to one stitch. In-place mode grows/shifts the canvas for doubling or clears leftover

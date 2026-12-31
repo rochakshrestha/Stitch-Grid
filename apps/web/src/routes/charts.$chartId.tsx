@@ -122,6 +122,7 @@ import { RepeatSplitDialog } from '@/components/editor/RepeatSplitDialog';
 import { EditorViewMenu } from '@/components/editor/EditorViewMenu';
 import { SpringPopover } from '@/components/SpringPopover';
 import { loadEditorViewOptions, saveEditorViewOptions, type EditorViewOptions } from '@/lib/editor-view';
+import { buildLayerHighlight } from '@/lib/layer-highlight';
 import { formatFinishedSize } from '@/lib/gauge';
 import { KnitPreviewModal } from '@/components/editor/KnitPreviewModal';
 import { TabletPreviewWorkspace } from '@/components/editor/TabletPreviewWorkspace';
@@ -308,6 +309,7 @@ function EditorPage() {
   const [doc, setDoc] = useState<ChartRecord | null>(null);
   const docRef = useRef<ChartRecord | null>(null);
   const [activeLayerId, setActiveLayerId] = useState('');
+  const [selectedLayerGroupId, setSelectedLayerGroupId] = useState<string | null>(null);
   const [selectedColorId, setSelectedColorId] = useState('');
   const [showSymbols, setShowSymbols] = useState(false);
   const [viewOptions, setViewOptions] = useState<EditorViewOptions>(() => loadEditorViewOptions());
@@ -787,6 +789,7 @@ function EditorPage() {
     setDoc(data);
     setActiveLayerId(resolvedLayers.activeLayerId);
     activeLayerIdRef.current = resolvedLayers.activeLayerId;
+    setSelectedLayerGroupId(null);
     setTitleInput(data.title);
     setSelectedColorId((cur) => (data.palette.some((c) => c.id === cur) ? cur : (data.palette[0]?.id ?? '')));
     setShowSymbols(CRAFTS[data.craft].showSymbols);
@@ -2169,6 +2172,7 @@ function EditorPage() {
       if (!resolved.layers.some((l) => l.id === id)) return;
       activeLayerIdRef.current = id;
       setActiveLayerId(id);
+      setSelectedLayerGroupId(null);
       setPasteMode(false);
       setPasteNewLayer(false);
       applyDoc({ ...cur, activeLayerId: id });
@@ -2184,6 +2188,30 @@ function EditorPage() {
       });
     },
     [applyDoc],
+  );
+
+  /** Select a layer group for canvas highlighting; also activates its top member when needed. */
+  const selectLayerGroup = useCallback(
+    (groupId: string) => {
+      const cur = docRef.current;
+      if (!cur) return;
+      const resolved = resolveChartLayers(cur);
+      const group = resolved.layerGroups.find((g) => g.id === groupId);
+      if (!group) return;
+      const members = resolved.layers.filter((l) => l.groupId === groupId);
+      if (members.length === 0) return;
+      const activeIsMember = members.some((l) => l.id === activeLayerIdRef.current);
+      setSelectedLayerGroupId(groupId);
+      if (!activeIsMember) {
+        const topMember = members[members.length - 1]!;
+        selectLayer(topMember.id);
+        setSelectedLayerGroupId(groupId);
+      } else {
+        setPasteMode(false);
+        setPasteNewLayer(false);
+      }
+    },
+    [selectLayer],
   );
 
   /** Move the selected stitches from the active layer onto a brand-new layer above it. */
@@ -2395,6 +2423,7 @@ function EditorPage() {
       const resolved = resolveChartLayers(chart);
       activeLayerIdRef.current = resolved.activeLayerId;
       setActiveLayerId(resolved.activeLayerId);
+      setSelectedLayerGroupId(null);
       applyDoc(chart);
       setTitleInput(chart.title);
       setSelectedColorId((cur) => (chart.palette.some((c) => c.id === cur) ? cur : (chart.palette[0]?.id ?? '')));
@@ -2875,6 +2904,10 @@ function EditorPage() {
   useHotkey('Escape', () => setNewChartOpen(false), { enabled: newChartOpen });
 
   const stats = useMemo(() => (doc ? computeStats(doc) : null), [doc]);
+  const layerHighlight = useMemo(
+    () => (doc ? buildLayerHighlight(doc, activeLayerId, selectedLayerGroupId) : null),
+    [doc, activeLayerId, selectedLayerGroupId],
+  );
 
   /* --------------------------------- Render --------------------------------- */
 
@@ -2945,6 +2978,13 @@ function EditorPage() {
     : resolvedLayers.activeLayerId;
   activeLayerIdRef.current = visibleActiveLayerId;
   const activeLayer = resolvedLayers.layers.find((l) => l.id === visibleActiveLayerId) ?? resolvedLayers.layers[resolvedLayers.layers.length - 1]!;
+  const visibleSelectedGroupId =
+    selectedLayerGroupId && resolvedLayers.layerGroups.some((g) => g.id === selectedLayerGroupId)
+      ? selectedLayerGroupId
+      : null;
+  const selectedGroup = visibleSelectedGroupId
+    ? (resolvedLayers.layerGroups.find((g) => g.id === visibleSelectedGroupId) ?? null)
+    : null;
   const repeatHintDetection =
     repeatAuto && repeatDialogOpen === false && repeatAuto.layerId === visibleActiveLayerId &&
     repeatAuto.match &&
@@ -4524,6 +4564,7 @@ function EditorPage() {
               }}
               gestureActive={pinching}
               repeatPreview={repeatDialogOpen ? (repeatReview?.match ?? null) : null}
+              layerHighlight={layerHighlight}
             />
           </div>
 
@@ -4769,7 +4810,9 @@ function EditorPage() {
               <LayersPanel
                 doc={doc}
                 activeLayerId={visibleActiveLayerId}
+                selectedGroupId={visibleSelectedGroupId}
                 onSelectLayer={selectLayer}
+                onSelectGroup={selectLayerGroup}
                 onOps={applyOpsAndSave}
                 embedded
                 hasSelection={Boolean(rectSel || cellsSel)}
@@ -4862,6 +4905,18 @@ function EditorPage() {
                   : symmetry.horizontal
                     ? 'Mirror L↔R'
                     : 'Mirror T↕B'}
+              </span>
+              <span className="text-ink-soft/40">·</span>
+            </>
+          )}
+          {selectedGroup && (
+            <>
+              <span
+                className="inline-flex items-center gap-1 rounded-md bg-[#ece7f8] px-1.5 py-0.5 font-bold text-[#5b478f]"
+                title={`Selected group: ${selectedGroup.name} — ${layerHighlight?.count ?? 0} highlighted ${layerHighlight?.count === 1 ? 'square' : 'squares'}`}
+              >
+                <Layers className="h-2.5 w-2.5" />
+                <span className="max-w-[120px] truncate">{selectedGroup.name}</span>
               </span>
               <span className="text-ink-soft/40">·</span>
             </>

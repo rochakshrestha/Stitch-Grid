@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { cn } from '@/lib/utils';
 
 interface SpringPopoverProps {
@@ -8,6 +8,8 @@ interface SpringPopoverProps {
   placement?: 'up' | 'down';
   /** Extra classes for the floating panel container (positioning, width, border, bg, padding). */
   className?: string;
+  /** Optional inline positioning styles for fixed-coordinate popovers. */
+  style?: CSSProperties;
   /** Optional ARIA role for the panel (e.g. 'menu'). */
   role?: string;
   /** Optional ARIA label for the panel. */
@@ -26,6 +28,7 @@ export function SpringPopover({
   onClose,
   placement = 'up',
   className,
+  style,
   role,
   'aria-label': ariaLabel,
   children,
@@ -73,6 +76,7 @@ export function SpringPopover({
       <div
         role={role}
         aria-label={ariaLabel}
+        style={style}
         data-state={shown ? 'open' : 'closed'}
         className={cn(
           'spring-popover z-40 transition-[transform,opacity] will-change-[transform,opacity] motion-reduce:transition-none',

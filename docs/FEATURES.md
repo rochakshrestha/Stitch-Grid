@@ -13,7 +13,7 @@ This page documents every feature added in the recent editor, palette, layering,
 | **Canvas context menu** | Right-click any cell or active selection for viewport-clamped, shortcut-annotated actions. |
 | **Selection → new layer** | **Move** or **Copy** selected stitches straight onto a new layer from the selection bar, right-click menu, or Layers panel. |
 | **Palette & color cleanup** | Inline edit popover (name, hex, symbol), Replace / Merge & drop, Swap across all layers, Merge near-duplicate shades, and one-click Remove unused colors. |
-| **Layer management** | Inline rename, up/down reordering, per-layer stitch counts, **Merge down**, and **Flatten all / visible** layers. |
+| **Layer management** | Inline rename, up/down reordering, per-layer stitch counts, **layer groups**, **Merge down**, **Flatten all / visible** layers, and canvas highlighting for the selected layer or group. |
 | **Mirror symmetry drawing** | Live L↔R, T↕B, and 4-way symmetry across Draw, Erase, Fill, Line, and Rectangle with dashed center axes and ghost previews. |
 | **Row & column guide** | Subtle hover crosshair band and highlighted gutter row/column numbers (toggleable in View options). |
 | **Mobile & tablet polish** | Tablet palette rail (`sm+`), responsive rAF-batched touch drawing, one-finger **Pan** mode, always-visible active tool & gesture hint strip, 36px mobile palette swatches, details drawer backdrop, and overflow menu. |
@@ -152,6 +152,8 @@ Click the **active swatch** again (or click any swatch's pencil button) to open 
 
 Located in the **Layers** section of the Chart details panel:
 
+- **Layer groups:** Click the folder icon on any layer to create a group, move it to an existing group, or remove it from its group. Group folders can be renamed inline, collapsed/expanded, hidden/shown, locked/unlocked, or ungrouped while keeping their layers; grouped layers stay contiguous in the stack.
+- **Canvas highlight on selection:** Selecting an individual layer highlights its coloured squares on the canvas (teal outline + tint, other squares dimmed). Clicking a group header highlights every visible member layer in the group (lilac outline + tint) and shows the selected group in the status bar.
 - **Inline rename:** Double-click a layer name or click its pencil button. Press `Enter` or blur to save (`layerRename`), `Esc` to cancel.
 - **Up / down reordering:** `ChevronUp` and `ChevronDown` controls reorder layers visually (top row = front-most layer).
 - **Per-layer stitch counts:** Displays the stitch count next to each layer name (or `empty` when 0).

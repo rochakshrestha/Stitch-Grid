@@ -1,11 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import {
   ArrowDownToLine,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Copy,
   Eye,
   EyeOff,
+  Folder,
+  FolderInput,
+  FolderMinus,
+  FolderPlus,
   Layers,
   Layers2,
   Lock,
@@ -18,12 +23,14 @@ import {
 } from 'lucide-react';
 import {
   flattenLayers,
+  generateLayerGroupId,
   generateLayerId,
   resolveChartLayers,
   type ChartLayer,
   type ChartOp,
   type ChartRecord,
 } from '@stitchgrid/core';
+import { SpringPopover } from '@/components/SpringPopover';
 import { cn } from '@/lib/utils';
 
 function countLayerStitches(layer: ChartLayer): number {
@@ -39,7 +46,9 @@ function countLayerStitches(layer: ChartLayer): number {
 export function LayersPanel({
   doc,
   activeLayerId,
+  selectedGroupId = null,
   onSelectLayer,
+  onSelectGroup,
   onOps,
   embedded = false,
   hasSelection = false,
@@ -51,7 +60,9 @@ export function LayersPanel({
 }: {
   doc: ChartRecord;
   activeLayerId: string;
+  selectedGroupId?: string | null;
   onSelectLayer: (id: string) => void;
+  onSelectGroup?: (id: string) => void;
   onOps: (ops: ChartOp[], note: string) => void;
   embedded?: boolean;
   hasSelection?: boolean;
@@ -61,7 +72,7 @@ export function LayersPanel({
   onFindRepeats?: () => void;
   onNotify?: (text: string, kind?: 'info' | 'success' | 'error') => void;
 }) {
-  const { layers } = resolveChartLayers(doc);
+  const { layers, layerGroups } = resolveChartLayers(doc);
   // Display top-most layer first (layers[layers.length - 1] is drawn on top).
   const display = [...layers].reverse();
 
@@ -76,6 +87,15 @@ export function LayersPanel({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
+  const [groupDraftName, setGroupDraftName] = useState('');
+  const groupInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
+  const [groupMenu, setGroupMenu] = useState<
+    { layerId: string; left: number; top?: number; bottom?: number; up: boolean } | null
+  >(null);
 
   useEffect(() => {
     if (!editingId) return;
@@ -92,6 +112,21 @@ export function LayersPanel({
     }
   }, [editingId, layers]);
 
+  useEffect(() => {
+    if (!editingGroupId) return;
+    const el = groupInputRef.current;
+    if (el) {
+      el.focus();
+      el.select();
+    }
+  }, [editingGroupId]);
+
+  useEffect(() => {
+    if (editingGroupId && !layerGroups.some((g) => g.id === editingGroupId)) {
+      setEditingGroupId(null);
+    }
+  }, [editingGroupId, layerGroups]);
+
   const startRename = (id: string, currentName: string) => {
     setEditingId(id);
     setDraftName(currentName);
@@ -107,6 +142,46 @@ export function LayersPanel({
   const cancelRename = () => {
     setEditingId(null);
     setDraftName('');
+  };
+
+  const startGroupRename = (id: string, currentName: string) => {
+    setEditingGroupId(id);
+    setGroupDraftName(currentName);
+  };
+
+  const commitGroupRename = (id: string, originalName: string) => {
+    const clean = groupDraftName.trim().slice(0, 60);
+    setEditingGroupId(null);
+    if (!clean || clean === originalName) return;
+    onOps([{ type: 'layerGroupRename', id, name: clean }], `Rename group to ${clean}`);
+  };
+
+  const cancelGroupRename = () => {
+    setEditingGroupId(null);
+    setGroupDraftName('');
+  };
+
+  const toggleGroupCollapsed = (id: string) => {
+    setCollapsedGroups((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const openGroupMenu = (layerId: string, e: ReactMouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const width = 208;
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+    const up = rect.bottom + 240 > window.innerHeight;
+    setGroupMenu({
+      layerId,
+      left,
+      up,
+      ...(up ? { bottom: window.innerHeight - rect.top + 4 } : { top: rect.bottom + 4 }),
+    });
   };
 
   const handleMergeDown = (layer: ChartLayer, actualIndex: number) => {
@@ -168,6 +243,221 @@ export function LayersPanel({
     );
   };
 
+  // Build top-to-bottom panel items: group folders sit at the position of their topmost member.
+  type PanelItem =
+    | { kind: 'layer'; layer: ChartLayer }
+    | { kind: 'group'; group: { id: string; name: string }; members: ChartLayer[] };
+  const items: PanelItem[] = [];
+  const emittedGroups = new Set<string>();
+  for (const layer of display) {
+    if (layer.groupId) {
+      const group = layerGroups.find((g) => g.id === layer.groupId);
+      if (group) {
+        if (!emittedGroups.has(group.id)) {
+          emittedGroups.add(group.id);
+          items.push({
+            kind: 'group',
+            group,
+            members: display.filter((l) => l.groupId === group.id),
+          });
+        }
+        continue;
+      }
+    }
+    items.push({ kind: 'layer', layer });
+  }
+
+  const renderLayerRow = (layer: ChartLayer) => {
+    const active = layer.id === activeLayerId;
+    const actualIndex = layers.findIndex((l) => l.id === layer.id);
+    const isTop = actualIndex >= layers.length - 1;
+    const isBottom = actualIndex <= 0;
+    const nextLayer = actualIndex >= 0 ? layers[actualIndex + 1] : undefined;
+    const prevLayer = actualIndex > 0 ? layers[actualIndex - 1] : undefined;
+    const sameGroup = (a: ChartLayer | undefined, b: ChartLayer) => Boolean(a) && (a!.groupId ?? null) === (b.groupId ?? null);
+    const canMoveUp = !isTop && sameGroup(nextLayer, layer);
+    const canMoveDown = !isBottom && sameGroup(prevLayer, layer);
+    const isEditing = editingId === layer.id;
+    const count = stitchCounts.get(layer.id) ?? 0;
+
+    return (
+      <div
+        key={layer.id}
+        className={cn(
+          'group flex items-center gap-1 rounded-lg border px-1.5 py-1 text-xs transition',
+          active ? 'border-ink bg-white shadow-xs' : 'border-line bg-paper/60 hover:bg-white/70',
+          layer.groupId && !active && 'bg-white/50',
+        )}
+      >
+        {/* Up / down reorder buttons (kept inside group boundaries when grouped) */}
+        {layers.length > 1 && (
+          <div className="flex shrink-0 flex-col">
+            <button
+              type="button"
+              disabled={!canMoveUp}
+              onClick={() =>
+                onOps(
+                  [{ type: 'layerReorder', id: layer.id, toIndex: actualIndex + 1 }],
+                  `Move ${layer.name} up`,
+                )
+              }
+              title={
+                isTop
+                  ? 'Already the top layer'
+                  : canMoveUp
+                    ? 'Move layer up (in front)'
+                    : 'Ungroup the layer before moving it past its group'
+              }
+              aria-label={`Move ${layer.name} up`}
+              className="flex h-3.5 w-4 items-center justify-center rounded text-ink-soft/70 transition hover:bg-ink/8 hover:text-ink cursor-pointer disabled:cursor-not-allowed disabled:opacity-20"
+            >
+              <ChevronUp className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              disabled={!canMoveDown}
+              onClick={() =>
+                onOps(
+                  [{ type: 'layerReorder', id: layer.id, toIndex: actualIndex - 1 }],
+                  `Move ${layer.name} down`,
+                )
+              }
+              title={
+                isBottom
+                  ? 'Already the bottom layer'
+                  : canMoveDown
+                    ? 'Move layer down (behind)'
+                    : 'Ungroup the layer before moving it past its group'
+              }
+              aria-label={`Move ${layer.name} down`}
+              className="flex h-3.5 w-4 items-center justify-center rounded text-ink-soft/70 transition hover:bg-ink/8 hover:text-ink cursor-pointer disabled:cursor-not-allowed disabled:opacity-20"
+            >
+              <ChevronDown className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+
+        <button
+          type="button"
+          onClick={() => onOps([{ type: 'layerUpdate', id: layer.id, visible: !layer.visible }], 'Toggle layer visibility')}
+          className="shrink-0 rounded p-0.5 text-ink-soft hover:bg-ink/6 hover:text-ink cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+          title={layer.visible ? 'Hide layer' : 'Show layer'}
+          aria-label={layer.visible ? `Hide ${layer.name}` : `Show ${layer.name}`}
+        >
+          {layer.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5 opacity-50" />}
+        </button>
+
+        {isEditing ? (
+          <input
+            ref={inputRef}
+            value={draftName}
+            maxLength={60}
+            onChange={(e) => setDraftName(e.target.value)}
+            onBlur={() => commitRename(layer.id, layer.name)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitRename(layer.id, layer.name);
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                cancelRename();
+              }
+            }}
+            aria-label="Layer name"
+            className="min-w-0 flex-1 rounded-md border border-teal/50 bg-cream px-1.5 py-0.5 text-xs font-medium text-ink outline-none focus:ring-2 focus:ring-teal/25"
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={() => onSelectLayer(layer.id)}
+            onDoubleClick={() => startRename(layer.id, layer.name)}
+            title={`${layer.name} · ${count} ${count === 1 ? 'stitch' : 'stitches'} · double-click to rename`}
+            className="flex min-w-0 flex-1 items-baseline gap-1.5 rounded px-0.5 py-0.5 text-left cursor-pointer"
+          >
+            <span className="truncate font-medium text-ink">{layer.name}</span>
+            <span className={cn('shrink-0 text-[10px] font-medium tabular-nums', count === 0 ? 'text-ink-soft/45' : 'text-ink-soft/75')}>
+              {count === 0 ? 'empty' : count}
+            </span>
+          </button>
+        )}
+
+        {!isEditing && (
+          <button
+            type="button"
+            onClick={() => startRename(layer.id, layer.name)}
+            className="shrink-0 rounded p-0.5 text-ink-soft/60 opacity-100 transition hover:bg-ink/6 hover:text-ink sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+            title={`Rename ${layer.name}`}
+            aria-label={`Rename ${layer.name}`}
+          >
+            <Pencil className="h-3 w-3" />
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={(e) => openGroupMenu(layer.id, e)}
+          className={cn(
+            'shrink-0 rounded p-0.5 transition hover:bg-[#ece7f8] hover:text-[#5b478f] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40',
+            layer.groupId ? 'text-[#6d59b0]' : 'text-ink-soft/60',
+          )}
+          title={layer.groupId ? `Layer is in ${layerGroups.find((g) => g.id === layer.groupId)?.name ?? 'a group'} — move or ungroup` : 'Group this layer'}
+          aria-label={`Layer group options for ${layer.name}`}
+          aria-haspopup="menu"
+          aria-expanded={groupMenu?.layerId === layer.id}
+        >
+          {layer.groupId ? <FolderInput className="h-3 w-3" /> : <FolderPlus className="h-3 w-3" />}
+        </button>
+
+        {!isBottom && (
+          <button
+            type="button"
+            onClick={() => handleMergeDown(layer, actualIndex)}
+            className="shrink-0 rounded p-0.5 text-ink-soft/70 transition hover:bg-teal-soft hover:text-teal-dark cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+            title={`Merge ${layer.name} down into ${layers[actualIndex - 1]!.name}`}
+            aria-label={`Merge ${layer.name} down`}
+          >
+            <ArrowDownToLine className="h-3 w-3" />
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => onOps([{ type: 'layerUpdate', id: layer.id, locked: !layer.locked }], 'Toggle layer lock')}
+          className="shrink-0 rounded p-0.5 text-ink-soft hover:bg-ink/6 hover:text-ink cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+          title={layer.locked ? 'Unlock layer' : 'Lock layer'}
+          aria-label={layer.locked ? `Unlock ${layer.name}` : `Lock ${layer.name}`}
+        >
+          {layer.locked ? <Lock className="h-3 w-3 text-coral" /> : <Unlock className="h-3 w-3 opacity-50" />}
+        </button>
+        <button
+          type="button"
+          onClick={() => onOps([{ type: 'layerDuplicate', id: layer.id }], 'Duplicate layer')}
+          className="shrink-0 rounded p-0.5 text-ink-soft hover:bg-ink/6 hover:text-ink cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+          title="Duplicate layer"
+          aria-label={`Duplicate ${layer.name}`}
+        >
+          <Copy className="h-3 w-3" />
+        </button>
+        {layers.length > 1 && (
+          <button
+            type="button"
+            onClick={() => onOps([{ type: 'layerRemove', id: layer.id }], 'Delete layer')}
+            className="shrink-0 rounded p-0.5 text-ink-soft hover:bg-coral-soft hover:text-coral-dark cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+            title="Delete layer"
+            aria-label={`Delete ${layer.name}`}
+          >
+            <Trash2 className="h-3 w-3" />
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const menuLayer = groupMenu ? layers.find((l) => l.id === groupMenu.layerId) : undefined;
+  const menuLayerIndex = menuLayer ? layers.findIndex((l) => l.id === menuLayer.id) : -1;
+  const menuBelow = menuLayer && menuLayerIndex > 0 ? layers[menuLayerIndex - 1] : undefined;
+
   return (
     <div className={embedded ? 'space-y-2 p-2.5' : 'card space-y-2 p-3'}>
       <button
@@ -221,155 +511,129 @@ export function LayersPanel({
       )}
 
       <div className="space-y-1">
-        {display.map((layer) => {
-          const active = layer.id === activeLayerId;
-          const actualIndex = layers.findIndex((l) => l.id === layer.id);
-          const isTop = actualIndex >= layers.length - 1;
-          const isBottom = actualIndex <= 0;
-          const isEditing = editingId === layer.id;
-          const count = stitchCounts.get(layer.id) ?? 0;
-
+        {items.map((item) => {
+          if (item.kind === 'layer') return renderLayerRow(item.layer);
+          const { group, members } = item;
+          const selected = selectedGroupId === group.id;
+          const collapsed = collapsedGroups.has(group.id);
+          const total = members.reduce((sum, l) => sum + (stitchCounts.get(l.id) ?? 0), 0);
+          const allVisible = members.every((l) => l.visible);
+          const allLocked = members.every((l) => l.locked);
+          const isEditing = editingGroupId === group.id;
           return (
-            <div
-              key={layer.id}
-              className={cn(
-                'group flex items-center gap-1 rounded-lg border px-1.5 py-1 text-xs transition',
-                active ? 'border-ink bg-white shadow-xs' : 'border-line bg-paper/60 hover:bg-white/70',
-              )}
-            >
-              {/* Up / down reorder buttons */}
-              {layers.length > 1 && (
-                <div className="flex shrink-0 flex-col">
+            <div key={`group-${group.id}`} className="space-y-1">
+              <div
+                className={cn(
+                  'group flex items-center gap-1 rounded-lg border px-1.5 py-1 text-xs transition',
+                  selected
+                    ? 'border-[#6d59b0] bg-[#ece7f8] shadow-xs'
+                    : 'border-line bg-paper/85 hover:bg-white/80',
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => toggleGroupCollapsed(group.id)}
+                  aria-label={collapsed ? `Expand group ${group.name}` : `Collapse group ${group.name}`}
+                  aria-expanded={!collapsed}
+                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-ink-soft/75 transition hover:bg-ink/8 hover:text-ink cursor-pointer"
+                >
+                  {collapsed ? <ChevronRight className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                </button>
+                <Folder className="h-3.5 w-3.5 shrink-0 text-[#6d59b0]" />
+
+                {isEditing ? (
+                  <input
+                    ref={groupInputRef}
+                    value={groupDraftName}
+                    maxLength={60}
+                    onChange={(e) => setGroupDraftName(e.target.value)}
+                    onBlur={() => commitGroupRename(group.id, group.name)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitGroupRename(group.id, group.name);
+                      } else if (e.key === 'Escape') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        cancelGroupRename();
+                      }
+                    }}
+                    aria-label="Group name"
+                    className="min-w-0 flex-1 rounded-md border border-[#6d59b0]/50 bg-cream px-1.5 py-0.5 text-xs font-medium text-ink outline-none focus:ring-2 focus:ring-[#6d59b0]/20"
+                  />
+                ) : (
                   <button
                     type="button"
-                    disabled={isTop}
-                    onClick={() =>
-                      onOps(
-                        [{ type: 'layerReorder', id: layer.id, toIndex: actualIndex + 1 }],
-                        `Move ${layer.name} up`,
-                      )
-                    }
-                    title="Move layer up (in front)"
-                    aria-label={`Move ${layer.name} up`}
-                    className="flex h-3.5 w-4 items-center justify-center rounded text-ink-soft/70 transition hover:bg-ink/8 hover:text-ink cursor-pointer disabled:cursor-not-allowed disabled:opacity-20"
+                    onClick={() => onSelectGroup?.(group.id)}
+                    onDoubleClick={() => startGroupRename(group.id, group.name)}
+                    aria-pressed={selected}
+                    title={`Group ${group.name} · ${members.length} ${members.length === 1 ? 'layer' : 'layers'} · ${total} ${total === 1 ? 'stitch' : 'stitches'} · click to highlight its squares`}
+                    className="flex min-w-0 flex-1 items-baseline gap-1.5 rounded px-0.5 py-0.5 text-left cursor-pointer"
                   >
-                    <ChevronUp className="h-3 w-3" />
+                    <span className="truncate font-semibold text-ink">{group.name}</span>
+                    <span className={cn('shrink-0 text-[10px] font-medium tabular-nums', total === 0 ? 'text-ink-soft/45' : 'text-ink-soft/75')}>
+                      {members.length}L · {total === 0 ? 'empty' : total}
+                    </span>
                   </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOps(
+                      members.map((l) => ({ type: 'layerUpdate' as const, id: l.id, visible: !allVisible })),
+                      `${allVisible ? 'Hide' : 'Show'} group ${group.name}`,
+                    )
+                  }
+                  className="shrink-0 rounded p-0.5 text-ink-soft hover:bg-ink/6 hover:text-ink cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+                  title={allVisible ? `Hide group ${group.name}` : `Show all layers in ${group.name}`}
+                  aria-label={allVisible ? `Hide group ${group.name}` : `Show group ${group.name}`}
+                >
+                  {allVisible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5 opacity-60" />}
+                </button>
+
+                {!isEditing && (
                   <button
                     type="button"
-                    disabled={isBottom}
-                    onClick={() =>
-                      onOps(
-                        [{ type: 'layerReorder', id: layer.id, toIndex: actualIndex - 1 }],
-                        `Move ${layer.name} down`,
-                      )
-                    }
-                    title="Move layer down (behind)"
-                    aria-label={`Move ${layer.name} down`}
-                    className="flex h-3.5 w-4 items-center justify-center rounded text-ink-soft/70 transition hover:bg-ink/8 hover:text-ink cursor-pointer disabled:cursor-not-allowed disabled:opacity-20"
+                    onClick={() => startGroupRename(group.id, group.name)}
+                    className="shrink-0 rounded p-0.5 text-ink-soft/60 opacity-100 transition hover:bg-ink/6 hover:text-ink sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+                    title={`Rename group ${group.name}`}
+                    aria-label={`Rename group ${group.name}`}
                   >
-                    <ChevronDown className="h-3 w-3" />
+                    <Pencil className="h-3 w-3" />
                   </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOps(
+                      members.map((l) => ({ type: 'layerUpdate' as const, id: l.id, locked: !allLocked })),
+                      `${allLocked ? 'Unlock' : 'Lock'} group ${group.name}`,
+                    )
+                  }
+                  className="shrink-0 rounded p-0.5 text-ink-soft hover:bg-ink/6 hover:text-ink cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+                  title={allLocked ? `Unlock all layers in ${group.name}` : `Lock all layers in ${group.name}`}
+                  aria-label={allLocked ? `Unlock group ${group.name}` : `Lock group ${group.name}`}
+                >
+                  {allLocked ? <Lock className="h-3 w-3 text-coral" /> : <Unlock className="h-3 w-3 opacity-50" />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onOps([{ type: 'layerGroupRemove', id: group.id }], `Ungroup ${group.name}`)}
+                  className="shrink-0 rounded p-0.5 text-ink-soft/70 transition hover:bg-coral-soft hover:text-coral-dark cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+                  title={`Ungroup ${group.name} (keep layers)`}
+                  aria-label={`Ungroup ${group.name}`}
+                >
+                  <FolderMinus className="h-3 w-3" />
+                </button>
+              </div>
+
+              {!collapsed && (
+                <div className="ml-2 space-y-1 border-l-2 border-[#6d59b0]/25 pl-1.5">
+                  {members.map((member) => renderLayerRow(member))}
                 </div>
-              )}
-
-              <button
-                type="button"
-                onClick={() => onOps([{ type: 'layerUpdate', id: layer.id, visible: !layer.visible }], 'Toggle layer visibility')}
-                className="shrink-0 rounded p-0.5 text-ink-soft hover:bg-ink/6 hover:text-ink cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
-                title={layer.visible ? 'Hide layer' : 'Show layer'}
-                aria-label={layer.visible ? `Hide ${layer.name}` : `Show ${layer.name}`}
-              >
-                {layer.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5 opacity-50" />}
-              </button>
-
-              {isEditing ? (
-                <input
-                  ref={inputRef}
-                  value={draftName}
-                  maxLength={60}
-                  onChange={(e) => setDraftName(e.target.value)}
-                  onBlur={() => commitRename(layer.id, layer.name)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      commitRename(layer.id, layer.name);
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      cancelRename();
-                    }
-                  }}
-                  aria-label="Layer name"
-                  className="min-w-0 flex-1 rounded-md border border-teal/50 bg-cream px-1.5 py-0.5 text-xs font-medium text-ink outline-none focus:ring-2 focus:ring-teal/25"
-                />
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onSelectLayer(layer.id)}
-                  onDoubleClick={() => startRename(layer.id, layer.name)}
-                  title={`${layer.name} · ${count} ${count === 1 ? 'stitch' : 'stitches'} · double-click to rename`}
-                  className="flex min-w-0 flex-1 items-baseline gap-1.5 rounded px-0.5 py-0.5 text-left cursor-pointer"
-                >
-                  <span className="truncate font-medium text-ink">{layer.name}</span>
-                  <span className={cn('shrink-0 text-[10px] font-medium tabular-nums', count === 0 ? 'text-ink-soft/45' : 'text-ink-soft/75')}>
-                    {count === 0 ? 'empty' : count}
-                  </span>
-                </button>
-              )}
-
-              {!isEditing && (
-                <button
-                  type="button"
-                  onClick={() => startRename(layer.id, layer.name)}
-                  className="shrink-0 rounded p-0.5 text-ink-soft/60 opacity-100 transition hover:bg-ink/6 hover:text-ink sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
-                  title={`Rename ${layer.name}`}
-                  aria-label={`Rename ${layer.name}`}
-                >
-                  <Pencil className="h-3 w-3" />
-                </button>
-              )}
-
-              {!isBottom && (
-                <button
-                  type="button"
-                  onClick={() => handleMergeDown(layer, actualIndex)}
-                  className="shrink-0 rounded p-0.5 text-ink-soft/70 transition hover:bg-teal-soft hover:text-teal-dark cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
-                  title={`Merge ${layer.name} down into ${layers[actualIndex - 1]!.name}`}
-                  aria-label={`Merge ${layer.name} down`}
-                >
-                  <ArrowDownToLine className="h-3 w-3" />
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => onOps([{ type: 'layerUpdate', id: layer.id, locked: !layer.locked }], 'Toggle layer lock')}
-                className="shrink-0 rounded p-0.5 text-ink-soft hover:bg-ink/6 hover:text-ink cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
-                title={layer.locked ? 'Unlock layer' : 'Lock layer'}
-                aria-label={layer.locked ? `Unlock ${layer.name}` : `Lock ${layer.name}`}
-              >
-                {layer.locked ? <Lock className="h-3 w-3 text-coral" /> : <Unlock className="h-3 w-3 opacity-50" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => onOps([{ type: 'layerDuplicate', id: layer.id }], 'Duplicate layer')}
-                className="shrink-0 rounded p-0.5 text-ink-soft hover:bg-ink/6 hover:text-ink cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
-                title="Duplicate layer"
-                aria-label={`Duplicate ${layer.name}`}
-              >
-                <Copy className="h-3 w-3" />
-              </button>
-              {layers.length > 1 && (
-                <button
-                  type="button"
-                  onClick={() => onOps([{ type: 'layerRemove', id: layer.id }], 'Delete layer')}
-                  className="shrink-0 rounded p-0.5 text-ink-soft hover:bg-coral-soft hover:text-coral-dark cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
-                  title="Delete layer"
-                  aria-label={`Delete ${layer.name}`}
-                >
-                  <Trash2 className="h-3 w-3" />
-                </button>
               )}
             </div>
           );
@@ -390,6 +654,86 @@ export function LayersPanel({
           <Layers2 className="h-3.5 w-3.5" />
           {hiddenCount > 0 ? `Flatten visible (${hiddenCount} hidden)` : 'Flatten all layers'}
         </button>
+      )}
+
+      {groupMenu && menuLayer && (
+        <SpringPopover
+          open
+          onClose={() => setGroupMenu(null)}
+          placement={groupMenu.up ? 'up' : 'down'}
+          role="menu"
+          aria-label={`Layer group options for ${menuLayer.name}`}
+          className="fixed z-40 w-52 rounded-xl border border-line bg-cream p-1.5 text-xs shadow-pop"
+          style={{ left: groupMenu.left, ...(groupMenu.up ? { bottom: groupMenu.bottom } : { top: groupMenu.top }) }}
+        >
+          <div className="px-1.5 pt-0.5 pb-1 text-[10px] font-bold tracking-[0.08em] text-ink-soft uppercase">
+            Layer groups
+          </div>
+          {menuLayer.groupId && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const name = layerGroups.find((g) => g.id === menuLayer.groupId)?.name ?? 'group';
+                setGroupMenu(null);
+                onOps([{ type: 'layerGroupUnassign', layerIds: [menuLayer.id] }], `Remove ${menuLayer.name} from ${name}`);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-1.5 py-1.5 text-left font-medium text-ink transition hover:bg-paper cursor-pointer"
+            >
+              <FolderMinus className="h-3.5 w-3.5 shrink-0 text-coral" /> Remove from group
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const id = generateLayerGroupId(layerGroups.map((g) => g.id));
+              const name = `Group ${layerGroups.length + 1}`;
+              setGroupMenu(null);
+              onOps([{ type: 'layerGroupCreate', id, name, layerIds: [menuLayer.id] }], `Group ${menuLayer.name}`);
+            }}
+            className="flex w-full items-center gap-2 rounded-lg px-1.5 py-1.5 text-left font-medium text-ink transition hover:bg-paper cursor-pointer"
+          >
+            <FolderPlus className="h-3.5 w-3.5 shrink-0 text-[#6d59b0]" /> New group with this layer
+          </button>
+          {menuLayerIndex > 0 && !menuLayer.groupId && menuBelow && !menuBelow.groupId && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const id = generateLayerGroupId(layerGroups.map((g) => g.id));
+                const name = `Group ${layerGroups.length + 1}`;
+                setGroupMenu(null);
+                onOps(
+                  [{ type: 'layerGroupCreate', id, name, layerIds: [menuLayer.id, menuBelow.id] }],
+                  `Group ${menuLayer.name} and ${menuBelow.name}`,
+                );
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-1.5 py-1.5 text-left font-medium text-ink transition hover:bg-paper cursor-pointer"
+            >
+              <FolderPlus className="h-3.5 w-3.5 shrink-0 text-[#6d59b0]" /> New group with layer below
+            </button>
+          )}
+          {layerGroups.some((g) => g.id !== menuLayer.groupId) && (
+            <div className="my-1 h-px bg-line" aria-hidden="true" />
+          )}
+          {layerGroups
+            .filter((g) => g.id !== menuLayer.groupId)
+            .map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setGroupMenu(null);
+                  onOps([{ type: 'layerGroupAssign', id: g.id, layerIds: [menuLayer.id] }], `Move ${menuLayer.name} to ${g.name}`);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-1.5 py-1.5 text-left font-medium text-ink transition hover:bg-paper cursor-pointer"
+              >
+                <FolderInput className="h-3.5 w-3.5 shrink-0 text-[#6d59b0]" /> Move to {g.name}
+              </button>
+            ))}
+        </SpringPopover>
       )}
     </div>
   );

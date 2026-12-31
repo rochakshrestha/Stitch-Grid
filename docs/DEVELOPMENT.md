@@ -75,14 +75,21 @@ All coordinates are **1-based**; rectangles clamp to the grid, `set` cells must 
     { "type": "layerUpdate", "id": "base", "visible": false, "locked": true },
     { "type": "layerRemove", "id": "layer-2" },
     { "type": "layerReorder", "id": "layer-2", "toIndex": 0 },
-    { "type": "layerActivate", "id": "base" }
+    { "type": "layerActivate", "id": "base" },
+    { "type": "layerGroupCreate", "name": "Face", "layerIds": ["base", "layer-2"] },
+    { "type": "layerGroupRename", "id": "group-1", "name": "Head" },
+    { "type": "layerGroupAssign", "id": "group-1", "layerIds": ["layer-3"] },
+    { "type": "layerGroupUnassign", "layerIds": ["base"] },
+    { "type": "layerGroupRemove", "id": "group-1" }
   ]
 }
 ```
 
 `stamp`: `.` and space are transparent; other chars resolve from `mapping` first, then palette symbol/id/hex. Patterns are clipped at grid edges. `tileRegion` copies a section `repeatCols` × `repeatRows` times (including the original) with optional gaps and optional `direction: "ltr" | "rtl"` (default `ltr`), clipped at the grid edge. `scaleRegion` scales a section in place: `factor: 2` doubles it on every layer (each stitch → 2×2, canvas grows, content right/below shifts); `factor: 0.5` halves it on the target layer only (default active layer, honors `layerId` / `allLayers`), sampling each 2×2 block to one stitch, clearing leftover cells inside the section to empty, and keeping the chart size unchanged so other layers are not shifted or cropped. With the editor’s `toNewLayer: true`, the scaled result is written to a new active layer above the source (`Double selection` / `Halve selection`) and all existing layers are preserved: double pads the canvas right/bottom only if the result would exceed it, halve keeps the chart size. Knitting/crochet palette entries carry optional `stitch: { code, label?, consumes?, produces?, noStitch? }`; charts carry optional `pattern: { mode?: flat|round|c2c, start?, rowWord?, notes? }`.
 
-**Layers:** charts carry `layers: [{ id, name, visible, locked, cells }]` bottom-to-top and `activeLayerId`; `cells` is always the flattened visible composite (topmost non-empty cell wins, `-1` is transparent). Drawing ops target the active layer by default, or pass `layerId` / `allLayers: true`. `shift`, `flip`, `resize`, `scaleRegion` factor 2 and row/column edits affect every layer; `scaleRegion` factor 0.5 edits only the target layer and leaves the chart size unchanged; `toNewLayer: true` preserves existing layers and creates a new active layer for the scaled result; palette changes remap every layer. Locked/hidden layers reject single-layer edits. Old charts without `layers` resolve as one `base` layer. `PATCH /api/charts/:id` accepts `activeLayerId` without creating a version; `PUT /api/charts/:id/state` accepts `layers` + `activeLayerId` for undo/redo snapshots.
+**Layers:** charts carry `layers: [{ id, name, visible, locked, groupId?, cells }]` bottom-to-top and `activeLayerId`; `cells` is always the flattened visible composite (topmost non-empty cell wins, `-1` is transparent). Drawing ops target the active layer by default, or pass `layerId` / `allLayers: true`. `shift`, `flip`, `resize`, `scaleRegion` factor 2 and row/column edits affect every layer; `scaleRegion` factor 0.5 edits only the target layer and leaves the chart size unchanged; `toNewLayer: true` preserves existing layers and creates a new active layer for the scaled result; palette changes remap every layer. Locked/hidden layers reject single-layer edits. Old charts without `layers` resolve as one `base` layer. `PATCH /api/charts/:id` accepts `activeLayerId` without creating a version; `PUT /api/charts/:id/state` accepts `layers` + `layerGroups` + `activeLayerId` for undo/redo snapshots.
+
+**Layer groups:** charts may carry `layerGroups: [{ id, name }]` (stored in `charts.layer_groups`), with layers referencing groups through `groupId`. Grouped layers are kept contiguous in the stack (group ops reorder selected layers to their topmost position; `layerReorder` refuses to split a group). Ops: `layerGroupCreate` (`id?`, `name?`, `layerIds?`), `layerGroupRename`, `layerGroupAssign`, `layerGroupUnassign`, `layerGroupRemove`; `layerAdd` accepts `groupId` to insert a new layer inside that folder, and `layerDuplicate` keeps the source's group. Empty groups are pruned automatically. In the editor, clicking a layer highlights its coloured cells on the canvas; clicking a group header highlights the union of its visible member layers and also activates its topmost layer for drawing.
 
 ## Bulk import & image → pattern
 
