@@ -493,6 +493,8 @@ export type ChartOp =
       col2: number;
       /** 2 doubles the section (each stitch becomes 2×2); 0.5 halves it in place on the target layer. */
       factor: 2 | 0.5;
+      /** Write the scaled result onto a new layer above the target layer, leaving the original layer untouched. */
+      toNewLayer?: boolean;
     } & LayerTarget)
   | { type: 'resize'; width: number; height: number; offsetRow?: number; offsetCol?: number }
   | { type: 'paletteAdd'; color: PaletteInputColor }
@@ -590,8 +592,8 @@ function applyOne(work: Work, op: ChartOp, opIndex: number): void {
   if (!op || typeof op !== 'object' || typeof (op as { type?: unknown }).type !== 'string') {
     throw new ChartError(`Op #${opIndex + 1} must be an object with a "type" field.`);
   }
-  // Halving edits only the target layer(s) in place; doubling is structural and grows every layer.
-  if (op.type === 'scaleRegion' && op.factor === 0.5) {
+  // Halving without a new layer edits only the target layer(s) in place; doubling is structural and grows every layer.
+  if (op.type === 'scaleRegion' && op.factor === 0.5 && !op.toNewLayer) {
     const targets = resolveEditTargets(work, op as ChartOp & LayerTarget);
     for (const layer of targets) {
       work.cells = layer.cells;
@@ -897,6 +899,63 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
       const oldH = r2 - r1 + 1;
       const outW = op.factor === 2 ? oldW * 2 : Math.ceil(oldW / 2);
       const outH = op.factor === 2 ? oldH * 2 : Math.ceil(oldH / 2);
+      if (op.toNewLayer === true) {
+        if (work.layers.length >= LIMITS.maxLayers) {
+          throw new ChartError(`scaleRegion: a chart can have at most ${LIMITS.maxLayers} layers.`);
+        }
+        const targets = resolveEditTargets(work, op as ChartOp & LayerTarget);
+        const source = targets[0]!;
+        const block: number[][] = [];
+        for (let r = r1; r <= r2; r++) block.push(source.cells[r - 1]!.slice(c1 - 1, c2));
+        if (op.factor === 2) {
+          // Grow the canvas right/bottom only if the doubled section would extend past the edge;
+          // existing layers keep their coordinates (padded with empty cells), preserving the design.
+          const newW = Math.max(width, c1 - 1 + outW);
+          const newH = Math.max(height, r1 - 1 + outH);
+          assertSide(newW, 'width');
+          assertSide(newH, 'height');
+          if (newW !== width || newH !== height) {
+            for (const layer of work.layers) {
+              const next = createEmptyCells(newW, newH);
+              for (let r = 0; r < height; r++) {
+                for (let c = 0; c < width; c++) next[r]![c] = layer.cells[r]![c]!;
+              }
+              layer.cells = next;
+            }
+            work.doc.width = newW;
+            work.doc.height = newH;
+          }
+          const cells = createEmptyCells(newW, newH);
+          for (let r = 0; r < oldH; r++) {
+            for (let c = 0; c < oldW; c++) {
+              const v = block[r]![c]!;
+              const nr = r1 - 1 + r * 2;
+              const nc = c1 - 1 + c * 2;
+              cells[nr]![nc] = v;
+              cells[nr]![nc + 1] = v;
+              cells[nr + 1]![nc] = v;
+              cells[nr + 1]![nc + 1] = v;
+            }
+          }
+          const id = generateLayerId(work.layers.map((l) => l.id));
+          const layer: ChartLayer = { id, name: uniqueLayerName(work, 'Double selection'), visible: true, locked: false, cells };
+          work.layers.push(layer);
+          work.activeLayerId = id;
+          return;
+        }
+        // Halving to a new layer stays inside the current canvas; the original layer is not cleared.
+        const cells = createEmptyCells(width, height);
+        for (let r = 0; r < outH; r++) {
+          for (let c = 0; c < outW; c++) {
+            cells[r1 - 1 + r]![c1 - 1 + c] = block[r * 2]![c * 2]!;
+          }
+        }
+        const id = generateLayerId(work.layers.map((l) => l.id));
+        const layer: ChartLayer = { id, name: uniqueLayerName(work, 'Halve selection'), visible: true, locked: false, cells };
+        work.layers.push(layer);
+        work.activeLayerId = id;
+        return;
+      }
       if (op.factor === 0.5) {
         // Halving stays inside the current chart: sample every other stitch to the top-left of the section
         // and clear the leftover cells of the section (so it looks white/empty without removing grid rows/cols).

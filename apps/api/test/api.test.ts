@@ -246,6 +246,17 @@ describe('charts lifecycle', () => {
     expect(halved.json.chart.cells[0]).toEqual([0, 0, -1, -1, -1, -1, -1]);
     expect(halved.json.chart.cells[1]).toEqual([0, -1, -1, -1, -1, -1, -1]);
     expect(halved.json.chart.cells[2]).toEqual([-1, -1, -1, -1, -1, -1, -1]);
+    const originalCells = halved.json.chart.cells;
+    const onNewLayer = await call('POST', `/api/charts/${id}/ops`, {
+      note: 'Double to new layer',
+      ops: [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 2, col2: 2, factor: 2, toNewLayer: true }],
+    });
+    expect(onNewLayer.status).toBe(200);
+    expect(onNewLayer.json.chart.width).toBe(7);
+    expect(onNewLayer.json.chart.height).toBe(6);
+    expect(onNewLayer.json.chart.layers).toHaveLength(2);
+    expect(onNewLayer.json.chart.layers.find((l: { id: string }) => l.id === onNewLayer.json.chart.activeLayerId).name).toBe('Double selection');
+    expect(onNewLayer.json.chart.layers[0].cells).toEqual(originalCells);
     const bad = await call('POST', `/api/charts/${id}/ops`, {
       ops: [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 1, col2: 1, factor: 3 }],
     });

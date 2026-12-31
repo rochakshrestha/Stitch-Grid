@@ -889,7 +889,7 @@ export function createMcpServer(client?: McpApiClient): McpServer {
         '{"type":"moveRegion","row1":1,"col1":1,"row2":4,"col2":4,"dRow":2,"dCol":2,"copy":false} move (or with copy:true duplicate) a section by a row/col delta; ' +
         '{"type":"flipRegion","row1":1,"col1":1,"row2":4,"col2":4,"axis":"horizontal"|"vertical"} mirror a section in place; ' +
         '{"type":"rotateRegion","row1":1,"col1":1,"row2":4,"col2":4,"direction":"cw"|"ccw"} rotate a section 90° right/left (anchored at its top-left, clipped to grid); ' +
-        '{"type":"scaleRegion","row1":1,"col1":1,"row2":4,"col2":4,"factor":2|0.5} double ("factor":2, each stitch → 2×2, canvas grows, all layers shift) or halve ("factor":0.5, each 2×2 → 1 on the target layer, leftover cells cleared, chart size unchanged) a section in place; supports layerId/allLayers; ' +
+        '{"type":"scaleRegion","row1":1,"col1":1,"row2":4,"col2":4,"factor":2|0.5,"toNewLayer":true} double ("factor":2, each stitch → 2×2, canvas pads only if needed) or halve ("factor":0.5, each 2×2 → 1, chart size unchanged); with toNewLayer:true the result goes on a new active layer while original layers stay untouched (without it, double shifts all layers and halve edits the target layer in place); ' +
         '{"type":"resize","width":30,"height":30,"offsetRow":0,"offsetCol":0} resize canvas (optional offsets: positive adds rows/cols above/left, negative crops top/left; default crops/pads bottom-right); ' +
         '{"type":"paletteAdd","color":{"name":"Teal","hex":"#009688"}}; ' +
         '{"type":"paletteUpdate","id":"teal","hex":"#00bcd4"}; ' +
@@ -925,7 +925,7 @@ export function createMcpServer(client?: McpApiClient): McpServer {
         'Transform a rectangular section of the chart in one call (the same actions as the editor’s Select tool). ' +
         '`action`: "copy" (duplicate the section shifted by dRow/dCol, source stays), "move" (shift the section by dRow/dCol; source is cleared), ' +
         '"mirror-horizontal" or "mirror-vertical" (flip the section in place), "rotate-right" or "rotate-left" (rotate the section 90°, anchored at its top-left), ' +
-        '"double" (each stitch → 2×2, canvas grows and outside content shifts), "halve" (each 2×2 block → 1 stitch in place on the active layer, clearing leftover cells inside the section; chart size stays the same), ' +
+        '"double" (each stitch → 2×2 on a new active layer, padding the canvas only if needed), "halve" (each 2×2 block → 1 stitch on a new active layer; chart size stays the same) — both preserve the original layer/design, ' +
         '"delete" (erase the section) or "fill" (paint the whole section with `color`). ' + COORDS,
       inputSchema: {
         id: z.string().describe('Chart id'),
@@ -973,11 +973,11 @@ export function createMcpServer(client?: McpApiClient): McpServer {
             label = 'Rotate left';
             break;
           case 'double':
-            op = { type: 'scaleRegion', row1, col1, row2, col2, factor: 2 };
+            op = { type: 'scaleRegion', row1, col1, row2, col2, factor: 2, toNewLayer: true };
             label = 'Double section';
             break;
           case 'halve':
-            op = { type: 'scaleRegion', row1, col1, row2, col2, factor: 0.5 };
+            op = { type: 'scaleRegion', row1, col1, row2, col2, factor: 0.5, toNewLayer: true };
             label = 'Halve section';
             break;
           case 'delete':

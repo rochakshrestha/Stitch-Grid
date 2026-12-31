@@ -8,12 +8,14 @@ All notable changes to StitchGrid are documented in this file. The format is bas
 ### Added
 
 - **Double / halve a selection in place** — new `scaleRegion` core op scales a rectangular section
-  inside the chart: `factor: 2` turns every stitch into a 2×2 block, grows the canvas and shifts
-  content right/below; `factor: 0.5` samples each 2×2 block back to one stitch on the target layer
-  only, clears the leftover cells inside the section to empty, and keeps the chart size/other layers
-  unchanged (odd sides round up with the edge sample). The chart editor’s
-  selection toolbar and right-click menu expose **Double** and **Halve** (with a 200×200 canvas guard),
-  and the same op is available via REST ops and the MCP `transform_region` actions `double` / `halve`.
+  inside the chart: `factor: 2` turns every stitch into a 2×2 block; `factor: 0.5` samples each 2×2
+  block back to one stitch. In-place mode grows/shifts the canvas for doubling or clears leftover
+  cells on the target layer for halving; `toNewLayer: true` instead writes the result to a new active
+  layer (`Double selection` / `Halve selection`) and preserves all existing layers — doubling pads
+  the canvas right/bottom only if needed, halving keeps the chart size. The chart editor’s selection
+  toolbar and right-click menu expose **Double** and **Halve** on a new layer (with a 200×200 canvas
+  guard), and the same op is available via REST ops and the MCP `transform_region` actions
+  `double` / `halve`.
 - **Repeating-pattern detection & split-to-layers** — `packages/core/src/repeat.ts` finds the
   smallest repeating motif on a chart layer (across and/or down, with gaps), accepting mirrored and
   rotated copies (square motifs for 90°/270°) and partially clipped copies at the chart edge. The

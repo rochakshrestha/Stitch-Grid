@@ -279,13 +279,15 @@ describe('mcp server', () => {
       arguments: { id: chartId, row1: 1, col1: 1, row2: 2, col2: 2, action: 'double' },
     });
     expect(textOf(doubled as any)).toContain('Double section');
-    expect(textOf(doubled as any)).toContain('10x10');
+    expect(textOf(doubled as any)).toContain('Double selection');
+    expect(textOf(doubled as any)).toContain('8x8');
     const halved = await client.callTool({
       name: 'transform_region',
       arguments: { id: chartId, row1: 1, col1: 1, row2: 4, col2: 4, action: 'halve' },
     });
     expect(textOf(halved as any)).toContain('Halve section');
-    expect(textOf(halved as any)).toContain('10x10');
+    expect(textOf(halved as any)).toContain('Halve selection');
+    expect(textOf(halved as any)).toContain('8x8');
 
     const badFill = (await client.callTool({
       name: 'transform_region',

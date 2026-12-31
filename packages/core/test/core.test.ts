@@ -321,6 +321,62 @@ describe('ops', () => {
     expect(() => applyOps(wide, [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 1, col2: 100, factor: 2 }])).toThrow(/200/);
   });
 
+  test('scaleRegion toNewLayer doubles onto a new active layer and preserves existing layers', () => {
+    const base = applyOps(createChartDoc({ craft: 'pixel', width: 5, height: 4 }), [
+      { type: 'set', cells: [[1, 1, 'red'], [1, 2, 'red'], [2, 1, 'red'], [4, 5, 'blue']] },
+    ]);
+    const baseBefore = base.layers![0]!.cells.map((row) => [...row]);
+    const out = applyOps(base, [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 2, col2: 2, factor: 2, toNewLayer: true }]);
+    expect(out.width).toBe(5);
+    expect(out.height).toBe(4);
+    expect(out.layers).toHaveLength(2);
+    expect(out.layers![0]!.cells).toEqual(baseBefore);
+    const added = out.layers!.find((l) => l.id === out.activeLayerId)!;
+    expect(added.name).toBe('Double selection');
+    expect(added.cells[0]).toEqual([0, 0, 0, 0, -1]);
+    expect(added.cells[1]).toEqual([0, 0, 0, 0, -1]);
+    expect(added.cells[2]).toEqual([0, 0, -1, -1, -1]);
+    expect(added.cells[3]).toEqual([0, 0, -1, -1, -1]);
+    // Original blue stitch stays on the base layer and remains visible to the right of the new layer.
+    expect(out.layers![0]!.cells[3]![4]).toBe(4);
+    expect(out.cells[3]![4]).toBe(4);
+
+    // Doubling near the bottom-right edge pads the canvas right/bottom without moving existing content.
+    const edge = applyOps(createChartDoc({ craft: 'pixel', width: 5, height: 4 }), [
+      { type: 'set', cells: [[4, 5, 'blue'], [3, 4, 'red'], [4, 4, 'green']] },
+    ]);
+    const padded = applyOps(edge, [{ type: 'scaleRegion', row1: 3, col1: 4, row2: 4, col2: 5, factor: 2, toNewLayer: true }]);
+    expect(padded.width).toBe(7);
+    expect(padded.height).toBe(6);
+    expect(padded.layers![0]!.cells[3]![4]).toBe(4); // original coordinates preserved
+    const edgeLayer = padded.layers!.find((l) => l.id === padded.activeLayerId)!;
+    expect(edgeLayer.cells).toHaveLength(6);
+    expect(edgeLayer.cells[2]![3]).toBe(0); // red doubles at rows 3–4, cols 4–5
+    expect(edgeLayer.cells[3]![4]).toBe(0);
+    expect(edgeLayer.cells[4]![3]).toBe(3); // green doubles at rows 5–6, cols 4–5
+    expect(edgeLayer.cells[5]![4]).toBe(3);
+  });
+
+  test('scaleRegion toNewLayer halves onto a new layer without clearing the source or other layers', () => {
+    const layered = applyOps(makeDoc(), [
+      { type: 'set', cells: [[1, 1, 'red'], [2, 2, 'green']] },
+      { type: 'layerAdd', id: 'top', name: 'Top' },
+      { type: 'set', cells: [[1, 1, 'blue'], [1, 2, 'blue'], [2, 1, 'blue'], [2, 2, 'blue'], [1, 3, 'yellow']] },
+    ]);
+    const baseBefore = layered.layers!.find((l) => l.id === 'base')!.cells.map((row) => [...row]);
+    const topBefore = layered.layers!.find((l) => l.id === 'top')!.cells.map((row) => [...row]);
+    const out = applyOps(layered, [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 2, col2: 3, factor: 0.5, toNewLayer: true }]);
+    expect(out.width).toBe(8);
+    expect(out.height).toBe(6);
+    expect(out.layers).toHaveLength(3);
+    expect(out.layers!.find((l) => l.id === 'base')!.cells).toEqual(baseBefore);
+    expect(out.layers!.find((l) => l.id === 'top')!.cells).toEqual(topBefore);
+    const added = out.layers!.find((l) => l.id === out.activeLayerId)!;
+    expect(added.name).toBe('Halve selection');
+    expect(added.cells[0]!.slice(0, 4)).toEqual([4, 2, -1, -1]); // blue + yellow samples
+    expect(added.cells[1]!.slice(0, 4)).toEqual([-1, -1, -1, -1]); // no leftover clearing; new layer only has result
+  });
+
   test('scaleRegion halving edits only the target layer and leaves other layers untouched', () => {
     const layered = applyOps(makeDoc(), [
       { type: 'set', cells: [[1, 1, 'red'], [2, 2, 'green']] },
