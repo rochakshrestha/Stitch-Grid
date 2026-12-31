@@ -125,6 +125,7 @@ CREATE TABLE IF NOT EXISTS charts (
   palette TEXT NOT NULL,
   cells TEXT NOT NULL,
   layers TEXT,
+  layer_groups TEXT,
   active_layer_id TEXT,
   gauge TEXT,
   pattern TEXT,
@@ -245,6 +246,7 @@ export function createDb(path: string) {
   ensureColumn(sqlite, 'charts', 'gauge', 'TEXT');
   ensureColumn(sqlite, 'charts', 'pattern', 'TEXT');
   ensureColumn(sqlite, 'charts', 'layers', 'TEXT');
+  ensureColumn(sqlite, 'charts', 'layer_groups', 'TEXT');
   ensureColumn(sqlite, 'charts', 'active_layer_id', 'TEXT');
   ensureColumn(sqlite, 'chart_versions', 'actor', 'TEXT');
   ensureColumn(sqlite, 'chart_versions', 'source', 'TEXT');

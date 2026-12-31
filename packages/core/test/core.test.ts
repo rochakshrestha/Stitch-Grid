@@ -26,6 +26,7 @@ import {
   planPages,
   reconstructRepeatingPattern,
   refineGridFromSampleBox,
+  resolveChartLayers,
   resolveColorIndex,
   type RgbaImage,
 } from '../src/index.ts';
@@ -983,6 +984,79 @@ describe('layers', () => {
     expect(out.layers![0]!.id).toBe('base');
     expect(out.layers![0]!.cells[0]![0]).toBe(0);
     expect(out.activeLayerId).toBe(out.layers![1]!.id);
+  });
+
+  test('layers can be grouped, reassigned, renamed and ungrouped while staying contiguous', () => {
+    const layered = applyOps(makeDoc(), [
+      { type: 'layerAdd', id: 'a', name: 'A' },
+      { type: 'layerAdd', id: 'b', name: 'B' },
+      { type: 'layerAdd', id: 'c', name: 'C' },
+      { type: 'layerGroupCreate', id: 'g', name: 'Letters', layerIds: ['a', 'c'] },
+    ]);
+    expect(layered.layerGroups).toEqual([{ id: 'g', name: 'Letters' }]);
+    expect(layered.layers!.map((l) => l.id)).toEqual(['base', 'b', 'a', 'c']);
+    expect(layered.layers!.find((l) => l.id === 'a')!.groupId).toBe('g');
+    expect(layered.layers!.find((l) => l.id === 'c')!.groupId).toBe('g');
+    expect(layered.layers!.find((l) => l.id === 'b')!.groupId).toBeUndefined();
+
+    const assigned = applyOps(layered, [{ type: 'layerGroupAssign', id: 'g', layerIds: ['b'] }]);
+    expect(assigned.layers!.map((l) => l.id)).toEqual(['base', 'b', 'a', 'c']);
+    expect(assigned.layers!.find((l) => l.id === 'b')!.groupId).toBe('g');
+
+    const added = applyOps(assigned, [{ type: 'layerAdd', id: 'd', name: 'D', groupId: 'g' }]);
+    expect(added.layers!.map((l) => l.id)).toEqual(['base', 'b', 'a', 'c', 'd']);
+    expect(added.layers!.find((l) => l.id === 'd')!.groupId).toBe('g');
+    expect(added.activeLayerId).toBe('d');
+
+    const duplicated = applyOps(added, [{ type: 'layerDuplicate', id: 'a' }]);
+    expect(duplicated.layers!.find((l) => l.name === 'A copy')!.groupId).toBe('g');
+    expect(duplicated.layers!.map((l) => l.id)).toEqual(['base', 'b', 'a', duplicated.activeLayerId!, 'c', 'd']);
+
+    const renamed = applyOps(duplicated, [{ type: 'layerGroupRename', id: 'g', name: 'Type' }]);
+    expect(renamed.layerGroups).toEqual([{ id: 'g', name: 'Type' }]);
+
+    const unassigned = applyOps(renamed, [{ type: 'layerGroupUnassign', layerIds: ['b'] }]);
+    expect(unassigned.layers!.find((l) => l.id === 'b')!.groupId).toBeUndefined();
+    expect(unassigned.layerGroups).toEqual([{ id: 'g', name: 'Type' }]);
+
+    const removed = applyOps(unassigned, [{ type: 'layerGroupRemove', id: 'g' }]);
+    expect(removed.layerGroups).toBeUndefined();
+    expect(removed.layers!.every((l) => !l.groupId)).toBe(true);
+
+    // Ungrouping the last member via layer removal cleans up the group definition.
+    const solo = applyOps(layered, [{ type: 'layerRemove', id: 'a' }, { type: 'layerRemove', id: 'c' }]);
+    expect(solo.layerGroups).toBeUndefined();
+    expect(solo.layers!.every((l) => l.groupId === undefined)).toBe(true);
+  });
+
+  test('layer group ops validate ids, preserve reorder boundaries and survive state resolution', () => {
+    const layered = applyOps(makeDoc(), [
+      { type: 'layerAdd', id: 'a', name: 'A' },
+      { type: 'layerAdd', id: 'b', name: 'B' },
+      { type: 'layerGroupCreate', id: 'g', name: 'Pair', layerIds: ['a', 'b'] },
+    ]);
+    expect(() => applyOps(layered, [{ type: 'layerGroupCreate', name: 'Again', layerIds: ['missing'] }])).toThrow(/Unknown layer/);
+    expect(() => applyOps(layered, [{ type: 'layerGroupRename', id: 'nope', name: 'X' }])).toThrow(/Unknown layer group/);
+    expect(() => applyOps(layered, [{ type: 'layerGroupAssign', id: 'g', layerIds: [] }])).toThrow(/non-empty/);
+    expect(() => applyOps(layered, [{ type: 'layerAdd', groupId: 'nope' }])).toThrow(/Unknown layer group/);
+    expect(() => applyOps(layered, [{ type: 'layerReorder', id: 'a', toIndex: 0 }])).toThrow(/split group/);
+
+    const resolved = resolveChartLayers({
+      cells: layered.cells,
+      layers: layered.layers,
+      layerGroups: layered.layerGroups,
+      activeLayerId: 'a',
+    });
+    expect(resolved.layerGroups).toEqual([{ id: 'g', name: 'Pair' }]);
+    expect(resolved.layers.find((l) => l.id === 'a')!.groupId).toBe('g');
+    // Dangling references and empty group definitions are dropped safely.
+    const cleaned = resolveChartLayers({
+      cells: layered.cells,
+      layers: layered.layers!.map((l) => ({ ...l, groupId: l.id === 'a' ? 'ghost' : undefined })),
+      layerGroups: [{ id: 'g', name: 'Pair' }, { id: 'empty', name: 'Empty' }],
+    });
+    expect(cleaned.layerGroups).toEqual([]);
+    expect(cleaned.layers.every((l) => l.groupId === undefined)).toBe(true);
   });
 });
 

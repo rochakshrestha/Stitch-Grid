@@ -92,12 +92,20 @@ export interface PaletteColor {
   stitch?: StitchSpec;
 }
 
+/** Named folder for related layers in the layer stack. */
+export interface ChartLayerGroup {
+  id: string;
+  name: string;
+}
+
 /** One editable layer. Layers are stored bottom-to-top; -1 means transparent (show lower layers). */
 export interface ChartLayer {
   id: string;
   name: string;
   visible: boolean;
   locked: boolean;
+  /** Optional layer group id; grouped layers are kept contiguous in the layer stack. */
+  groupId?: string | null;
   /** rows x cols; -1 = transparent, otherwise index into the chart palette */
   cells: number[][];
 }
@@ -113,6 +121,8 @@ export interface ChartDoc {
   cells: number[][];
   /** Editable layers, bottom-to-top. Optional for old records; a single Base layer is assumed when absent. */
   layers?: ChartLayer[];
+  /** Optional layer groups (folders). Layers reference these by `groupId`. */
+  layerGroups?: ChartLayerGroup[];
   /** Layer targeted by ops that don't specify layerId (defaults to the topmost layer). */
   activeLayerId?: string;
   version: number;
@@ -174,5 +184,6 @@ export const LIMITS = {
   maxSide: 200,
   maxPalette: 64,
   maxLayers: 32,
+  maxLayerGroups: 16,
   maxOps: 500,
 } as const;

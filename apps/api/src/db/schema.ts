@@ -2,6 +2,7 @@ import { integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 import type {
   ChartDoc,
   ChartLayer,
+  ChartLayerGroup,
   ChartProgress,
   GarmentLayoutState,
   GaugeSpec,
@@ -162,6 +163,7 @@ export const charts = sqliteTable('charts', {
   palette: text('palette', { mode: 'json' }).$type<PaletteColor[]>().notNull(),
   cells: text('cells', { mode: 'json' }).$type<number[][]>().notNull(),
   layers: text('layers', { mode: 'json' }).$type<ChartLayer[] | null>(),
+  layerGroups: text('layer_groups', { mode: 'json' }).$type<ChartLayerGroup[] | null>(),
   activeLayerId: text('active_layer_id'),
   gauge: text('gauge', { mode: 'json' }).$type<GaugeSpec | null>(),
   pattern: text('pattern', { mode: 'json' }).$type<PatternSettings | null>(),

@@ -1,7 +1,7 @@
 import { CRAFTS, CRAFT_IDS, SYMBOL_POOL, getDefaultPalette, isCraftId } from './presets.ts';
 import { normalizeGauge } from './gauge.ts';
 import { ChartError, LIMITS } from './types.ts';
-import type { ChartDoc, ChartLayer, CraftId, GaugeSpec, PaletteColor, PatternSettings, StitchSpec } from './types.ts';
+import type { ChartDoc, ChartLayer, ChartLayerGroup, CraftId, GaugeSpec, PaletteColor, PatternSettings, StitchSpec } from './types.ts';
 
 /* ------------------------------------------------------------------ */
 /* Palette & validation helpers                                        */
@@ -206,6 +206,18 @@ export function generateLayerId(used: Iterable<string> = []): string {
   }
 }
 
+export function generateLayerGroupId(used: Iterable<string> = []): string {
+  const taken = new Set(used);
+  for (;;) {
+    const bytes = new Uint8Array(4);
+    crypto.getRandomValues(bytes);
+    let out = '';
+    for (const b of bytes) out += ID_ALPHABET[b % ID_ALPHABET.length];
+    const id = `group-${out}`;
+    if (!taken.has(id)) return id;
+  }
+}
+
 /** Flatten layers bottom-to-top: topmost visible non-empty cell wins. */
 export function flattenLayers(layers: ChartLayer[], width: number, height: number): number[][] {
   const out = createEmptyCells(width, height);
@@ -224,32 +236,56 @@ export function flattenLayers(layers: ChartLayer[], width: number, height: numbe
   return out;
 }
 
-/** Resolve a chart's editable layers + active id, materializing a Base layer for old charts. */
-export function resolveChartLayers(doc: Pick<ChartDoc, 'cells' | 'layers' | 'activeLayerId'>): {
+/** Resolve a chart's editable layers, groups and active id, materializing a Base layer for old charts. */
+export function resolveChartLayers(doc: Pick<ChartDoc, 'cells' | 'layers' | 'activeLayerId' | 'layerGroups'>): {
   layers: ChartLayer[];
   activeLayerId: string;
+  layerGroups: ChartLayerGroup[];
 } {
+  const seenGroupIds = new Set<string>();
+  const layerGroups: ChartLayerGroup[] = [];
+  if (Array.isArray(doc.layerGroups)) {
+    for (const [idx, raw] of doc.layerGroups.entries()) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const g = raw as Partial<ChartLayerGroup>;
+      const id = typeof g.id === 'string' && g.id.trim() ? g.id.trim().slice(0, 60) : `group-${idx + 1}`;
+      if (seenGroupIds.has(id)) continue;
+      if (layerGroups.length >= LIMITS.maxLayerGroups) break;
+      seenGroupIds.add(id);
+      const rawName = typeof g.name === 'string' ? g.name.trim() : '';
+      layerGroups.push({ id, name: (rawName || `Group ${layerGroups.length + 1}`).slice(0, 60) });
+    }
+  }
+  const knownGroupIds = new Set(layerGroups.map((g) => g.id));
   const layers: ChartLayer[] =
     doc.layers && doc.layers.length > 0
-      ? doc.layers.map((layer, idx) => ({
-          id: typeof layer.id === 'string' && layer.id ? layer.id : `layer-${idx + 1}`,
-          name: typeof layer.name === 'string' && layer.name ? layer.name : idx === 0 ? 'Base' : `Layer ${idx + 1}`,
-          visible: layer.visible !== false,
-          locked: layer.locked === true,
-          cells: layer.cells.map((row) => row.slice()),
-        }))
+      ? doc.layers.map((layer, idx) => {
+          const rawGroupId = typeof layer.groupId === 'string' ? layer.groupId.trim() : '';
+          const groupId = rawGroupId && knownGroupIds.has(rawGroupId) ? rawGroupId : undefined;
+          const out: ChartLayer = {
+            id: typeof layer.id === 'string' && layer.id ? layer.id : `layer-${idx + 1}`,
+            name: typeof layer.name === 'string' && layer.name ? layer.name : idx === 0 ? 'Base' : `Layer ${idx + 1}`,
+            visible: layer.visible !== false,
+            locked: layer.locked === true,
+            cells: layer.cells.map((row) => row.slice()),
+          };
+          if (groupId) out.groupId = groupId;
+          return out;
+        })
       : [baseLayer(doc.cells)];
+  const usedGroupIds = new Set(layers.map((l) => l.groupId).filter((v): v is string => typeof v === 'string' && v.length > 0));
+  const prunedGroups = layerGroups.filter((g) => usedGroupIds.has(g.id));
   const activeLayerId =
     doc.activeLayerId && layers.some((l) => l.id === doc.activeLayerId)
       ? doc.activeLayerId
       : layers[layers.length - 1]!.id;
-  return { layers, activeLayerId };
+  return { layers, activeLayerId, layerGroups: prunedGroups };
 }
 
 /** Validate layers passed through PUT /state or snapshots. */
 export function validateChartLayers(input: unknown, width: number, height: number, paletteSize: number): ChartLayer[] {
   if (!Array.isArray(input) || input.length === 0) {
-    throw new ChartError('layers must be a non-empty array of { id, name, visible?, locked?, cells } objects.');
+    throw new ChartError('layers must be a non-empty array of { id, name, visible?, locked?, groupId?, cells } objects.');
   }
   if (input.length > LIMITS.maxLayers) {
     throw new ChartError(`A chart can have at most ${LIMITS.maxLayers} layers.`);
@@ -266,9 +302,38 @@ export function validateChartLayers(input: unknown, width: number, height: numbe
     usedIds.add(id);
     const rawName = r.name === undefined || r.name === null ? '' : String(r.name).trim();
     const name = (rawName || (idx === 0 ? 'Base' : `Layer ${idx + 1}`)).slice(0, 60);
+    const rawGroupId = r.groupId === undefined || r.groupId === null ? '' : String(r.groupId).trim();
+    if (rawGroupId.length > 60) throw new ChartError(`layers[${idx}].groupId must be 60 characters or fewer.`);
     if (r.cells === undefined) throw new ChartError(`layers[${idx}] ("${name}") needs a cells matrix.`);
     const cells = validateCells(r.cells as number[][], width, height, paletteSize);
-    return { id, name, visible: r.visible !== false, locked: r.locked === true, cells };
+    const out: ChartLayer = { id, name, visible: r.visible !== false, locked: r.locked === true, cells };
+    if (rawGroupId) out.groupId = rawGroupId;
+    return out;
+  });
+}
+
+/** Validate layer group definitions passed through PUT /state or snapshots. */
+export function validateChartGroups(input: unknown): ChartLayerGroup[] {
+  if (input === undefined || input === null) return [];
+  if (!Array.isArray(input)) {
+    throw new ChartError('layerGroups must be an array of { id, name } objects.');
+  }
+  if (input.length > LIMITS.maxLayerGroups) {
+    throw new ChartError(`A chart can have at most ${LIMITS.maxLayerGroups} layer groups.`);
+  }
+  const usedIds = new Set<string>();
+  return input.map((raw, idx) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new ChartError(`layerGroups[${idx}] must be an object with id and name.`);
+    }
+    const r = raw as Record<string, unknown>;
+    const id = r.id === undefined || r.id === null || String(r.id).trim() === '' ? `group-${idx + 1}` : String(r.id).trim();
+    if (id.length > 60) throw new ChartError(`layerGroups[${idx}].id must be 60 characters or fewer.`);
+    if (usedIds.has(id)) throw new ChartError(`Duplicate layer group id "${id}".`);
+    usedIds.add(id);
+    const rawName = r.name === undefined || r.name === null ? '' : String(r.name).trim();
+    const name = (rawName || `Group ${idx + 1}`).slice(0, 60);
+    return { id, name };
   });
 }
 
@@ -500,13 +565,18 @@ export type ChartOp =
   | { type: 'paletteAdd'; color: PaletteInputColor }
   | { type: 'paletteUpdate'; id: string; name?: string; hex?: string; symbol?: string; stitch?: StitchSpec | null }
   | { type: 'paletteRemove'; id: string }
-  | { type: 'layerAdd'; id?: string; name?: string }
+  | { type: 'layerAdd'; id?: string; name?: string; groupId?: string | null }
   | { type: 'layerDuplicate'; id?: string; name?: string }
   | { type: 'layerRename'; id?: string; name: string }
   | { type: 'layerUpdate'; id?: string; visible?: boolean; locked?: boolean }
   | { type: 'layerRemove'; id?: string }
   | { type: 'layerReorder'; id?: string; toIndex: number }
-  | { type: 'layerActivate'; id: string };
+  | { type: 'layerActivate'; id: string }
+  | { type: 'layerGroupCreate'; id?: string; name?: string; layerIds?: string[] }
+  | { type: 'layerGroupRename'; id: string; name: string }
+  | { type: 'layerGroupRemove'; id: string }
+  | { type: 'layerGroupAssign'; id: string; layerIds: string[] }
+  | { type: 'layerGroupUnassign'; id?: string; layerIds: string[] };
 
 function intOrThrow(value: unknown, label: string): number {
   if (typeof value !== 'number' || !Number.isInteger(value)) {
@@ -538,6 +608,7 @@ interface Work {
   doc: ChartDoc;
   palette: PaletteColor[];
   layers: ChartLayer[];
+  layerGroups: ChartLayerGroup[];
   activeLayerId: string;
   /** Scratch reference to the cells matrix currently being edited. */
   cells: number[][];
@@ -586,6 +657,61 @@ function uniqueLayerName(work: Work, base: string): string {
   let n = 2;
   while (names.has(`${base} ${n}`)) n++;
   return `${base} ${n}`.slice(0, 60);
+}
+
+function groupById(work: Work, id: unknown): ChartLayerGroup {
+  const raw = typeof id === 'string' ? id.trim() : '';
+  const group = work.layerGroups.find((g) => g.id === raw);
+  if (!group) {
+    const available = work.layerGroups.map((g) => `${g.id} ("${g.name}")`).join(', ');
+    throw new ChartError(`Unknown layer group "${raw}". Available groups: ${available || 'none'}.`);
+  }
+  return group;
+}
+
+function uniqueGroupName(work: Work, base: string): string {
+  const names = new Set(work.layerGroups.map((g) => g.name));
+  if (!names.has(base)) return base.slice(0, 60);
+  let n = 2;
+  while (names.has(`${base} ${n}`)) n++;
+  return `${base} ${n}`.slice(0, 60);
+}
+
+function layersByIds(work: Work, layerIds: unknown): ChartLayer[] {
+  if (!Array.isArray(layerIds) || layerIds.length === 0) {
+    throw new ChartError('layerIds must be a non-empty array of layer ids.');
+  }
+  const out: ChartLayer[] = [];
+  const seen = new Set<string>();
+  for (const raw of layerIds) {
+    if (typeof raw !== 'string' || !raw.trim()) {
+      throw new ChartError('layerIds must contain non-empty layer id strings.');
+    }
+    const layer = layerById(work, raw);
+    if (seen.has(layer.id)) continue;
+    seen.add(layer.id);
+    out.push(layer);
+  }
+  return out;
+}
+
+/** Drop group definitions that no longer contain any layers. */
+function pruneEmptyGroups(work: Work) {
+  const used = new Set(
+    work.layers.map((l) => l.groupId).filter((v): v is string => typeof v === 'string' && v.length > 0),
+  );
+  work.layerGroups = work.layerGroups.filter((g) => used.has(g.id));
+}
+
+/** Keep every grouped block contiguous by moving the selected layers to their topmost position. */
+function makeLayersContiguous(work: Work, layerIds: Set<string>) {
+  const targets = work.layers.filter((l) => layerIds.has(l.id));
+  if (targets.length < 2) return;
+  const topIndex = Math.max(...targets.map((l) => work.layers.indexOf(l)));
+  const blockStart = topIndex - targets.length + 1;
+  const rest = work.layers.filter((l) => !layerIds.has(l.id));
+  rest.splice(blockStart, 0, ...targets);
+  work.layers = rest;
 }
 
 function applyOne(work: Work, op: ChartOp, opIndex: number): void {
@@ -1122,8 +1248,16 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
       }
       const rawName = op.name === undefined || op.name === null ? '' : String(op.name).trim();
       const name = uniqueLayerName(work, rawName || `Layer ${work.layers.length + 1}`);
+      const group = op.groupId === undefined || op.groupId === null || op.groupId === '' ? null : groupById(work, op.groupId);
       const layer: ChartLayer = { id, name, visible: true, locked: false, cells: createEmptyCells(width, height) };
-      work.layers.push(layer);
+      if (group) {
+        layer.groupId = group.id;
+        const members = work.layers.filter((l) => l.groupId === group.id);
+        const topIndex = members.length ? Math.max(...members.map((l) => work.layers.indexOf(l))) : work.layers.length - 1;
+        work.layers.splice(topIndex + 1, 0, layer);
+      } else {
+        work.layers.push(layer);
+      }
       work.activeLayerId = id;
       return;
     }
@@ -1142,6 +1276,7 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
         locked: false,
         cells: source.cells.map((row) => row.slice()),
       };
+      if (source.groupId) copy.groupId = source.groupId;
       const at = work.layers.indexOf(source);
       work.layers.splice(at + 1, 0, copy);
       work.activeLayerId = id;
@@ -1174,6 +1309,7 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
       if (work.activeLayerId === layer.id) {
         work.activeLayerId = work.layers[Math.min(idx, work.layers.length - 1)]!.id;
       }
+      pruneEmptyGroups(work);
       return;
     }
     case 'layerReorder': {
@@ -1185,6 +1321,12 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
       const fromIndex = work.layers.indexOf(layer);
       work.layers.splice(fromIndex, 1);
       work.layers.splice(toIndex, 0, layer);
+      for (const group of work.layerGroups) {
+        const indexes = work.layers.map((l, i) => (l.groupId === group.id ? i : -1)).filter((i) => i >= 0);
+        if (indexes.length > 0 && indexes[indexes.length - 1]! - indexes[0]! !== indexes.length - 1) {
+          throw new ChartError(`layerReorder: cannot split group "${group.name}". Reorder layers within their group or ungroup them first.`);
+        }
+      }
       return;
     }
     case 'layerActivate': {
@@ -1192,10 +1334,66 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
       work.activeLayerId = layer.id;
       return;
     }
+    case 'layerGroupCreate': {
+      if (work.layerGroups.length >= LIMITS.maxLayerGroups) {
+        throw new ChartError(`layerGroupCreate: a chart can have at most ${LIMITS.maxLayerGroups} layer groups.`);
+      }
+      const targets = op.layerIds === undefined ? [layerById(work, undefined)] : layersByIds(work, op.layerIds);
+      const usedIds = work.layerGroups.map((g) => g.id);
+      let id: string;
+      if (op.id !== undefined && op.id !== null && String(op.id).trim() !== '') {
+        id = String(op.id).trim().slice(0, 60);
+        if (usedIds.includes(id)) throw new ChartError(`layerGroupCreate: group id "${id}" already exists.`);
+      } else {
+        id = generateLayerGroupId(usedIds);
+      }
+      const rawName = op.name === undefined || op.name === null ? '' : String(op.name).trim();
+      const name = uniqueGroupName(work, rawName || `Group ${work.layerGroups.length + 1}`);
+      work.layerGroups.push({ id, name });
+      for (const target of targets) target.groupId = id;
+      makeLayersContiguous(work, new Set(targets.map((t) => t.id)));
+      pruneEmptyGroups(work);
+      return;
+    }
+    case 'layerGroupRename': {
+      const group = groupById(work, op.id);
+      const name = String(op.name ?? '').trim();
+      if (!name) throw new ChartError('layerGroupRename: name cannot be empty.');
+      group.name = name.slice(0, 60);
+      return;
+    }
+    case 'layerGroupRemove': {
+      const group = groupById(work, op.id);
+      for (const layer of work.layers) {
+        if (layer.groupId === group.id) delete layer.groupId;
+      }
+      work.layerGroups = work.layerGroups.filter((g) => g.id !== group.id);
+      return;
+    }
+    case 'layerGroupAssign': {
+      const group = groupById(work, op.id);
+      const targets = layersByIds(work, op.layerIds);
+      for (const target of targets) target.groupId = group.id;
+      const memberIds = new Set(work.layers.filter((l) => l.groupId === group.id).map((l) => l.id));
+      makeLayersContiguous(work, memberIds);
+      pruneEmptyGroups(work);
+      return;
+    }
+    case 'layerGroupUnassign': {
+      const onlyGroup = op.id !== undefined && op.id !== null && op.id !== '' ? groupById(work, op.id).id : null;
+      const targets = layersByIds(work, op.layerIds);
+      for (const target of targets) {
+        if (!target.groupId) continue;
+        if (onlyGroup && target.groupId !== onlyGroup) continue;
+        delete target.groupId;
+      }
+      pruneEmptyGroups(work);
+      return;
+    }
     default: {
       const t = (op as { type: string }).type;
       throw new ChartError(
-        `Unknown op type "${t}". Supported ops: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, tileRegion, scaleRegion, resize, paletteAdd, paletteUpdate, paletteRemove, layerAdd, layerDuplicate, layerRename, layerUpdate, layerRemove, layerReorder, layerActivate.`,
+        `Unknown op type "${t}". Supported ops: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, tileRegion, scaleRegion, resize, paletteAdd, paletteUpdate, paletteRemove, layerAdd, layerDuplicate, layerRename, layerUpdate, layerRemove, layerReorder, layerActivate, layerGroupCreate, layerGroupRename, layerGroupRemove, layerGroupAssign, layerGroupUnassign.`,
       );
     }
   }
@@ -1238,12 +1436,23 @@ export function applyOps(doc: ChartDoc, ops: ChartOp[]): ChartDoc {
     doc: { ...doc, palette: doc.palette, cells: doc.cells },
     palette: doc.palette.map((c) => ({ ...c })),
     layers: resolved.layers,
+    layerGroups: resolved.layerGroups,
     activeLayerId: resolved.activeLayerId,
     cells: doc.cells.map((row) => row.slice()),
   };
   ops.forEach((op, i) => applyOne(work, op, i));
+  pruneEmptyGroups(work);
   const cells = flattenLayers(work.layers, work.doc.width, work.doc.height);
-  return { ...work.doc, palette: work.palette, cells, layers: work.layers, activeLayerId: work.activeLayerId };
+  const next: ChartDoc = {
+    ...work.doc,
+    palette: work.palette,
+    cells,
+    layers: work.layers,
+    activeLayerId: work.activeLayerId,
+  };
+  if (work.layerGroups.length > 0) next.layerGroups = work.layerGroups;
+  else delete next.layerGroups;
+  return next;
 }
 
 /* ------------------------------------------------------------------ */

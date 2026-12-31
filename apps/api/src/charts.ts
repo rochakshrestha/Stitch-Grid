@@ -21,9 +21,11 @@ import {
   resolveChartLayers,
   validateCells,
   validateChartLayers,
+  validateChartGroups,
   type ChartDiff,
   type ChartDoc,
   type ChartLayer,
+  type ChartLayerGroup,
   type ChartOp,
   type ChartProgress,
   type ChartRecord,
@@ -185,17 +187,18 @@ export interface VersionSummary {
   colorsUsed: number;
 }
 
-function rowLayers(row: ChartRow): { layers: ChartLayer[]; activeLayerId: string } {
+function rowLayers(row: ChartRow): { layers: ChartLayer[]; activeLayerId: string; layerGroups: ChartLayerGroup[] } {
   return resolveChartLayers({
     cells: row.cells,
     layers: row.layers ?? undefined,
+    layerGroups: row.layerGroups ?? undefined,
     activeLayerId: row.activeLayerId ?? undefined,
   });
 }
 
 function toRecord(row: ChartRow): ChartRecord {
-  const { layers, activeLayerId } = rowLayers(row);
-  return {
+  const { layers, activeLayerId, layerGroups } = rowLayers(row);
+  const record: ChartRecord = {
     id: row.id,
     title: row.title,
     craft: row.craft as CraftId,
@@ -211,11 +214,13 @@ function toRecord(row: ChartRow): ChartRecord {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
+  if (layerGroups.length > 0) record.layerGroups = layerGroups;
+  return record;
 }
 
 function toDoc(row: ChartRow): ChartDoc {
-  const { layers, activeLayerId } = rowLayers(row);
-  return {
+  const { layers, activeLayerId, layerGroups } = rowLayers(row);
+  const doc: ChartDoc = {
     id: row.id,
     title: row.title,
     craft: row.craft as CraftId,
@@ -229,6 +234,8 @@ function toDoc(row: ChartRow): ChartDoc {
     gauge: row.gauge ?? null,
     pattern: row.pattern ?? null,
   };
+  if (layerGroups.length > 0) doc.layerGroups = layerGroups;
+  return doc;
 }
 
 function getRow(db: AppDb, id: string, ownerId?: string, includeDeleted = false): ChartRow | undefined {
@@ -300,6 +307,7 @@ export function createChart(
     palette: doc.palette,
     cells: doc.cells,
     layers: doc.layers ?? null,
+    layerGroups: doc.layerGroups ?? null,
     activeLayerId: doc.activeLayerId ?? null,
     gauge,
     pattern,
@@ -489,6 +497,7 @@ export function applyChartOps(
           palette: next.palette,
           cells: next.cells,
           layers: next.layers ?? null,
+          layerGroups: next.layerGroups ?? null,
           activeLayerId: next.activeLayerId ?? null,
           updatedAt: now,
         })
@@ -514,6 +523,7 @@ export function applyChartOps(
         palette: next.palette,
         cells: next.cells,
         layers: next.layers ?? null,
+        layerGroups: next.layerGroups ?? null,
         activeLayerId: next.activeLayerId ?? null,
         version,
         updatedAt: now,
@@ -538,6 +548,7 @@ export function applyChartOps(
       palette: next.palette,
       cells: next.cells,
       layers: next.layers ?? null,
+      layerGroups: next.layerGroups ?? null,
       activeLayerId: next.activeLayerId ?? null,
       version,
       updatedAt: now,
@@ -556,6 +567,7 @@ export interface ReplaceStateRequest {
   mapping?: Record<string, string | null>;
   palette?: PaletteInputColor[];
   layers?: unknown;
+  layerGroups?: unknown;
   activeLayerId?: string;
   note?: string;
   gauge?: unknown;
@@ -565,7 +577,7 @@ export interface ReplaceStateRequest {
 export function buildReplacedChartDoc(
   row: ChartRow,
   input: ReplaceStateRequest,
-): { width: number; height: number; palette: PaletteColor[]; cells: number[][]; layers: ChartLayer[]; activeLayerId: string; gauge: GaugeSpec | null; pattern: PatternSettings | null; snapshot: ChartDoc } {
+): { width: number; height: number; palette: PaletteColor[]; cells: number[][]; layers: ChartLayer[]; layerGroups: ChartLayerGroup[]; activeLayerId: string; gauge: GaugeSpec | null; pattern: PatternSettings | null; snapshot: ChartDoc } {
   const nextGauge = 'gauge' in input ? normalizeGauge(input.gauge) : (row.gauge ?? null);
   const nextPattern = 'pattern' in input ? normalizePattern(input.pattern) : (row.pattern ?? null);
   const palette: PaletteColor[] = input.palette ? finalizePalette(input.palette) : row.palette.map((c) => ({ ...c }));
@@ -609,9 +621,21 @@ export function buildReplacedChartDoc(
   }
 
   let layers: ChartLayer[];
+  let layerGroups: ChartLayerGroup[];
   let activeLayerId: string;
   if (input.layers !== undefined) {
     layers = validateChartLayers(input.layers, width, height, palette.length);
+    const groups = validateChartGroups(input.layerGroups);
+    const groupIds = new Set(groups.map((g) => g.id));
+    for (const layer of layers) {
+      if (layer.groupId && !groupIds.has(layer.groupId)) {
+        throw new ChartError(`layers: unknown layer group "${layer.groupId}".`);
+      }
+    }
+    const usedGroupIds = new Set(
+      layers.map((l) => l.groupId).filter((v): v is string => typeof v === 'string' && v.length > 0),
+    );
+    layerGroups = groups.filter((g) => usedGroupIds.has(g.id));
     activeLayerId =
       typeof input.activeLayerId === 'string' && layers.some((l) => l.id === input.activeLayerId)
         ? input.activeLayerId
@@ -619,6 +643,7 @@ export function buildReplacedChartDoc(
     cells = flattenLayers(layers, width, height);
   } else {
     layers = [baseLayer(cells)];
+    layerGroups = [];
     activeLayerId = BASE_LAYER_ID;
   }
 
@@ -631,12 +656,13 @@ export function buildReplacedChartDoc(
     palette,
     cells,
     layers,
+    ...(layerGroups.length > 0 ? { layerGroups } : {}),
     activeLayerId,
     version: row.version + 1,
     gauge: nextGauge,
     pattern: nextPattern,
   };
-  return { width, height, palette, cells, layers, activeLayerId, gauge: nextGauge, pattern: nextPattern, snapshot };
+  return { width, height, palette, cells, layers, layerGroups, activeLayerId, gauge: nextGauge, pattern: nextPattern, snapshot };
 }
 
 export function previewReplaceChartState(db: AppDb, id: string, input: ReplaceStateRequest, ownerId?: string): ChartDiff {
@@ -655,7 +681,7 @@ export function replaceChartState(
   const row = requireRow(db, id, ownerId);
   assertChartVersion(db, row, meta?.expectedVersion);
   const built = buildReplacedChartDoc(row, input);
-  const { width, height, palette, cells, layers, activeLayerId, gauge: nextGauge, pattern: nextPattern, snapshot } = built;
+  const { width, height, palette, cells, layers, layerGroups, activeLayerId, gauge: nextGauge, pattern: nextPattern, snapshot } = built;
   const version = row.version + 1;
   const now = new Date().toISOString();
   const actor = sanitizeLabel(meta?.actor);
@@ -668,6 +694,7 @@ export function replaceChartState(
         palette,
         cells,
         layers,
+        layerGroups,
         activeLayerId,
         gauge: nextGauge,
         pattern: nextPattern,
@@ -701,6 +728,7 @@ export function replaceChartState(
     palette,
     cells,
     layers,
+    layerGroups,
     activeLayerId,
     gauge: nextGauge,
     pattern: nextPattern,
@@ -792,8 +820,9 @@ export function restoreVersion(
   const source = sanitizeLabel(meta?.source, 32);
   const restoredGauge = snap.gauge === undefined ? (row.gauge ?? null) : normalizeGauge(snap.gauge);
   const restoredPattern = snap.pattern === undefined ? (row.pattern ?? null) : normalizePattern(snap.pattern);
-  const resolved = resolveChartLayers({ cells: snap.cells, layers: snap.layers, activeLayerId: snap.activeLayerId });
+  const resolved = resolveChartLayers({ cells: snap.cells, layers: snap.layers, layerGroups: snap.layerGroups, activeLayerId: snap.activeLayerId });
   const layers = resolved.layers;
+  const layerGroups = resolved.layerGroups;
   const activeLayerId = resolved.activeLayerId;
   const cells = flattenLayers(layers, snap.width, snap.height);
   const snapshot: ChartDoc = {
@@ -807,6 +836,8 @@ export function restoreVersion(
     gauge: restoredGauge,
     pattern: restoredPattern,
   };
+  if (layerGroups.length > 0) snapshot.layerGroups = layerGroups;
+  else delete snapshot.layerGroups;
   db.transaction((tx) => {
     const res = tx.update(charts)
       .set({
@@ -815,6 +846,7 @@ export function restoreVersion(
         palette: snap.palette,
         cells,
         layers,
+        layerGroups,
         activeLayerId,
         gauge: restoredGauge,
         pattern: restoredPattern,
@@ -840,6 +872,7 @@ export function restoreVersion(
     palette: snap.palette,
     cells,
     layers,
+    layerGroups,
     activeLayerId,
     gauge: restoredGauge,
     pattern: restoredPattern,

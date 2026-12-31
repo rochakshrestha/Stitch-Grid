@@ -897,6 +897,8 @@ export function createMcpServer(client?: McpApiClient): McpServer {
         'layers: {"type":"layerAdd","name":"Details"} (blank top layer, becomes active), {"type":"layerDuplicate","id":"base"}, ' +
         '{"type":"layerRename","id":"base","name":"Background"}, {"type":"layerUpdate","id":"base","visible":false} or "locked":true, ' +
         '{"type":"layerRemove","id":"layer-2"}, {"type":"layerReorder","id":"layer-2","toIndex":0}, {"type":"layerActivate","id":"base"}; ' +
+        'layer groups: {"type":"layerGroupCreate","name":"Face","layerIds":["base","layer-2"]}, {"type":"layerGroupRename","id":"group-1","name":"Head"}, ' +
+        '{"type":"layerGroupAssign","id":"group-1","layerIds":["layer-3"]}, {"type":"layerGroupUnassign","layerIds":["base"]}, {"type":"layerGroupRemove","id":"group-1"} (grouped layers stay contiguous); ' +
         'drawing ops default to the active layer (add `layerId` to target another layer or `allLayers:true` for all layers); ' +
         'plus "set", "rect", "fill", "line", "stamp" with the same fields as the dedicated tools. ' + COORDS,
       inputSchema: {

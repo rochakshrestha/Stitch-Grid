@@ -672,6 +672,71 @@ describe('chart layers API', () => {
     expect(removed.json.chart.layers).toHaveLength(2);
   });
 
+  test('layer groups persist through ops, state replace and version restore', async () => {
+    const created = await call('POST', '/api/charts', { title: 'Layer groups', craft: 'pixel', width: 4, height: 4 });
+    expect(created.status).toBe(201);
+    const id = created.json.id;
+    const grouped = await call('POST', `/api/charts/${id}/ops`, {
+      ops: [
+        { type: 'set', cells: [[1, 1, 'red']] },
+        { type: 'layerAdd', id: 'top', name: 'Top' },
+        { type: 'set', cells: [[1, 1, 'blue'], [2, 2, 'blue']] },
+        { type: 'layerGroupCreate', id: 'g1', name: 'Detail', layerIds: ['top', 'base'] },
+      ],
+    });
+    expect(grouped.status).toBe(200);
+    expect(grouped.json.chart.layerGroups).toEqual([{ id: 'g1', name: 'Detail' }]);
+    expect(grouped.json.chart.layers.map((l: any) => l.id)).toEqual(['base', 'top']);
+    expect(grouped.json.chart.layers.every((l: any) => l.groupId === 'g1')).toBe(true);
+
+    const renamed = await call('POST', `/api/charts/${id}/ops`, {
+      ops: [
+        { type: 'layerGroupRename', id: 'g1', name: 'Main' },
+        { type: 'layerGroupUnassign', layerIds: ['base'] },
+      ],
+    });
+    expect(renamed.status).toBe(200);
+    expect(renamed.json.chart.layerGroups).toEqual([{ id: 'g1', name: 'Main' }]);
+    expect(renamed.json.chart.layers.find((l: any) => l.id === 'base').groupId).toBeUndefined();
+    expect(renamed.json.chart.layers.find((l: any) => l.id === 'top').groupId).toBe('g1');
+
+    const fetched = await call('GET', `/api/charts/${id}`);
+    expect(fetched.json.layerGroups).toEqual([{ id: 'g1', name: 'Main' }]);
+    expect(fetched.json.layers.find((l: any) => l.id === 'top').groupId).toBe('g1');
+
+    const layers = [
+      { id: 'under', name: 'Under', visible: true, locked: false, groupId: 'g2', cells: [[0, -1], [-1, -1]] },
+      { id: 'over', name: 'Over', visible: true, locked: false, groupId: 'g2', cells: [[-1, 4], [-1, -1]] },
+    ];
+    const replaced = await call('PUT', `/api/charts/${id}/state`, {
+      width: 2,
+      height: 2,
+      layers,
+      layerGroups: [{ id: 'g2', name: 'Pair' }],
+      activeLayerId: 'over',
+      palette: created.json.palette,
+      note: 'Grouped state',
+    });
+    expect(replaced.status).toBe(200);
+    expect(replaced.json.layerGroups).toEqual([{ id: 'g2', name: 'Pair' }]);
+    expect(replaced.json.layers.map((l: any) => l.groupId)).toEqual(['g2', 'g2']);
+
+    const bad = await call('PUT', `/api/charts/${id}/state`, {
+      width: 2,
+      height: 2,
+      layers: [{ id: 'solo', name: 'Solo', cells: [[-1, -1], [-1, -1]] }, ...layers],
+      layerGroups: [],
+      palette: created.json.palette,
+    });
+    expect(bad.status).toBe(400);
+    expect(bad.json.error).toContain('unknown layer group');
+
+    const restored = await call('POST', `/api/charts/${id}/restore/${grouped.json.chart.version}`);
+    expect(restored.status).toBe(200);
+    expect(restored.json.layerGroups).toEqual([{ id: 'g1', name: 'Detail' }]);
+    expect(restored.json.layers.find((l: any) => l.id === 'top').groupId).toBe('g1');
+  });
+
   test('state replace and version restore preserve layers and active selection', async () => {
     const created = await call('POST', '/api/charts', { title: 'Layer restore', craft: 'pixel', width: 3, height: 3 });
     const id = created.json.id;

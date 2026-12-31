@@ -114,11 +114,25 @@ export function diffChartDocs(before: ChartDoc, after: ChartDoc, maxSamples = 40
 
   const beforeLayers = before.layers ?? [];
   const afterLayers = after.layers ?? [];
+  const beforeGroups = before.layerGroups ?? [];
+  const afterGroups = after.layerGroups ?? [];
   const layersChanged =
     beforeLayers.length !== afterLayers.length ||
     beforeLayers.some((bl, i) => {
       const al = afterLayers[i];
-      return !al || al.id !== bl.id || al.name !== bl.name || al.visible !== bl.visible || al.locked !== bl.locked;
+      return (
+        !al ||
+        al.id !== bl.id ||
+        al.name !== bl.name ||
+        al.visible !== bl.visible ||
+        al.locked !== bl.locked ||
+        (bl.groupId ?? null) !== (al.groupId ?? null)
+      );
+    }) ||
+    beforeGroups.length !== afterGroups.length ||
+    beforeGroups.some((bg, i) => {
+      const ag = afterGroups[i];
+      return !ag || ag.id !== bg.id || ag.name !== bg.name;
     });
 
   const bbox =

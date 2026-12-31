@@ -19,6 +19,7 @@ import {
   resolveChartLayers,
   type ChartDoc,
   type ChartLayer,
+  type ChartLayerGroup,
   type ChartOp,
   type ChartRecord,
   type CraftId,
@@ -159,17 +160,18 @@ export interface ProjectView {
   updatedAt: string;
 }
 
-function chartLayers(row: ChartRow): { layers: ChartLayer[]; activeLayerId: string } {
+function chartLayers(row: ChartRow): { layers: ChartLayer[]; activeLayerId: string; layerGroups: ChartLayerGroup[] } {
   return resolveChartLayers({
     cells: row.cells,
     layers: row.layers ?? undefined,
+    layerGroups: row.layerGroups ?? undefined,
     activeLayerId: row.activeLayerId ?? undefined,
   });
 }
 
 function toChartRecord(row: ChartRow): ChartRecord {
-  const { layers, activeLayerId } = chartLayers(row);
-  return {
+  const { layers, activeLayerId, layerGroups } = chartLayers(row);
+  const record: ChartRecord = {
     id: row.id,
     title: row.title,
     craft: row.craft as CraftId,
@@ -185,11 +187,13 @@ function toChartRecord(row: ChartRow): ChartRecord {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
+  if (layerGroups.length > 0) record.layerGroups = layerGroups;
+  return record;
 }
 
 function toChartDoc(row: ChartRow): ChartDoc {
-  const { layers, activeLayerId } = chartLayers(row);
-  return {
+  const { layers, activeLayerId, layerGroups } = chartLayers(row);
+  const doc: ChartDoc = {
     id: row.id,
     title: row.title,
     craft: row.craft as CraftId,
@@ -203,6 +207,8 @@ function toChartDoc(row: ChartRow): ChartDoc {
     gauge: row.gauge ?? null,
     pattern: row.pattern ?? null,
   };
+  if (layerGroups.length > 0) doc.layerGroups = layerGroups;
+  return doc;
 }
 
 function requireProjectRow(db: AppDb, id: string, ownerId?: string, includeDeleted = false): ProjectRow {
@@ -558,6 +564,7 @@ export function createProject(db: AppDb, input: CreateProjectRequest, ownerId?: 
             palette: doc.palette,
             cells: doc.cells,
             layers: doc.layers ?? null,
+            layerGroups: doc.layerGroups ?? null,
             activeLayerId: doc.activeLayerId ?? null,
             gauge: doc.gauge ?? null,
             pattern: doc.pattern ?? null,
@@ -799,6 +806,7 @@ export function addProjectPart(
           palette: doc.palette,
           cells: doc.cells,
           layers: doc.layers ?? null,
+          layerGroups: doc.layerGroups ?? null,
           activeLayerId: doc.activeLayerId ?? null,
           gauge: doc.gauge ?? null,
           pattern: doc.pattern ?? null,
@@ -1068,6 +1076,7 @@ export function applyProjectOps(
           palette: u.next.palette,
           cells: u.next.cells,
           layers: u.next.layers ?? null,
+          layerGroups: u.next.layerGroups ?? null,
           activeLayerId: u.next.activeLayerId ?? null,
           version: u.version,
           updatedAt: now,
