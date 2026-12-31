@@ -494,13 +494,22 @@ function EditorPage() {
   const [knitGarment, setKnitGarment] = useState<Garment>('sweater');
   const [tabletWorkspace, setTabletWorkspace] = useState<'chart' | 'preview'>('chart');
   useEffect(() => {
-    const mq = window.matchMedia('(min-width: 1024px)');
+    let mq: MediaQueryList;
+    try {
+      mq = window.matchMedia('(min-width: 1024px)');
+    } catch {
+      return;
+    }
     const onChange = () => {
       if (mq.matches) setTabletWorkspace('chart');
     };
     onChange();
-    mq.addEventListener?.('change', onChange);
-    return () => mq.removeEventListener?.('change', onChange);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    mq.addListener?.(onChange);
+    return () => mq.removeListener?.(onChange);
   }, []);
   const [wandMode, setWandMode] = useState<WandMode>(() => {
     try {
@@ -638,14 +647,16 @@ function EditorPage() {
     if (!hadActive) return;
     // Wait for the in-flight stroke save to land before the server-rendered download reads the chart.
     e.preventDefault();
-    void queueRef.current.then(() => {
-      const a = document.createElement('a');
-      a.href = href;
-      if (download) a.download = download;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    });
+    void queueRef.current
+      .then(() => {
+        const a = document.createElement('a');
+        a.href = href;
+        if (download) a.download = download;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      })
+      .catch(() => {});
   }, []);
 
   // Track pen capability changes (e.g. Apple Pencil paired/unpaired).
@@ -657,8 +668,12 @@ function EditorPage() {
       return;
     }
     const onChange = () => setPenCapable(mq.matches);
-    mq.addEventListener?.('change', onChange);
-    return () => mq.removeEventListener?.('change', onChange);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    mq.addListener?.(onChange);
+    return () => mq.removeListener?.(onChange);
   }, []);
 
   const applyDoc = useCallback(
@@ -2225,7 +2240,7 @@ function EditorPage() {
       setPasteNewLayer(false);
       pulseLayerHighlight();
       applyDoc({ ...cur, activeLayerId: id });
-      queueRef.current = queueRef.current.then(async () => {
+      const syncActiveLayer = async () => {
         const latest = docRef.current;
         if (!latest || latest.activeLayerId !== id) return;
         try {
@@ -2234,7 +2249,8 @@ function EditorPage() {
         } catch {
           /* non-critical persisted preference; may conflict with concurrent edits */
         }
-      });
+      };
+      queueRef.current = queueRef.current.then(syncActiveLayer, syncActiveLayer);
     },
     [applyDoc, pulseLayerHighlight],
   );
@@ -2570,9 +2586,9 @@ function EditorPage() {
 
   const openOrReturnGarment = useCallback(() => {
     if (returnTo) {
-      void navigate({ to: returnTo });
+      void navigate({ to: returnTo }).catch(() => {});
     } else {
-      void navigate({ to: '/garment/$chartId', params: { chartId: docRef.current?.id ?? chartId } });
+      void navigate({ to: '/garment/$chartId', params: { chartId: docRef.current?.id ?? chartId } }).catch(() => {});
     }
   }, [navigate, returnTo, chartId]);
 
@@ -5340,7 +5356,7 @@ function EditorPage() {
               description: 'Follow-along row, column & diagonal tracker',
               icon: Hand,
               keywords: 'track row progress knit crochet',
-              onSelect: () => void navigate({ to: '/make/$chartId', params: { chartId: doc.id } }),
+              onSelect: () => void navigate({ to: '/make/$chartId', params: { chartId: doc.id } }).catch(() => {}),
             },
             {
               id: 'open-knit',
@@ -5370,7 +5386,7 @@ function EditorPage() {
               description: 'Manage display name, password, keys and paired clients',
               icon: SlidersHorizontal,
               keywords: 'profile account api keys clients status',
-              onSelect: () => void navigate({ to: '/profile' }),
+              onSelect: () => void navigate({ to: '/profile' }).catch(() => {}),
             },
             {
               id: 'open-instructions',
@@ -5570,7 +5586,7 @@ function EditorPage() {
               group: 'Help',
               label: 'Open interactive feature guide',
               icon: BookOpen,
-              onSelect: () => void navigate({ to: '/features' }),
+              onSelect: () => void navigate({ to: '/features' }).catch(() => {}),
             },
             ...(canUndo
               ? [
@@ -5604,7 +5620,7 @@ function EditorPage() {
                 description: `${CRAFT_META[c.craft]?.short ?? c.craft} · ${c.width}×${c.height} · ${c.stitches} sts`,
                 icon: LayoutGrid,
                 keywords: `open chart switch ${c.craft} ${CRAFT_META[c.craft]?.short ?? ''}`,
-                onSelect: () => void navigate({ to: '/charts/$chartId', params: { chartId: c.id } }),
+                onSelect: () => void navigate({ to: '/charts/$chartId', params: { chartId: c.id } }).catch(() => {}),
               }),
             ),
           ];

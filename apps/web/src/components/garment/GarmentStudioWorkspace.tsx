@@ -494,7 +494,7 @@ export function GarmentStudioWorkspace({
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
-        void persistRef.current(latestLayoutRef.current);
+        void persistRef.current(latestLayoutRef.current).catch(() => {});
       }
     };
   }, [studioKey]);
@@ -551,13 +551,13 @@ export function GarmentStudioWorkspace({
       if (saveTimerRef.current) {
         clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
-        void persistRef.current(latestLayoutRef.current);
+        void persistRef.current(latestLayoutRef.current).catch(() => {});
       }
       void navigate({
         to: '/charts/$chartId',
         params: { chartId: target.sourceChartId },
         search: garmentReturnPath ? { returnTo: garmentReturnPath } : {},
-      });
+      }).catch(() => {});
     },
     [navigate, garmentReturnPath],
   );
@@ -1090,6 +1090,8 @@ export function GarmentStudioWorkspace({
       try {
         const rec = await api.getChart(id);
         addMotifFromChart(rec);
+      } catch (err) {
+        setCreateError(err instanceof Error ? err.message : 'Could not load chart motif.');
       } finally {
         setLoadingMotifChartId(null);
       }

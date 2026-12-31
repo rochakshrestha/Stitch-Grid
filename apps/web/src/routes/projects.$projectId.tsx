@@ -576,7 +576,11 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
   const onPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
     const p = pointFromEvent(e);
     if (tool === 'select') {
       pointerRef.current = { mode: 'select', x: p.x, y: p.y };

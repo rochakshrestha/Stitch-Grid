@@ -71,7 +71,7 @@ function ProfilePage() {
       to: '/profile',
       search: next === 'profile' ? {} : { section: next },
       replace: true,
-    });
+    }).catch(() => {});
   };
 
   // Profile state
@@ -334,7 +334,7 @@ function ProfilePage() {
     setSigningOut(true);
     try {
       await logout();
-      void navigate({ to: '/' });
+      void navigate({ to: '/' }).catch(() => {});
     } catch (err) {
       setProfileErr((err as Error)?.message || 'Sign out failed.');
       setSigningOut(false);

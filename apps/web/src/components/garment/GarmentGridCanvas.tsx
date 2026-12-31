@@ -2319,7 +2319,11 @@ export function GarmentGridCanvas({
       pt.x >= originX &&
       pt.x <= originX + grid.cols * cellW
     ) {
-      e.currentTarget.setPointerCapture(e.pointerId);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
       borDragRef.current = { startClientX: e.clientX, origShift: shiftCols };
       setIsDraggingBor(true);
       setHoverInfo(null);
@@ -2329,7 +2333,11 @@ export function GarmentGridCanvas({
     if (selectedMotif && isOverResizeHandle(pt.x, pt.y)) {
       const src = sourcesById[selectedMotif.sourceChartId] ?? (selectedMotif.sourceChartId === primaryDoc.id ? primaryDoc : null);
       const srcAspect = src ? src.width / Math.max(1, src.height) : selectedMotif.widthStitches / Math.max(1, selectedMotif.heightRounds);
-      e.currentTarget.setPointerCapture(e.pointerId);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
       setIsDragging(true);
       setDraggingMotifId(selectedMotif.id);
       setHoverInfo(null);
@@ -2402,7 +2410,11 @@ export function GarmentGridCanvas({
     const hitMotif = layout.motifs.find((m) => m.id === hitId);
     if (!hitMotif || hitMotif.locked) return;
 
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
     setIsDragging(true);
     setDraggingMotifId(hitMotif.id);
     setHoverInfo(null);

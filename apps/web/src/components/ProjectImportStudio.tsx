@@ -1696,7 +1696,11 @@ export function ProjectImportStudio({
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
     const rect = e.currentTarget.getBoundingClientRect();
     loupeDragRef.current = { pointerId: e.pointerId, offsetX: e.clientX - rect.left, offsetY: e.clientY - rect.top };
     e.currentTarget.style.cursor = 'grabbing';
@@ -1719,7 +1723,11 @@ export function ProjectImportStudio({
     const drag = loupeDragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
     loupeDragRef.current = null;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
     e.currentTarget.style.cursor = 'grab';
   };
 
@@ -1809,7 +1817,11 @@ export function ProjectImportStudio({
     if (!source) return;
     if ((e.button === 1 || panMode || spaceDownRef.current) && sourceZoom > 1 && sourceViewportRef.current) {
       e.preventDefault();
-      e.currentTarget.setPointerCapture(e.pointerId);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
       panDragRef.current = {
         pointerId: e.pointerId,
         startX: e.clientX,
@@ -1831,7 +1843,11 @@ export function ProjectImportStudio({
       setEyedropperHover(null);
       return;
     }
-    canvas.setPointerCapture(e.pointerId);
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
 
     if (boxMode && selectedPart && selectedPart.mode === 'grid') {
       setLoupeHidden(false);
@@ -1961,7 +1977,11 @@ export function ProjectImportStudio({
     const pan = panDragRef.current;
     if (pan && pan.pointerId === e.pointerId) {
       panDragRef.current = null;
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
       e.currentTarget.style.cursor = panMode || spaceDownRef.current ? 'grab' : 'crosshair';
       return;
     }
@@ -1974,7 +1994,11 @@ export function ProjectImportStudio({
     updateBoxDragRect(null);
     updateDragTargetKey(null);
     if (!source || !state) return;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
 
     if (state.mode === 'box') {
       if (rect && rect.width >= 3 && rect.height >= 3) {
@@ -2203,7 +2227,7 @@ export function ProjectImportStudio({
       });
       queryClient.invalidateQueries({ queryKey: ['projects'] });
       queryClient.invalidateQueries({ queryKey: ['charts'] });
-      navigate({ to: '/projects/$projectId', params: { projectId: project.id } });
+      void navigate({ to: '/projects/$projectId', params: { projectId: project.id } }).catch(() => {});
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Could not create the project.');
       setPending(false);

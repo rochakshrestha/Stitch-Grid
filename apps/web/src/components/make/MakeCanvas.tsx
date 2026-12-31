@@ -288,7 +288,11 @@ export function MakeCanvas({
           if (e.button !== 0 && e.pointerType === 'mouse') return;
           const cell = cellFromEvent(e);
           if (!cell) return;
-          e.currentTarget.setPointerCapture(e.pointerId);
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            /* ignore */
+          }
           const visited = new Set<string>([cellKey(cell.row, cell.col)]);
           dragRef.current = { visited, pointerId: e.pointerId };
           toggleAt(cell.row, cell.col);

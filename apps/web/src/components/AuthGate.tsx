@@ -48,9 +48,13 @@ export function AuthGate({
     setError(null);
     setNotice(null);
     if (next !== 'reset' && resetToken && typeof window !== 'undefined') {
-      const url = new URL(window.location.href);
-      url.searchParams.delete('resetToken');
-      window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('resetToken');
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+      } catch {
+        /* ignore history restrictions */
+      }
       setResetToken(null);
     }
   };
@@ -95,9 +99,13 @@ export function AuthGate({
       try {
         const res = await api.resetPassword({ token: resetToken, password });
         if (typeof window !== 'undefined') {
-          const url = new URL(window.location.href);
-          url.searchParams.delete('resetToken');
-          window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('resetToken');
+            window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+          } catch {
+            /* ignore history restrictions */
+          }
         }
         onAuthenticated(res.user);
       } catch (err) {

@@ -131,7 +131,12 @@ export function InstantTooltipProvider() {
 
     const onFocusIn = (e: FocusEvent) => {
       const target = findTarget(e.target);
-      if (target && target.matches(':focus-visible')) showFor(target);
+      if (!target) return;
+      try {
+        if (target.matches(':focus-visible')) showFor(target);
+      } catch {
+        // Older WebKit can throw SyntaxError on :focus-visible
+      }
     };
 
     const isAltKey = (e: KeyboardEvent) =>

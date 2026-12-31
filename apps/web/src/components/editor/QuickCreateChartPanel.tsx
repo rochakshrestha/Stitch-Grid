@@ -62,7 +62,7 @@ export function QuickCreateChartPanel({
       touchedCraftRef.current = false;
       onCreated?.();
       void queryClient.invalidateQueries({ queryKey: ['charts'] });
-      void navigate({ to: '/charts/$chartId', params: { chartId: created.id } });
+      void navigate({ to: '/charts/$chartId', params: { chartId: created.id } }).catch(() => {});
     },
     onError: (err) => {
       setError(err instanceof Error ? err.message : 'Could not create chart.');

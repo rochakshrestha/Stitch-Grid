@@ -187,7 +187,7 @@ function ImageImportPanel({
         gauge: payload.gauge ?? null,
       });
       queryClient.invalidateQueries({ queryKey: ['charts'] });
-      navigate({ to: '/charts/$chartId', params: { chartId: chart.id } });
+      void navigate({ to: '/charts/$chartId', params: { chartId: chart.id } }).catch(() => {});
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create the chart.');
       setPending(false);
@@ -335,7 +335,7 @@ function QrChartPanel({ crafts }: { crafts: CraftDef[] }) {
         lightHex,
       });
       queryClient.invalidateQueries({ queryKey: ['charts'] });
-      navigate({ to: '/charts/$chartId', params: { chartId: chart.id } });
+      void navigate({ to: '/charts/$chartId', params: { chartId: chart.id } }).catch(() => {});
     } catch (err) {
       setSubmitError(err instanceof Error ? err.message : 'Could not create the QR chart.');
       setPending(false);
@@ -525,7 +525,7 @@ function BlankChartForm({ crafts }: { crafts: CraftDef[] }) {
           height: value.height,
         });
         queryClient.invalidateQueries({ queryKey: ['charts'] });
-        navigate({ to: '/charts/$chartId', params: { chartId: chart.id } });
+        void navigate({ to: '/charts/$chartId', params: { chartId: chart.id } }).catch(() => {});
       } catch (err) {
         setSubmitError(err instanceof Error ? err.message : 'Could not create the chart.');
       }

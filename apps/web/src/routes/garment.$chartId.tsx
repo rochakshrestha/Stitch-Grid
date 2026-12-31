@@ -90,9 +90,14 @@ function GarmentStudioChartPage() {
       } catch {
         /* ignore storage cleanup errors */
       }
-      void api.saveGarmentLayout(chartId, initial).then((res) => {
-        queryClient.setQueryData(['garment', chartId], res);
-      });
+      void api
+        .saveGarmentLayout(chartId, initial)
+        .then((res) => {
+          queryClient.setQueryData(['garment', chartId], res);
+        })
+        .catch(() => {
+          /* ignore background migration failure; edits will persist normally */
+        });
     }
   }, [primaryDoc, garmentQuery.isFetched, garmentQuery.data, initialState, chartId, queryClient]);
 

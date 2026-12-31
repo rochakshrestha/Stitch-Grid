@@ -53,7 +53,11 @@ export function ResizeHandle({
       }}
       onPointerDown={(e) => {
         e.preventDefault();
-        e.currentTarget.setPointerCapture(e.pointerId);
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          /* ignore */
+        }
         startRef.current = { x: e.clientX, w: width };
         setDragging(true);
         onDraggingChange?.(true);
@@ -70,8 +74,12 @@ export function ResizeHandle({
           startRef.current = null;
           setDragging(false);
           onDraggingChange?.(false);
-          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-            e.currentTarget.releasePointerCapture(e.pointerId);
+          try {
+            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            }
+          } catch {
+            /* ignore */
           }
         }
       }}

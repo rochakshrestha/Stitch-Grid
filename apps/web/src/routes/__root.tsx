@@ -14,6 +14,7 @@ const LandingHomeView = lazy(() =>
 export const Route = createRootRoute({
   component: RootLayout,
   notFoundComponent: NotFound,
+  errorComponent: RootErrorBoundary,
 });
 
 function RootLayout() {
@@ -171,6 +172,26 @@ function NotFound() {
       <a href="/" className="btn btn-dark mt-6">
         Back to StitchGrid
       </a>
+    </div>
+  );
+}
+
+function RootErrorBoundary({ error, reset }: { error: unknown; reset: () => void }) {
+  const message = error instanceof Error && error.message ? error.message : 'An unexpected error occurred in the interface.';
+  return (
+    <div className="paper-dots flex min-h-screen flex-col items-center justify-center px-6 text-center">
+      <div className="card max-w-md p-6">
+        <h1 className="font-display text-2xl font-semibold text-ink">Something went wrong</h1>
+        <p className="mt-2 text-sm leading-relaxed text-ink-soft">{message}</p>
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+          <button type="button" onClick={reset} className="btn btn-dark px-4 py-2 text-xs">
+            Try again
+          </button>
+          <a href="/" className="btn btn-outline px-4 py-2 text-xs">
+            Back to StitchGrid
+          </a>
+        </div>
+      </div>
     </div>
   );
 }

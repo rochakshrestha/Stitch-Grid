@@ -307,7 +307,11 @@ export function QuickEditMotifModal({
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     const cell = pointToCell(e.clientX, e.clientY);
     if (!cell) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore pointer capture errors on synthetic/unsupported pointers */
+    }
     paintingRef.current = true;
     strokeChangedRef.current = false;
     applyAtCell(cell.r, cell.c, true);

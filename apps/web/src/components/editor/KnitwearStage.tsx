@@ -138,8 +138,8 @@ export function KnitwearStage({
     const rect = wrapRef.current?.getBoundingClientRect();
     if (!rect) return { x: focus.x, y: focus.y };
     return {
-      x: focus.x - vw / 2 + ((clientX - rect.left) / rect.width) * vw,
-      y: focus.y - vh / 2 + ((clientY - rect.top) / rect.height) * vh,
+      x: focus.x - vw / 2 + ((clientX - rect.left) / Math.max(1, rect.width)) * vw,
+      y: focus.y - vh / 2 + ((clientY - rect.top) / Math.max(1, rect.height)) * vh,
     };
   };
 
