@@ -22,6 +22,7 @@ import {
 import type { CraftId, GarmentType } from '@stitchgrid/core';
 import { Brand } from '@/components/Brand';
 import { DevicePairDialog } from '@/components/DevicePairDialog';
+import { InstallAppButton } from '@/components/InstallAppButton';
 import type { CreateChartMode } from '@/components/CreateChartPanel';
 import { ChartCard } from '@/components/ChartCard';
 import { ProjectCard } from '@/components/ProjectCard';
@@ -366,6 +367,11 @@ function HomePage() {
               <Link to="/profile" search={{ section: 'trash' }} onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 text-ink-soft transition hover:bg-paper">
                 Trash
               </Link>
+              <InstallAppButton
+                className="flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-ink transition hover:bg-paper"
+                label="Install desktop app"
+                onAction={closeMobileNav}
+              />
               <a
                 href="/docs"
                 target="_blank"
@@ -443,6 +449,7 @@ function HomePage() {
                 <Bot className="h-3.5 w-3.5" />
                 Agents &amp; MCP
               </Link>
+              <InstallAppButton className="btn btn-outline px-3 py-2 text-xs" label="Install app" />
             </div>
           </div>
         </section>

@@ -1,0 +1,57 @@
+{
+  "id": "/",
+  "name": "StitchGrid — Pattern Studio",
+  "short_name": "StitchGrid",
+  "description": "Agent-native pattern studio for pixel art, cross-stitch, fuse beads, diamond painting, knitting and crochet.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f3ecdd",
+  "theme_color": "#1d2b2f",
+  "lang": "en",
+  "dir": "ltr",
+  "categories": ["productivity", "lifestyle"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Open studio",
+      "short_name": "Studio",
+      "description": "Open your chart and garment workspace",
+      "url": "/?view=studio",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Feature guide",
+      "short_name": "Features",
+      "description": "Explore the editor, tools and keyboard shortcuts",
+      "url": "/features",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

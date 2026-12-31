@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { Brand } from '@/components/Brand';
+import { InstallAppButton } from '@/components/InstallAppButton';
 import { MCP_TOOL_COUNT, McpSetup, ToolChips } from '@/components/McpSetup';
 import { PixelBirdArt } from '@/components/PixelBirdArt';
 import { REST_ENDPOINTS } from '@/lib/restEndpoints';
@@ -222,6 +223,11 @@ export function LandingHomeView({
               >
                 New garment
               </button>
+              <InstallAppButton
+                className="flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-left text-ink transition hover:bg-paper"
+                label="Install desktop app"
+                onAction={closeMobileNav}
+              />
               <a
                 href="/docs"
                 target="_blank"
@@ -293,6 +299,10 @@ export function LandingHomeView({
                 <Bot className="h-4 w-4" />
                 Connect an agent
               </a>
+              <InstallAppButton
+                className="btn btn-outline px-4 py-2.5 text-[14px] sm:px-5 sm:py-3 sm:text-[15px]"
+                label="Install desktop app"
+              />
             </div>
             <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2 text-[12.5px] font-medium text-ink-soft sm:mt-8 sm:gap-x-5 sm:text-[13px]">
               {[`${MCP_TOOL_COUNT} MCP tools`, 'Garment Studio & AI fit', 'Draft branches & diff', 'PNG, SVG, PDF & Offline HTML'].map((t) => (
