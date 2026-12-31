@@ -10,6 +10,7 @@ import {
   insertLineOps,
   mapCellKeys,
   perceptualColorDistance,
+  planNonOverwritingMove,
   removeLineOps,
   scaleSelectionRect,
   shiftSelectionForInsert,
@@ -128,6 +129,44 @@ describe('color & pattern helpers', () => {
     ]);
     // move off the grid → to: null
     expect(mapCellKeys(['1,4'], 'move', 4, 4, 0, 1)).toEqual([{ from: '1,4', to: null }]);
+  });
+});
+
+describe('non-overwriting selection moves', () => {
+  test('moves selected cells into empty space and preserves existing colors', () => {
+    // row: R . B . — move R right by 1 into empty cell
+    let plan = planNonOverwritingMove([[0, -1, 2, -1]], 4, 1, { kind: 'cells', cells: ['1,1'], mode: 'color' }, 0, 1);
+    expect([...plan.changes.entries()].sort()).toEqual([
+      ['1,1', -1],
+      ['1,2', 0],
+    ]);
+    expect(plan.selection).toMatchObject({ kind: 'cells', cells: ['1,2'] });
+
+    // Moving onto the existing B is blocked: R stays put, B is untouched and erased nowhere.
+    plan = planNonOverwritingMove([[0, -1, 2, -1]], 4, 1, { kind: 'cells', cells: ['1,1'], mode: 'color' }, 0, 2);
+    expect(plan.changes.size).toBe(0);
+    expect(plan.selection).toMatchObject({ kind: 'cells', cells: ['1,1'] });
+  });
+
+  test('rect move does not overwrite a neighboring existing stitch', () => {
+    // R R B . — select cols 1..2 and move right by 1; B blocks the shift.
+    const plan = planNonOverwritingMove([[0, 0, 2, -1]], 4, 1, { row1: 1, col1: 1, row2: 1, col2: 2 }, 0, 1);
+    expect(plan.changes.size).toBe(0);
+    expect(plan.selectedKeys.sort()).toEqual(['1,1', '1,2']);
+  });
+
+  test('copy mode duplicates selected cells and leaves the originals in place', () => {
+    const plan = planNonOverwritingMove(
+      [[0, -1, 2, -1]],
+      4,
+      1,
+      { kind: 'cells', cells: ['1,1'], mode: 'color' },
+      0,
+      1,
+      true,
+    );
+    expect([...plan.changes.entries()]).toEqual([['1,2', 0]]);
+    expect(plan.selection).toMatchObject({ kind: 'cells', cells: ['1,2'] });
   });
 });
 

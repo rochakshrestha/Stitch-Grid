@@ -28,7 +28,7 @@ export function InspectorPanel({ doc, stats, onCopyAgentPrompt, embedded = false
       <div className="grid grid-cols-3 gap-2">
         {[
           { label: 'Stitches', value: stats.totalStitches.toLocaleString() },
-          { label: 'Colors used', value: `${stats.colorsUsed}/${doc.palette.length}` },
+          { label: 'Colors in grid', value: `${stats.colorsUsed}` },
           { label: 'Empty cells', value: stats.emptyCells.toLocaleString() },
         ].map((s) => (
           <div key={s.label} className="rounded-xl border border-line bg-white/60 px-2.5 py-2">

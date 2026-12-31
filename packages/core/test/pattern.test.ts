@@ -137,6 +137,37 @@ describe('tileRegion op', () => {
     // invalid repeat counts
     expect(() => applyOps(doc, [{ type: 'tileRegion', row1: 1, col1: 1, row2: 1, col2: 1, repeatCols: 0 }])).toThrow(/1 to 100/);
   });
+
+  test('tiles a motif right-to-left when direction is rtl', () => {
+    const doc = createChartDoc({ craft: 'pixel', width: 7, height: 3 });
+    const red = doc.palette.findIndex((c) => c.id === 'red');
+    const blue = doc.palette.findIndex((c) => c.id === 'blue');
+    const green = doc.palette.findIndex((c) => c.id === 'green');
+    const out = applyOps(doc, [
+      { type: 'set', cells: [[1, 6, 'red'], [1, 7, 'blue'], [2, 7, 'green']] },
+      { type: 'tileRegion', row1: 1, col1: 6, row2: 2, col2: 7, repeatCols: 3, repeatRows: 1, gapCols: 1, direction: 'rtl' },
+    ]);
+    // original at cols 6-7, copy at cols 3-4, clipped copy at cols 1-2
+    expect(out.cells[0]![5]).toBe(red);
+    expect(out.cells[0]![6]).toBe(blue);
+    expect(out.cells[0]![2]).toBe(red);
+    expect(out.cells[0]![3]).toBe(blue);
+    // third copy starts at column 0 and clips, leaving its right-hand blue column visible
+    expect(out.cells[0]![0]).toBe(blue);
+    expect(out.cells[1]![6]).toBe(green);
+    expect(() =>
+      applyOps(doc, [
+        {
+          type: 'tileRegion',
+          row1: 1,
+          col1: 1,
+          row2: 1,
+          col2: 1,
+          direction: 'sideways' as 'ltr',
+        },
+      ]),
+    ).toThrow(/direction/);
+  });
 });
 
 describe('stitch-aware written instructions', () => {

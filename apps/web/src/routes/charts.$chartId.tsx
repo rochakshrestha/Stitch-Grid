@@ -139,6 +139,7 @@ import {
   mapCellKeys,
   insertLineOps,
   parseKey,
+  planNonOverwritingMove,
   removeLineOps,
   scaleSelectionRect,
   selectionBounds,
@@ -267,15 +268,20 @@ function extractCellsSelection(doc: ChartRecord, sel: CellsSelection, cells = do
   return { width, height, cells: out, mask, mode: sel.mode, colorId: sel.colorId, colorIds: sel.colorIds, label: sel.label };
 }
 
-const TOOLS: Array<{ id: Tool; icon: typeof Pencil; label: string; key: string }> = [
-  { id: 'draw', icon: Pencil, label: 'Draw', key: 'B' },
-  { id: 'erase', icon: Eraser, label: 'Erase', key: 'E' },
-  { id: 'select', icon: MousePointer2, label: 'Select section', key: 'S' },
-  { id: 'wand', icon: Wand2, label: 'Select color (wand)', key: 'W' },
-  { id: 'fill', icon: PaintBucket, label: 'Fill area', key: 'G' },
-  { id: 'line', icon: Minus, label: 'Line', key: 'L' },
-  { id: 'rect', icon: Square, label: 'Rectangle', key: 'R' },
-  { id: 'eyedrop', icon: Pipette, label: 'Pick color', key: 'I' },
+const ALT_KEY_LABEL =
+  typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(`${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`)
+    ? 'Option'
+    : 'Alt';
+
+const TOOLS: Array<{ id: Tool; icon: typeof Pencil; label: string; key: string; altTip?: string }> = [
+  { id: 'draw', icon: Pencil, label: 'Draw', key: 'B', altTip: `${ALT_KEY_LABEL}-drag: copy selection · ${ALT_KEY_LABEL}-click: Pick color (I)` },
+  { id: 'erase', icon: Eraser, label: 'Erase', key: 'E', altTip: `${ALT_KEY_LABEL}-drag: copy selection · ${ALT_KEY_LABEL}-click: Pick color (I)` },
+  { id: 'select', icon: MousePointer2, label: 'Select section', key: 'S', altTip: `${ALT_KEY_LABEL}-drag: copy selection · drag: move` },
+  { id: 'wand', icon: Wand2, label: 'Select color (wand)', key: 'W', altTip: `${ALT_KEY_LABEL}-click: Subtract from selection` },
+  { id: 'fill', icon: PaintBucket, label: 'Fill area', key: 'G', altTip: `${ALT_KEY_LABEL}-click: Pick color (I)` },
+  { id: 'line', icon: Minus, label: 'Line', key: 'L', altTip: `${ALT_KEY_LABEL}-click: Pick color (I)` },
+  { id: 'rect', icon: Square, label: 'Rectangle', key: 'R', altTip: `${ALT_KEY_LABEL}-click: Pick color (I)` },
+  { id: 'eyedrop', icon: Pipette, label: 'Pick color', key: 'I', altTip: `${ALT_KEY_LABEL}-click: Pick color (I)` },
 ];
 
 interface Toast {
@@ -420,35 +426,33 @@ function EditorPage() {
     }
     return 'left';
   });
-  const cycleToolDock = useCallback(() => {
-    const order: Array<'left' | 'right' | 'bottom' | 'top'> = ['left', 'right', 'bottom', 'top'];
-    setToolDock((prev) => {
-      const next = order[(order.indexOf(prev) + 1) % order.length]!;
-      try {
-        window.localStorage.setItem('stitchgrid:tool-dock', next);
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
-  }, []);
-  const [toolRailCollapsed, setToolRailCollapsed] = useState<boolean>(() => {
+  const changeToolDock = useCallback((next: 'left' | 'right' | 'top' | 'bottom') => {
+    setToolDock(next);
     try {
-      return window.localStorage.getItem('stitchgrid:tool-rail-collapsed') === '1';
+      window.localStorage.setItem('stitchgrid:tool-dock', next);
     } catch {
-      return false;
+      /* ignore */
     }
-  });
-  const toggleToolRailCollapsed = useCallback(() => {
-    setToolRailCollapsed((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem('stitchgrid:tool-rail-collapsed', next ? '1' : '0');
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
+  }, []);
+  const [altHeld, setAltHeld] = useState(false);
+  useEffect(() => {
+    const isAlt = (e: KeyboardEvent) =>
+      e.key === 'Alt' || e.key === 'Option' || e.code === 'AltLeft' || e.code === 'AltRight';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isAlt(e)) setAltHeld(true);
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (isAlt(e)) setAltHeld(false);
+    };
+    const onBlur = () => setAltHeld(false);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', onBlur);
+    };
   }, []);
   const [toolFlash, setToolFlash] = useState(0);
   const [importPending, setImportPending] = useState(false);
@@ -1662,18 +1666,24 @@ function EditorPage() {
   }, [applyCellSet, applyOpsAndSave, notify]);
 
   const repeatSelection = useCallback(
-    (opts: { repeatCols: number; repeatRows: number; gapCols: number; gapRows: number }) => {
+    (opts: { repeatCols: number; repeatRows: number; gapCols: number; gapRows: number; direction: 'ltr' | 'rtl' }) => {
       const cur = docRef.current;
       const sel = selectionRef.current;
       if (!cur || !sel || isCellsSelection(sel)) return;
       applyOpsAndSave([{ type: 'tileRegion', ...sel, ...opts }], 'Repeat section');
       const w = sel.col2 - sel.col1 + 1;
       const h = sel.row2 - sel.row1 + 1;
+      const colStride = w + opts.gapCols;
       const row2 = Math.min(cur.height, sel.row1 + h * opts.repeatRows + opts.gapRows * (opts.repeatRows - 1) - 1);
-      const col2 = Math.min(cur.width, sel.col1 + w * opts.repeatCols + opts.gapCols * (opts.repeatCols - 1) - 1);
-      setSelection({ ...sel, row2, col2 });
+      if (opts.direction === 'rtl') {
+        const col1 = Math.max(1, sel.col1 - (opts.repeatCols - 1) * colStride);
+        setSelection({ ...sel, row2, col1, col2: sel.col2 });
+      } else {
+        const col2 = Math.min(cur.width, sel.col1 + w * opts.repeatCols + opts.gapCols * (opts.repeatCols - 1) - 1);
+        setSelection({ ...sel, row2, col2 });
+      }
       setRepeatOpen(false);
-      notify(`Tiled ${opts.repeatCols}×${opts.repeatRows} copies — selected the repeated block.`, 'success');
+      notify(`Tiled ${opts.repeatCols}×${opts.repeatRows} copies ${opts.direction === 'rtl' ? 'to the left' : 'to the right'} — selected the repeated block.`, 'success');
     },
     [applyOpsAndSave, notify],
   );
@@ -2106,7 +2116,7 @@ function EditorPage() {
   }, [applyOpsAndSave, fitToScreen, notify]);
 
   const moveSelection = useCallback(
-    (dRow: number, dCol: number, allowOutside = false) => {
+    (dRow: number, dCol: number, allowOutside = false, copy = false) => {
       const cur = docRef.current;
       const sel = selectionRef.current;
       if (!cur || !sel) return;
@@ -2119,52 +2129,26 @@ function EditorPage() {
         colDelta = clamped.dCol;
       }
       if (rowDelta === 0 && colDelta === 0) return;
-      if (isCellsSelection(sel)) {
-        if (sel.cells.length === 0) return;
-        const pairs = mapCellKeys(sel.cells, 'move', cur.width, cur.height, rowDelta, colDelta);
-        const changes = new Map<string, string | null>();
-        for (const p of pairs) changes.set(p.from, null);
-        const newKeys: string[] = [];
-        const activeCells = activeCellsOf(cur, activeLayerIdRef.current);
-        for (const p of pairs) {
-          if (!p.to) continue;
-          const [r, c] = parseKey(p.from);
-          const idx = activeCells[r - 1]?.[c - 1] ?? -1;
-          if (idx < 0) continue;
-          changes.set(p.to, cur.palette[idx]!.id);
-          newKeys.push(p.to);
-        }
-        if (newKeys.length === 0 || !applyCellSet(changes, 'Move cells')) return;
-        setSelection({ ...sel, cells: newKeys });
-        return;
+      const activeCells = activeCellsOf(cur, activeLayerIdRef.current);
+      const plan = planNonOverwritingMove(activeCells, cur.width, cur.height, sel, rowDelta, colDelta, copy);
+      if (!plan.selection || plan.selectedKeys.length === 0) return;
+      const changes = new Map<string, string | null>();
+      for (const [key, idx] of plan.changes) {
+        const color = idx >= 0 ? cur.palette[idx]?.id ?? null : null;
+        changes.set(key, color);
       }
-      const bounds = selectionBounds(sel);
-      if (!bounds) return;
-      // Dragged selections may travel past an edge without losing cells; on drop, cells still
-      // outside the grid are clipped and the selection snaps to the remaining bounds.
-      const moved: Selection = {
-        row1: bounds.row1 + rowDelta,
-        col1: bounds.col1 + colDelta,
-        row2: bounds.row2 + rowDelta,
-        col2: bounds.col2 + colDelta,
-      };
-      const clipped: Selection = {
-        row1: Math.max(1, moved.row1),
-        col1: Math.max(1, moved.col1),
-        row2: Math.min(cur.height, moved.row2),
-        col2: Math.min(cur.width, moved.col2),
-      };
-      if (clipped.row1 > clipped.row2 || clipped.col1 > clipped.col2) {
-        // Dropped completely outside the grid — cancel instead of wiping the artwork.
-        return;
-      }
-      applyOpsAndSave(
-        [{ type: 'moveRegion', row1: bounds.row1, col1: bounds.col1, row2: bounds.row2, col2: bounds.col2, dRow: rowDelta, dCol: colDelta }],
-        'Move section',
-      );
-      setSelection(clipped);
+      if (copy && changes.size === 0) return;
+      const label = copy
+        ? isCellsSelection(sel)
+          ? 'Copy cells'
+          : 'Copy section'
+        : isCellsSelection(sel)
+          ? 'Move cells'
+          : 'Move section';
+      if (changes.size > 0 && !applyCellSet(changes, label)) return;
+      setSelection(plan.selection);
     },
-    [applyCellSet, applyOpsAndSave],
+    [applyCellSet],
   );
 
   const clearSelection = useCallback(() => {
@@ -2948,7 +2932,7 @@ function EditorPage() {
         const colLabel = gridColLabel(hoverCell.col, doc.width, viewOptions.startCol);
         return `Row ${rowLabel} · Col ${colLabel} — ${hoverColor ? `${hoverColor.name} (${hoverColor.symbol}) ${hoverColor.hex}` : 'empty'}`;
       })()
-    : 'Hover a cell to inspect it · Alt-click picks a color';
+    : `Hover a cell to inspect it · ${ALT_KEY_LABEL}-click picks a color`;
 
   const rectSel = selection && !isCellsSelection(selection) ? selection : null;
   const cellsSel = selection && isCellsSelection(selection) ? selection : null;
@@ -3025,14 +3009,14 @@ function EditorPage() {
     erase: 'Click or drag to erase cells',
     select: cellsSel
       ? cellsSel.mode === 'pattern'
-        ? 'Drag a selected cell to move all matches · arrows nudge · ⌘C copy · ⌘D duplicate · ⌫ deletes · Fill recolors'
-        : 'Drag a selected cell to move them · Shift-click adds · Alt-click subtracts · ⌘C copy · ⌘D duplicate · ⌫ deletes'
+        ? `Drag a selected cell to move all matches · ${ALT_KEY_LABEL}-drag copies · arrows nudge · ⌘C copy · ⌘D duplicate · ⌫ deletes · Fill recolors`
+        : `Drag a selected cell to move them · ${ALT_KEY_LABEL}-drag copies · Shift-click adds · ${ALT_KEY_LABEL}-click subtracts · ⌘C copy · ⌘D duplicate · ⌫ deletes`
       : rectSel
-        ? 'Drag inside the selection to move it · arrows nudge · H/V mirror · ⌘C copy · ⌘D duplicate'
+        ? `Drag inside the selection to move it · ${ALT_KEY_LABEL}-drag to copy · arrows nudge · H/V mirror · ⌘C copy · ⌘D duplicate`
         : pasteMode
           ? 'Click a cell to place the copied section · Esc cancels'
           : 'Drag to select a section, or click / drag the row & column numbers to select whole lines',
-    wand: 'Click a cell to select its stitches · Shift-click adds · Alt-click subtracts — pick a mode above the canvas',
+    wand: `Click a cell to select its stitches · Shift-click adds · ${ALT_KEY_LABEL}-click subtracts — pick a mode above the canvas`,
     fill: 'Click to flood-fill a connected area',
     line: 'Drag to draw a straight line',
     rect: 'Drag to draw a filled rectangle',
@@ -3398,25 +3382,15 @@ function EditorPage() {
   })();
 
   const verticalRailDock = toolDock === 'left' || toolDock === 'right';
-  const railExpanded = showToolLabels && !toolRailCollapsed;
+  const railExpanded = showToolLabels;
 
   const renderToolRail = (horizontal: boolean) => {
     const labelBtn = railExpanded
       ? horizontal
         ? 'h-10 w-auto shrink-0 justify-start gap-2 px-2.5 text-[12px] font-semibold'
         : 'h-9 w-full justify-between gap-2 px-2.5 text-[12px] font-semibold'
-      : horizontal
-        ? 'h-11 w-11'
-        : toolDock === 'right'
-          ? 'qtip qtip-left h-11 w-11'
-          : 'qtip qtip-right h-11 w-11';
+      : 'h-11 w-11';
     const divider = horizontal ? 'mx-0.5 h-7 w-px shrink-0 bg-line' : cn('my-0.5 h-px shrink-0 bg-line', railExpanded ? 'w-full' : 'w-7');
-    const dockIcon = toolDock === 'left' ? PanelLeft : toolDock === 'right' ? PanelRight : Rows3;
-    const DockIcon = dockIcon;
-    const chevronCls = cn(
-      'h-4 w-4 transition-transform',
-      !toolRailCollapsed && (toolDock === 'right' ? 'rotate-180' : toolDock === 'bottom' ? 'rotate-90' : toolDock === 'top' ? '-rotate-90' : ''),
-    );
     const renderToolButton = (t: (typeof TOOLS)[number]) => {
       const isSelected = !touchPanMode && tool === t.id;
       const shortLabel = t.id === 'select' ? 'Select' : t.id === 'wand' ? 'Wand' : t.label;
@@ -3425,10 +3399,11 @@ function EditorPage() {
           key={t.id}
           type="button"
           onClick={() => selectTool(t.id)}
-          data-tip={!railExpanded && !horizontal ? `${t.label} · ${t.key}` : undefined}
+          data-tip={`${t.label} · ${t.key}`}
+          data-alt-tip={t.altTip}
           aria-label={t.label}
           aria-pressed={isSelected}
-          className={cn('tool-btn shrink-0 touch-manipulation active:scale-95', labelBtn, isSelected && 'tool-btn-active')}
+          className={cn('tool-btn relative shrink-0 touch-manipulation active:scale-95', labelBtn, isSelected && 'tool-btn-active')}
         >
           <span className="flex min-w-0 items-center gap-2">
             <t.icon className="h-[17px] w-[17px] shrink-0" strokeWidth={isSelected ? 2.35 : 2.1} />
@@ -3436,6 +3411,11 @@ function EditorPage() {
           </span>
           {railExpanded && (
             <kbd className={cn('shrink-0 font-mono text-[10px] font-semibold', isSelected ? 'text-cream/70' : 'text-ink-soft/70')}>{t.key}</kbd>
+          )}
+          {altHeld && !railExpanded && (
+            <span className="pointer-events-none absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-md border border-ink/20 bg-cream px-0.5 font-mono text-[9px] font-bold text-ink shadow-xs">
+              {t.key}
+            </span>
           )}
         </button>
       );
@@ -3461,7 +3441,8 @@ function EditorPage() {
         <button
           type="button"
           onClick={() => selectTool('draw')}
-          data-tip={!railExpanded && !horizontal ? `Active color: ${currentColor.name} · Draw (B)` : undefined}
+          data-tip={`Active color: ${currentColor.name} · Draw (B)`}
+          data-alt-tip={`${ALT_KEY_LABEL}-click on canvas: Pick color (I)`}
           aria-label={`Active color ${currentColor.name}`}
           className={cn(
             'shrink-0 touch-manipulation cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40',
@@ -3484,8 +3465,6 @@ function EditorPage() {
         </button>
         <span className={divider} aria-hidden="true" />
 
-        {!toolRailCollapsed && (
-          <>
             {TOOLS.filter((t) => t.id !== 'select' && t.id !== 'wand').map(renderToolButton)}
             <span className={divider} aria-hidden="true" />
             {TOOLS.filter((t) => t.id === 'select' || t.id === 'wand').map(renderToolButton)}
@@ -3497,7 +3476,7 @@ function EditorPage() {
                 setTouchPanMode((v) => !v);
                 setToolFlash((v) => v + 1);
               }}
-              data-tip={!railExpanded && !horizontal ? (touchPanMode ? 'Exit Pan mode' : 'Pan canvas (Space + drag)') : undefined}
+              data-tip={touchPanMode ? 'Exit Pan mode' : 'Pan · Space + drag'}
               aria-label={touchPanMode ? 'Exit pan mode' : 'Pan canvas'}
               aria-pressed={touchPanMode}
               className={cn(
@@ -3517,11 +3496,9 @@ function EditorPage() {
               type="button"
               onClick={toggleFingerDraw}
               data-tip={
-                !railExpanded && !horizontal
-                  ? fingerDraw
-                    ? 'Finger drawing on · tap to require pen/stylus'
-                    : 'Finger drawing off · palm guard on'
-                  : undefined
+                fingerDraw
+                  ? 'Finger drawing on · tap to require pen/stylus'
+                  : 'Finger drawing off · palm guard on'
               }
               aria-label="Allow finger drawing"
               aria-pressed={fingerDraw}
@@ -3552,7 +3529,7 @@ function EditorPage() {
                   key={axis}
                   type="button"
                   onClick={() => setSymmetry((s) => ({ ...s, [axis]: !s[axis] }))}
-                  data-tip={!railExpanded && !horizontal ? `${label} · On (${key})` : undefined}
+                  data-tip={`${label} · ${active ? 'On' : 'Off'} (${key})`}
                   aria-label={`Mirror draw ${axis === 'horizontal' ? 'left and right' : 'top and bottom'}`}
                   aria-pressed={active}
                   className={cn(
@@ -3569,40 +3546,6 @@ function EditorPage() {
                 </button>
               );
             })}
-          </>
-        )}
-
-        <span className={divider} aria-hidden="true" />
-
-        {/* Dock position cycle (left → right → bottom → top) */}
-        <button
-          type="button"
-          onClick={cycleToolDock}
-          data-tip={!railExpanded && !horizontal ? `Dock toolbar (${toolDock}) · click to move` : undefined}
-          aria-label={`Move toolbar (currently docked ${toolDock})`}
-          title={`Dock toolbar: ${toolDock} — click to move left → right → bottom → top`}
-          className={cn('tool-btn shrink-0 touch-manipulation active:scale-95', labelBtn)}
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            <DockIcon className="h-[17px] w-[17px] shrink-0" strokeWidth={2.1} />
-            {railExpanded && <span className="truncate">Dock: {toolDock}</span>}
-          </span>
-        </button>
-
-        {/* Collapse / expand rail */}
-        <button
-          type="button"
-          onClick={toggleToolRailCollapsed}
-          data-tip={!railExpanded && !horizontal ? (toolRailCollapsed ? 'Expand toolbar' : 'Collapse toolbar') : undefined}
-          aria-label={toolRailCollapsed ? 'Expand toolbar' : 'Collapse toolbar'}
-          aria-expanded={!toolRailCollapsed}
-          className={cn('tool-btn shrink-0 touch-manipulation active:scale-95', labelBtn)}
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            <ChevronLeft className={chevronCls} strokeWidth={2.2} />
-            {railExpanded && <span className="truncate">{toolRailCollapsed ? 'Expand' : 'Collapse'}</span>}
-          </span>
-        </button>
       </div>
     );
   };
@@ -4468,7 +4411,7 @@ function EditorPage() {
                 )}
                 {renderWandSwatches()}
                 <span className="mx-1.5 hidden shrink-0 text-[11px] whitespace-nowrap text-ink-soft lg:inline">
-                  Click a cell · Shift-click adds · Alt-click subtracts
+                  Click a cell · Shift-click adds · {ALT_KEY_LABEL}-click subtracts
                 </span>
               </div>
             </div>
@@ -4690,6 +4633,8 @@ function EditorPage() {
                     key={t.id}
                     type="button"
                     onClick={() => selectTool(t.id)}
+                    data-tip={`${t.label} · ${t.key}`}
+                    data-alt-tip={t.altTip}
                     aria-label={t.label}
                     aria-pressed={isSelected}
                     className={cn(
@@ -4704,12 +4649,18 @@ function EditorPage() {
                         aria-hidden="true"
                       />
                     )}
+                    {altHeld && (
+                      <span className="pointer-events-none absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-md border border-ink/20 bg-cream px-0.5 font-mono text-[9px] font-bold text-ink shadow-xs">
+                        {t.key}
+                      </span>
+                    )}
                   </button>
                 );
               })}
               <button
                 type="button"
                 onClick={fitToScreen}
+                data-tip="Fit to screen · 0"
                 className="tool-btn h-11 w-11 shrink-0 touch-manipulation rounded-xl px-0 transition active:scale-95"
                 aria-label="Fit to screen"
               >
@@ -4718,6 +4669,7 @@ function EditorPage() {
               <button
                 type="button"
                 onClick={() => setShowSymbols((v) => !v)}
+                data-tip={`Stitch symbols · T · ${showSymbols ? 'On' : 'Off'}`}
                 className={cn(
                   'tool-btn h-11 w-11 shrink-0 touch-manipulation rounded-xl px-0 transition active:scale-95',
                   showSymbols && 'bg-teal-soft text-teal-dark ring-1 ring-teal/30 hover:bg-teal-soft hover:text-teal-dark',
@@ -4957,6 +4909,8 @@ function EditorPage() {
             onSelectionBarPinnedChange={setSelectionBarPinned}
             selectionBarLabels={selectionBarLabels}
             onSelectionBarLabelsChange={setSelectionBarLabels}
+            toolDock={toolDock}
+            onToolDockChange={changeToolDock}
             placement="up"
             compact
           />

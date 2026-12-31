@@ -12,6 +12,10 @@ export default defineConfig({
   define: {
     __MCP_ENTRY__: JSON.stringify(resolve(import.meta.dirname, '../mcp/src/index.ts')),
   },
+  build: {
+    // Keep hashed chunks from previous builds so already-open tabs can still lazy-load them.
+    emptyOutDir: false,
+  },
   server: {
     host: '0.0.0.0',
     port: 3000,

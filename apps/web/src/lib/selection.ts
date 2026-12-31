@@ -193,6 +193,185 @@ export function clampMoveOffset(
   };
 }
 
+export interface SelectionMovePlan {
+  /** 1-based cell key → new palette index (>= 0) or -1 to clear. */
+  changes: Map<string, number>;
+  /** Keys occupied by the selection after the move (moved cells + cells kept because their destination was occupied). */
+  selectedKeys: string[];
+  /** Next selection, or null when nothing remains inside the chart. */
+  selection: Selection | null;
+}
+
+/**
+ * Plan a selection move that never overwrites existing stitches outside the selection.
+ * Destination cells already holding another color stay untouched; selected cells that would
+ * land on them remain in their original position instead of being dropped or overwriting.
+ */
+export function planNonOverwritingMove(
+  cells: number[][],
+  docWidth: number,
+  docHeight: number,
+  sel: Selection,
+  dRow: number,
+  dCol: number,
+  copy = false,
+): SelectionMovePlan {
+  const changes = new Map<string, number>();
+  const empty: SelectionMovePlan = { changes, selectedKeys: [], selection: null };
+  if (dRow === 0 && dCol === 0) {
+    const keys = isCellsSelection(sel)
+      ? [...sel.cells]
+      : (() => {
+          const b = selectionBounds(sel);
+          if (!b) return [];
+          const out: string[] = [];
+          for (let r = b.row1; r <= b.row2; r++) for (let c = b.col1; c <= b.col2; c++) out.push(keyOf(r, c));
+          return out;
+        })();
+    return { changes, selectedKeys: keys, selection: sel };
+  }
+
+  const sourceKeys: string[] = isCellsSelection(sel)
+    ? [...new Set(sel.cells)]
+    : (() => {
+        const b = selectionBounds(sel);
+        if (!b) return [];
+        const out: string[] = [];
+        for (let r = b.row1; r <= b.row2; r++) for (let c = b.col1; c <= b.col2; c++) out.push(keyOf(r, c));
+        return out;
+      })();
+  if (sourceKeys.length === 0) return empty;
+
+  const at = (r: number, c: number): number => {
+    if (r < 1 || r > docHeight || c < 1 || c > docWidth) return -1;
+    return cells[r - 1]?.[c - 1] ?? -1;
+  };
+  const sourceSet = new Set(sourceKeys);
+  const destOf = (key: string): { key: string; row: number; col: number; inside: boolean } => {
+    const [r, c] = parseKey(key);
+    const row = r + dRow;
+    const col = c + dCol;
+    const inside = row >= 1 && row <= docHeight && col >= 1 && col <= docWidth;
+    return { key: keyOf(row, col), row, col, inside };
+  };
+
+  // Copy mode leaves every source stitch in place and only writes into empty destination cells.
+  if (copy) {
+    const nextKeys: string[] = [];
+    for (const key of sourceKeys) {
+      const [r, c] = parseKey(key);
+      const idx = at(r, c);
+      if (idx < 0) continue;
+      const dest = destOf(key);
+      if (!dest.inside) continue;
+      if (at(dest.row, dest.col) >= 0) continue;
+      changes.set(dest.key, idx);
+      nextKeys.push(dest.key);
+    }
+    if (nextKeys.length === 0) return { changes, selectedKeys: sourceKeys, selection: sel };
+    if (isCellsSelection(sel)) {
+      return { changes, selectedKeys: nextKeys, selection: { ...sel, cells: nextKeys } };
+    }
+    let minR = Infinity;
+    let maxR = -Infinity;
+    let minC = Infinity;
+    let maxC = -Infinity;
+    for (const key of nextKeys) {
+      const [r, c] = parseKey(key);
+      if (r < minR) minR = r;
+      if (r > maxR) maxR = r;
+      if (c < minC) minC = c;
+      if (c > maxC) maxC = c;
+    }
+    return {
+      changes,
+      selectedKeys: nextKeys,
+      selection: { row1: minR, col1: minC, row2: maxR, col2: maxC },
+    };
+  }
+
+  // A colored source is blocked when its destination is off-grid, already holds a stitch
+  // outside the selection, or belongs to another blocked source that has to stay put.
+  const blocked = new Set<string>();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const blockedWithContent = new Set<string>();
+    for (const key of blocked) {
+      const [r, c] = parseKey(key);
+      if (at(r, c) >= 0) blockedWithContent.add(key);
+    }
+    for (const key of sourceKeys) {
+      if (blocked.has(key)) continue;
+      const [r, c] = parseKey(key);
+      if (at(r, c) < 0) continue;
+      const dest = destOf(key);
+      if (
+        !dest.inside ||
+        (at(dest.row, dest.col) >= 0 && !sourceSet.has(dest.key)) ||
+        blockedWithContent.has(dest.key)
+      ) {
+        blocked.add(key);
+        changed = true;
+      }
+    }
+  }
+
+  const clears = new Set<string>();
+  const writes = new Map<string, number>();
+  const nextKeys: string[] = [];
+  for (const key of sourceKeys) {
+    const [r, c] = parseKey(key);
+    const idx = at(r, c);
+    if (blocked.has(key)) {
+      nextKeys.push(key);
+      continue;
+    }
+    const dest = destOf(key);
+    if (!dest.inside) {
+      if (idx >= 0) clears.add(key);
+      continue;
+    }
+    if (idx >= 0) {
+      if (dest.key !== key) clears.add(key);
+      writes.set(dest.key, idx);
+    }
+    if (!isCellsSelection(sel)) nextKeys.push(dest.key);
+    else nextKeys.push(dest.key);
+  }
+
+  for (const key of clears) changes.set(key, -1);
+  for (const [key, idx] of writes) changes.set(key, idx);
+
+  const uniqueKeys = [...new Set(nextKeys)];
+  if (uniqueKeys.length === 0) return empty;
+
+  if (isCellsSelection(sel)) {
+    return {
+      changes,
+      selectedKeys: uniqueKeys,
+      selection: { ...sel, cells: uniqueKeys },
+    };
+  }
+
+  let minR = Infinity;
+  let maxR = -Infinity;
+  let minC = Infinity;
+  let maxC = -Infinity;
+  for (const key of uniqueKeys) {
+    const [r, c] = parseKey(key);
+    if (r < minR) minR = r;
+    if (r > maxR) maxR = r;
+    if (c < minC) minC = c;
+    if (c > maxC) maxC = c;
+  }
+  return {
+    changes,
+    selectedKeys: uniqueKeys,
+    selection: { row1: minR, col1: minC, row2: maxR, col2: maxC },
+  };
+}
+
 function rgbOfHex(hex: string): [number, number, number] {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex);
   if (!m) return [0, 0, 0];

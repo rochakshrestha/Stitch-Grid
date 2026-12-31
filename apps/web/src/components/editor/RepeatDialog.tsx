@@ -9,7 +9,7 @@ interface RepeatDialogProps {
   selection: RectSelection | null;
   chartWidth: number;
   chartHeight: number;
-  onApply: (opts: { repeatCols: number; repeatRows: number; gapCols: number; gapRows: number }) => void;
+  onApply: (opts: { repeatCols: number; repeatRows: number; gapCols: number; gapRows: number; direction: 'ltr' | 'rtl' }) => void;
 }
 
 export function RepeatDialog({ open, onClose, selection, chartWidth, chartHeight, onApply }: RepeatDialogProps) {
@@ -17,6 +17,7 @@ export function RepeatDialog({ open, onClose, selection, chartWidth, chartHeight
   const [repeatRows, setRepeatRows] = useState(1);
   const [gapCols, setGapCols] = useState(0);
   const [gapRows, setGapRows] = useState(0);
+  const [direction, setDirection] = useState<'ltr' | 'rtl'>('ltr');
 
   useEffect(() => {
     if (!open) return;
@@ -24,6 +25,7 @@ export function RepeatDialog({ open, onClose, selection, chartWidth, chartHeight
     setRepeatRows(1);
     setGapCols(0);
     setGapRows(0);
+    setDirection('ltr');
     // Reset when the dialog opens; escape is handled by useHotkey below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -35,9 +37,11 @@ export function RepeatDialog({ open, onClose, selection, chartWidth, chartHeight
   const h = selection.row2 - selection.row1 + 1;
   const totalW = w * repeatCols + gapCols * (repeatCols - 1);
   const totalH = h * repeatRows + gapRows * (repeatRows - 1);
-  const clippedW = Math.min(totalW, chartWidth - selection.col1 + 1);
-  const clippedH = Math.min(totalH, chartHeight - selection.row1 + 1);
-  const willClip = totalW > chartWidth - selection.col1 + 1 || totalH > chartHeight - selection.row1 + 1;
+  const availableW = direction === 'rtl' ? selection.col2 : chartWidth - selection.col1 + 1;
+  const availableH = chartHeight - selection.row1 + 1;
+  const clippedW = Math.min(totalW, availableW);
+  const clippedH = Math.min(totalH, availableH);
+  const willClip = totalW > availableW || totalH > availableH;
   const noCopies = repeatCols === 1 && repeatRows === 1;
 
   const clampInt = (value: number, min: number, max: number) => Math.max(min, Math.min(max, Math.floor(Number.isFinite(value) ? value : min)));
@@ -108,7 +112,33 @@ export function RepeatDialog({ open, onClose, selection, chartWidth, chartHeight
           </label>
         </div>
 
-        <div className="mt-3 flex flex-wrap gap-1.5">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10.5px] font-semibold text-ink-soft">Horizontal direction</span>
+            <div className="inline-flex rounded-lg border border-line bg-white p-0.5" role="group" aria-label="Horizontal repeat direction">
+              {(
+                [
+                  ['ltr', 'L → R'],
+                  ['rtl', 'R → L'],
+                ] as const
+              ).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => setDirection(value)}
+                  aria-pressed={direction === value}
+                  className={
+                    direction === value
+                      ? 'rounded-md bg-ink px-2 py-1 text-[10.5px] font-bold text-cream'
+                      : 'rounded-md px-2 py-1 text-[10.5px] font-semibold text-ink-soft transition hover:text-ink'
+                  }
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
           {[
             ['1×2', 2, 1],
             ['2×1', 1, 2],
@@ -127,6 +157,7 @@ export function RepeatDialog({ open, onClose, selection, chartWidth, chartHeight
               {label}
             </button>
           ))}
+          </div>
         </div>
 
         <div className="mt-4 rounded-xl border border-line bg-paper/70 px-3 py-2.5 text-[11.5px] leading-relaxed text-ink-soft">
@@ -138,7 +169,9 @@ export function RepeatDialog({ open, onClose, selection, chartWidth, chartHeight
           ) : (
             <span className="block">Every copy fits inside the {chartWidth} × {chartHeight} chart.</span>
           )}
-          <span className="block">The original section stays in place; copies are placed to the right and below without overlapping.</span>
+          <span className="block">
+            The original section stays in place; copies are placed to the {direction === 'rtl' ? 'left' : 'right'} and below without overlapping.
+          </span>
         </div>
 
         <div className="mt-4 flex items-center justify-end gap-2">
@@ -148,7 +181,7 @@ export function RepeatDialog({ open, onClose, selection, chartWidth, chartHeight
           <button
             type="button"
             disabled={noCopies}
-            onClick={() => onApply({ repeatCols, repeatRows, gapCols, gapRows })}
+            onClick={() => onApply({ repeatCols, repeatRows, gapCols, gapRows, direction })}
             className="btn btn-primary px-4 py-2 text-xs"
           >
             <LayoutGrid className="h-3.5 w-3.5" /> Tile section

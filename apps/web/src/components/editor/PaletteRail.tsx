@@ -12,7 +12,6 @@ import {
 } from 'lucide-react';
 import {
   LIMITS,
-  resolveChartLayers,
   type ChartOp,
   type ChartRecord,
   type PaletteColor,
@@ -41,32 +40,16 @@ interface DuplicateGroup {
   totalStitches: number;
 }
 
-/** Count how many cells each palette color occupies across ALL layers (including hidden/covered). */
-function countAcrossAllLayers(doc: ChartRecord): Map<string, number> {
-  const counts = new Array<number>(doc.palette.length).fill(0);
-  const { layers } = resolveChartLayers(doc);
-  for (const layer of layers) {
-    for (const row of layer.cells) {
-      for (const idx of row) {
-        if (idx >= 0 && idx < counts.length) counts[idx]!++;
-      }
-    }
-  }
-  const map = new Map<string, number>();
-  doc.palette.forEach((c, i) => map.set(c.id, counts[i] ?? 0));
-  return map;
-}
-
 /** Group near-duplicate shades greedily, keeping the most-used color in each cluster. */
 function findDuplicateGroups(
   palette: PaletteColor[],
-  allLayerCounts: Map<string, number>,
+  visibleCounts: Map<string, number>,
   threshold: number,
 ): DuplicateGroup[] {
   if (palette.length < 2 || threshold <= 0) return [];
   // Highest stitch count first, preserving palette order on ties.
   const order = palette
-    .map((c, idx) => ({ c, idx, count: allLayerCounts.get(c.id) ?? 0 }))
+    .map((c, idx) => ({ c, idx, count: visibleCounts.get(c.id) ?? 0 }))
     .sort((a, b) => b.count - a.count || a.idx - b.idx);
 
   const claimed = new Set<string>();
@@ -85,7 +68,7 @@ function findDuplicateGroups(
     }
     if (members.length > 0) {
       const totalStitches =
-        anchor.count + members.reduce((sum, m) => sum + (allLayerCounts.get(m.id) ?? 0), 0);
+        anchor.count + members.reduce((sum, m) => sum + (visibleCounts.get(m.id) ?? 0), 0);
       groups.push({ keep: anchor.c, remove: members, totalStitches });
     }
   }
@@ -280,11 +263,9 @@ export function PaletteRail({
     return map;
   }, [stats.palette]);
 
-  const allLayerCountById = useMemo(() => countAcrossAllLayers(doc), [doc]);
-
   const unusedColors = useMemo(
-    () => doc.palette.filter((c) => (allLayerCountById.get(c.id) ?? 0) === 0),
-    [doc.palette, allLayerCountById],
+    () => doc.palette.filter((c) => (visibleCountById.get(c.id) ?? 0) === 0),
+    [doc.palette, visibleCountById],
   );
   // Always keep at least one color in the palette.
   const removableUnusedCount =
@@ -293,8 +274,8 @@ export function PaletteRail({
       : unusedColors.length;
 
   const duplicateGroups = useMemo(
-    () => findDuplicateGroups(doc.palette, allLayerCountById, threshold),
-    [doc.palette, allLayerCountById, threshold],
+    () => findDuplicateGroups(doc.palette, visibleCountById, threshold),
+    [doc.palette, visibleCountById, threshold],
   );
   const duplicateRemoveCount = duplicateGroups.reduce((sum, g) => sum + g.remove.length, 0);
 
@@ -472,7 +453,7 @@ export function PaletteRail({
   const handleRemoveSingle = () => {
     if (!editingColor || doc.palette.length <= 1) return;
     const fallback = doc.palette.find((c) => c.id !== editingColor.id);
-    const totalUsed = allLayerCountById.get(editingColor.id) ?? 0;
+    const totalUsed = visibleCountById.get(editingColor.id) ?? 0;
     onOps([{ type: 'paletteRemove', id: editingColor.id }], `Remove color ${editingColor.name}`);
     if (selectedColorId === editingColor.id && fallback) onSelectColor(fallback.id);
     onNotify?.(
@@ -695,8 +676,8 @@ export function PaletteRail({
 
     if (!editingColor) return null;
     const otherColors = doc.palette.filter((c) => c.id !== editingColor.id);
-    const totalUsed = allLayerCountById.get(editingColor.id) ?? 0;
-    const visibleUsed = visibleCountById.get(editingColor.id) ?? 0;
+    const totalUsed = visibleCountById.get(editingColor.id) ?? 0;
+    const visibleUsed = totalUsed;
 
     return (
       <FloatingCard
@@ -918,7 +899,7 @@ export function PaletteRail({
           <div className="flex items-center justify-between border-t border-line pt-2 text-[11px] text-ink-soft">
             <span className="tabular-nums">
               {totalUsed === 0
-                ? 'Unused across all layers'
+                ? 'Unused in grid'
                 : totalUsed === visibleUsed
                   ? `${totalUsed} ${totalUsed === 1 ? 'stitch' : 'stitches'}`
                   : `${visibleUsed} visible · ${totalUsed} total`}
@@ -955,7 +936,7 @@ export function PaletteRail({
                   >
                     {otherColors.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.name} ({allLayerCountById.get(c.id) ?? 0})
+                        {c.name} ({visibleCountById.get(c.id) ?? 0})
                       </option>
                     ))}
                   </select>
@@ -997,7 +978,7 @@ export function PaletteRail({
                   >
                     {otherColors.map((c) => (
                       <option key={c.id} value={c.id}>
-                        {c.name} ({allLayerCountById.get(c.id) ?? 0})
+                        {c.name} ({visibleCountById.get(c.id) ?? 0})
                       </option>
                     ))}
                   </select>
@@ -1038,14 +1019,14 @@ export function PaletteRail({
           <div className="thin-scroll flex min-w-0 flex-1 items-center gap-2 overflow-x-auto px-1 py-0.5 [-webkit-overflow-scrolling:touch]">
             {doc.palette.map((c) => {
               const active = c.id === selectedColorId;
-              const unused = (allLayerCountById.get(c.id) ?? 0) === 0;
+              const unused = (visibleCountById.get(c.id) ?? 0) === 0;
               return (
                 <button
                   key={c.id}
                   type="button"
                   onClick={(e) => handleSwatchClick(c, e.currentTarget)}
-                  title={`${c.name} (${c.symbol})${active ? ' · tap again to edit' : ''}`}
-                  aria-label={`${c.name} (${c.symbol})${active ? ', selected, tap again to edit' : ''}`}
+                  title={`${c.name} (${c.symbol}) · ${visibleCountById.get(c.id) ?? 0} ${(visibleCountById.get(c.id) ?? 0) === 1 ? 'stitch' : 'stitches'}${active ? ' · tap again to edit' : ''}`}
+                  aria-label={`${c.name} (${c.symbol}), ${visibleCountById.get(c.id) ?? 0} stitches${active ? ', selected, tap again to edit' : ''}`}
                   aria-pressed={active}
                   className={cn(
                     'flex h-9 w-9 shrink-0 touch-manipulation items-center justify-center rounded-xl border text-[10px] font-bold transition active:scale-95 cursor-pointer',
@@ -1112,8 +1093,7 @@ export function PaletteRail({
           {doc.palette.map((c) => {
             const active = c.id === selectedColorId;
             const visibleCount = visibleCountById.get(c.id) ?? 0;
-            const allCount = allLayerCountById.get(c.id) ?? 0;
-            const unused = allCount === 0;
+            const unused = visibleCount === 0;
             const compactCount =
               visibleCount >= 1000 ? `${(visibleCount / 1000).toFixed(visibleCount >= 10000 ? 0 : 1)}k` : String(visibleCount);
             return (
@@ -1121,8 +1101,8 @@ export function PaletteRail({
                 <button
                   type="button"
                   onClick={(e) => handleSwatchClick(c, e.currentTarget)}
-                  title={`${c.name} (${c.symbol})${c.stitch ? ` · ${c.stitch.noStitch ? 'no stitch' : `${c.stitch.code} ${c.stitch.consumes ?? 1}→${c.stitch.produces ?? 1}`}` : ''} · ${visibleCount}${allCount !== visibleCount ? `/${allCount}` : ''} stitches${active ? ' · click to edit, merge, or swap' : ''}`}
-                  aria-label={`${c.name} (${c.symbol}), ${allCount} stitches`}
+                  title={`${c.name} (${c.symbol})${c.stitch ? ` · ${c.stitch.noStitch ? 'no stitch' : `${c.stitch.code} ${c.stitch.consumes ?? 1}→${c.stitch.produces ?? 1}`}` : ''} · ${visibleCount} ${visibleCount === 1 ? 'stitch' : 'stitches'}${active ? ' · click to edit, merge, or swap' : ''}`}
+                  aria-label={`${c.name} (${c.symbol}), ${visibleCount} ${visibleCount === 1 ? 'stitch' : 'stitches'}`}
                   aria-pressed={active}
                   className={cn(
                     'relative flex h-9 w-9 touch-manipulation items-center justify-center rounded-xl border text-[10.5px] font-bold transition-[transform,box-shadow,opacity,border-color] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/45 lg:h-8 lg:w-8 lg:rounded-lg lg:text-[10px]',

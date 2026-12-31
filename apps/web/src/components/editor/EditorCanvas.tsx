@@ -2,7 +2,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { flattenLayers, gridColLabel, gridRowLabel, resolveChartLayers, type ChartOp, type ChartRecord, type RepeatMatch } from '@stitchgrid/core';
 import { cn, contrastText, linePoints } from '@/lib/utils';
 import { GRID_CONTRAST_STYLES, numberIndexesForMode, type EditorViewOptions } from '@/lib/editor-view';
-import { clampMoveOffset, isCellsSelection, parseKey, selectionBounds, type CellsSelectionMode, type RectSelection, type Selection, type WandMode } from '@/lib/selection';
+import { clampMoveOffset, isCellsSelection, parseKey, planNonOverwritingMove, selectionBounds, type CellsSelectionMode, type RectSelection, type Selection, type WandMode } from '@/lib/selection';
 import { PointerOwnership, coalescedPointerSamples } from '@/lib/tablet-input';
 
 export type { Selection } from '@/lib/selection';
@@ -86,7 +86,7 @@ interface EditorCanvasProps {
   onPickColor: (paletteIndex: number) => void;
   onHover: (cell: Cell | null) => void;
   onSelectionChange: (sel: Selection | null) => void;
-  onMoveSelection: (dRow: number, dCol: number, allowOutside?: boolean) => void;
+  onMoveSelection: (dRow: number, dCol: number, allowOutside?: boolean, copy?: boolean) => void;
   onPasteAt: (row: number, col: number) => void;
   onColorWand: (row: number, col: number, modifiers?: { add?: boolean; subtract?: boolean }) => void;
   /** Live preview hook: reports un-committed stroke / shape cells while dragging (null when done). */
@@ -134,7 +134,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
   const strokeRef = useRef<StrokeState | null>(null);
   const draftRef = useRef<DraftState | null>(null);
   const selDraftRef = useRef<{ anchor: Cell; current: Cell } | null>(null);
-  const moveRef = useRef<{ start: Cell; sel: Selection } | null>(null);
+  const moveRef = useRef<{ start: Cell; sel: Selection; copy: boolean } | null>(null);
   const moveOffsetRef = useRef<{ dRow: number; dCol: number } | null>(null);
   const colDragRef = useRef<{ anchor: number; last: number } | null>(null);
   const rowDragRef = useRef<{ anchor: number; last: number } | null>(null);
@@ -352,30 +352,10 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
       const source = target.cells.map((row) => row.slice());
       const next = target.cells;
       const s = moveRef.current.sel;
-      if (isCellsSelection(s)) {
-        for (const k of s.cells) {
-          const [r, c] = parseKey(k);
-          if (next[r - 1]) next[r - 1]![c - 1] = -1;
-        }
-        for (const k of s.cells) {
-          const [r, c] = parseKey(k);
-          const nr = r + moveOff.dRow;
-          const nc = c + moveOff.dCol;
-          if (nr < 1 || nr > d.height || nc < 1 || nc > d.width) continue;
-          if (!next[nr - 1]) continue;
-          next[nr - 1]![nc - 1] = source[r - 1]?.[c - 1] ?? -1;
-        }
-      } else {
-        const block: number[][] = [];
-        for (let r = s.row1; r <= s.row2; r++) block.push(source[r - 1]!.slice(s.col1 - 1, s.col2));
-        for (let r = s.row1; r <= s.row2; r++) for (let c = s.col1; c <= s.col2; c++) next[r - 1]![c - 1] = -1;
-        for (let i = 0; i < block.length; i++) {
-          for (let j = 0; j < block[i]!.length; j++) {
-            const nr = s.row1 + i + moveOff.dRow;
-            const nc = s.col1 + j + moveOff.dCol;
-            if (nr >= 1 && nr <= d.height && nc >= 1 && nc <= d.width) next[nr - 1]![nc - 1] = block[i]![j]!;
-          }
-        }
+      const plan = planNonOverwritingMove(source, d.width, d.height, s, moveOff.dRow, moveOff.dCol, moveRef.current.copy);
+      for (const [key, idx] of plan.changes) {
+        const [r, c] = parseKey(key);
+        if (next[r - 1]) next[r - 1]![c - 1] = idx;
       }
       movePreviewCells = flattenLayers(resolved.layers, d.width, d.height);
     }
@@ -851,11 +831,23 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
     const mv = moveRef.current;
     if (mv) {
       const off = moveOffsetRef.current ?? { dRow: 0, dCol: 0 };
+      const copy = mv.copy;
       moveRef.current = null;
       moveOffsetRef.current = null;
       if (isTouch) setHoverCell(null);
       redraw();
-      if (off.dRow !== 0 || off.dCol !== 0) propsRef.current.onMoveSelection(off.dRow, off.dCol, true);
+      if (off.dRow !== 0 || off.dCol !== 0) {
+        propsRef.current.onMoveSelection(off.dRow, off.dCol, true, copy);
+      } else if (copy) {
+        // Alt/Option-click without a drag keeps its original click action instead of copying.
+        const p = propsRef.current;
+        if (p.tool === 'select' && p.selection && isCellsSelection(p.selection)) {
+          p.onColorWand(mv.start.row, mv.start.col, { add: false, subtract: true });
+        } else {
+          const idx = p.doc.cells[mv.start.row - 1]?.[mv.start.col - 1] ?? -1;
+          if (idx >= 0) p.onPickColor(idx);
+        }
+      }
       return;
     }
     const sd = selDraftRef.current;
@@ -956,6 +948,28 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
       p.onColorWand(cell.row, cell.col, { add: e.shiftKey, subtract: e.altKey });
       return;
     }
+    // Selecting inside an existing selection starts a move; holding Alt/Option makes it a copy.
+    if (p.tool === 'select' && p.selection) {
+      const sel = p.selection;
+      const inside = isCellsSelection(sel)
+        ? sel.cells.includes(`${cell.row},${cell.col}`)
+        : insideSel(cell, sel);
+      if (inside) {
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          /* ignore */
+        }
+        moveRef.current = {
+          start: cell,
+          sel: isCellsSelection(sel) ? { ...sel, cells: [...sel.cells] } : { ...sel },
+          copy: e.altKey,
+        };
+        moveOffsetRef.current = { dRow: 0, dCol: 0 };
+        scheduleRedraw();
+        return;
+      }
+    }
     // With a pixel-set selected, Shift/Alt clicks keep acting like the wand (add / subtract).
     if ((e.shiftKey || e.altKey) && p.tool === 'select' && p.selection && isCellsSelection(p.selection)) {
       p.onColorWand(cell.row, cell.col, { add: e.shiftKey, subtract: e.altKey });
@@ -1012,13 +1026,11 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
       const sel = p.selection;
       const inside = sel ? (isCellsSelection(sel) ? sel.cells.includes(`${cell.row},${cell.col}`) : insideSel(cell, sel)) : false;
       if (sel && inside) {
-        // Drag to move the selected section (rectangle) or the selected cells
-        moveRef.current = { start: cell, sel: isCellsSelection(sel) ? { ...sel, cells: [...sel.cells] } : { ...sel } };
-        moveOffsetRef.current = { dRow: 0, dCol: 0 };
-      } else {
-        // Start a new marquee selection
-        selDraftRef.current = { anchor: cell, current: cell };
+        // Stitch selections inside the region already started a move/copy above.
+        return;
       }
+      // Start a new marquee selection
+      selDraftRef.current = { anchor: cell, current: cell };
       scheduleRedraw();
     }
   };

@@ -13,6 +13,10 @@ export interface ShortcutGroup {
   items: ShortcutItem[];
 }
 
+const IS_MAC =
+  typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(`${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`);
+const ALT_LABEL = IS_MAC ? 'Option' : 'Alt';
+
 export const editorShortcutGroups: ShortcutGroup[] = [
   {
     title: 'Tools',
@@ -72,9 +76,11 @@ export const editorShortcutGroups: ShortcutGroup[] = [
       { label: 'Pan around the canvas', text: 'Two-finger scroll / scrollbars' },
       { label: 'Pan with mouse', text: 'Space + drag or middle-button drag' },
       { label: 'Zoom at the pointer', text: 'Pinch or Ctrl/⌘ + scroll' },
-      { label: 'Pick a color from any tool', text: 'Alt-click a cell' },
+      { label: 'Pick a color from any tool', text: `${ALT_LABEL}-click a cell` },
       { label: 'Add to a wand selection', text: 'Shift-click a color with the wand or pixel-set selection active' },
-      { label: 'Subtract from a wand selection', text: 'Alt-click a color with the wand or pixel-set selection active' },
+      { label: 'Subtract from a wand selection', text: `${ALT_LABEL}-click a color with the wand or pixel-set selection active` },
+      { label: 'Move a selected area or cells', text: 'Drag inside the selection (existing colors are preserved)' },
+      { label: 'Copy a selected area or cells', text: `${ALT_LABEL}-drag inside the selection` },
       { label: 'Select whole rows or columns', text: 'Click or drag row/column numbers' },
       { label: 'Select the whole chart', text: 'Click a corner square' },
     ],

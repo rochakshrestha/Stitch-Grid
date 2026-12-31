@@ -38,11 +38,13 @@ export type CreateChartMode = 'blank' | 'image' | 'project' | 'qr';
 export function CreateChartPanel({
   crafts,
   onModeChange,
+  initialMode = 'blank',
 }: {
   crafts: CraftDef[];
   onModeChange?: (mode: CreateChartMode) => void;
+  initialMode?: CreateChartMode;
 }) {
-  const [mode, setMode] = useState<CreateChartMode>('blank');
+  const [mode, setMode] = useState<CreateChartMode>(initialMode);
   const [transferredMultiPart, setTransferredMultiPart] = useState<MultiPartTransferPayload | null>(null);
   const selectMode = (next: CreateChartMode) => {
     setMode(next);

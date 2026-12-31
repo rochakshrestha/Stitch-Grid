@@ -27,7 +27,6 @@ export function ShortcutsHelpDialog({
   const format = useFormatForDisplay();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const restoreFocusRef = useRef<HTMLElement | null>(null);
-  useHotkey('Escape', onClose, { enabled: open });
   useHotkey('?', onClose, { enabled: open, ignoreInputs: true });
   useHotkey(
     'Mod+/',
@@ -37,6 +36,19 @@ export function ShortcutsHelpDialog({
     },
     { enabled: open, ignoreInputs: false, conflictBehavior: 'allow' },
   );
+
+  // Close on Escape directly: the hotkey library intentionally yields Escape to ARIA dialogs.
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, onClose]);
 
   // Move focus into the dialog, trap Tab, and restore focus to the trigger on close.
   useEffect(() => {
@@ -93,7 +105,7 @@ export function ShortcutsHelpDialog({
       <div
         ref={dialogRef}
         tabIndex={-1}
-        className="animate-pop relative flex max-h-[88dvh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-line bg-cream shadow-pop outline-none"
+        className="animate-pop relative flex max-h-[94dvh] w-full max-w-[min(1320px,96vw)] flex-col overflow-hidden rounded-3xl border border-line bg-cream shadow-pop outline-none"
       >
         <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
           <div className="flex items-start gap-3">
@@ -113,7 +125,12 @@ export function ShortcutsHelpDialog({
           </button>
         </div>
 
-        <div className="thin-scroll grid gap-x-6 gap-y-5 overflow-y-auto p-4 sm:grid-cols-2 sm:p-5">
+        <div
+          className={
+            'thin-scroll grid gap-x-5 gap-y-3 overflow-y-auto p-4 sm:grid-cols-2 sm:p-5 ' +
+            (groups.length >= 5 ? 'lg:grid-cols-3 xl:grid-cols-5' : groups.length >= 3 ? 'lg:grid-cols-3' : '')
+          }
+        >
           {groups.map((group) => (
             <section key={group.title}>
               <h3 className="mb-2 text-[10.5px] font-semibold tracking-[0.1em] text-ink-soft uppercase">{group.title}</h3>
@@ -121,7 +138,7 @@ export function ShortcutsHelpDialog({
                 {group.items.map((item) => (
                   <li
                     key={item.label}
-                    className="flex min-h-8 items-center justify-between gap-3 rounded-lg px-2 py-1 transition hover:bg-paper/80"
+                    className="flex min-h-7 items-center justify-between gap-2 rounded-lg px-1.5 py-0.5 transition hover:bg-paper/80"
                   >
                     <span className="text-[12.5px] font-medium text-ink">{item.label}</span>
                     {item.keys ? (

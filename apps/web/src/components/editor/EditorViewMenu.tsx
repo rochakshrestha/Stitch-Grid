@@ -43,6 +43,8 @@ interface EditorViewMenuProps {
   onSelectionBarPinnedChange: (value: boolean) => void;
   selectionBarLabels: boolean;
   onSelectionBarLabelsChange: (value: boolean) => void;
+  toolDock: 'left' | 'right' | 'top' | 'bottom';
+  onToolDockChange: (dock: 'left' | 'right' | 'top' | 'bottom') => void;
   placement?: 'down' | 'up';
   compact?: boolean;
 }
@@ -146,6 +148,8 @@ export function EditorViewMenu({
   onSelectionBarPinnedChange,
   selectionBarLabels,
   onSelectionBarLabelsChange,
+  toolDock,
+  onToolDockChange,
   placement = 'down',
   compact = false,
 }: EditorViewMenuProps) {
@@ -355,6 +359,38 @@ export function EditorViewMenu({
               <div className="grid grid-cols-2 gap-1.5">
                 <NumberInput label="Start col" value={options.startCol} onChange={(value) => onChange({ startCol: value })} />
                 <NumberInput label="Start row" value={options.startRow} onChange={(value) => onChange({ startRow: value })} />
+              </div>
+            </div>
+
+            {/* Toolbar dock position */}
+            <div className="mt-2 border-t border-line pt-2">
+              <div className="mb-1 px-0.5 text-[10px] font-semibold text-ink-soft">Toolbar dock</div>
+              <div className="grid grid-cols-4 gap-1" role="group" aria-label="Toolbar dock position">
+                {(
+                  [
+                    ['left', 'Left', ArrowLeftToLine],
+                    ['right', 'Right', ArrowRightToLine],
+                    ['top', 'Top', ArrowUpToLine],
+                    ['bottom', 'Bottom', ArrowDownToLine],
+                  ] as const
+                ).map(([dock, label, Icon]) => (
+                  <button
+                    key={dock}
+                    type="button"
+                    onClick={() => onToolDockChange(dock)}
+                    aria-pressed={toolDock === dock}
+                    title={`Dock toolbar ${label.toLowerCase()}`}
+                    className={cn(
+                      'flex flex-col items-center justify-center gap-0.5 rounded-lg border px-1 py-1.5 text-[9.5px] font-semibold transition cursor-pointer',
+                      toolDock === dock
+                        ? 'border-ink bg-ink text-cream'
+                        : 'border-line bg-white text-ink-soft hover:border-ink/35 hover:text-ink',
+                    )}
+                  >
+                    <Icon className="h-3 w-3 shrink-0" strokeWidth={2.1} />
+                    <span>{label}</span>
+                  </button>
+                ))}
               </div>
             </div>
 

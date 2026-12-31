@@ -482,6 +482,8 @@ export type ChartOp =
       repeatRows?: number;
       gapCols?: number;
       gapRows?: number;
+      /** Horizontal tiling direction: copies to the right (ltr, default) or left (rtl) of the original. */
+      direction?: 'ltr' | 'rtl';
     } & LayerTarget)
   | ({
       type: 'scaleRegion';
@@ -852,6 +854,10 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
         throw new ChartError('tileRegion: repeatCols and repeatRows must be whole numbers from 1 to 100.');
       }
       if (gapCols < 0 || gapRows < 0) throw new ChartError('tileRegion: gapCols and gapRows cannot be negative.');
+      const direction = op.direction ?? 'ltr';
+      if (direction !== 'ltr' && direction !== 'rtl') {
+        throw new ChartError('tileRegion: direction must be "ltr" or "rtl".');
+      }
       const block: number[][] = [];
       for (let r = r1; r <= r2; r++) block.push(work.cells[r - 1]!.slice(c1 - 1, c2));
       const h = block.length;
@@ -862,8 +868,8 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
         const baseRow = r1 + br * rowStride;
         if (baseRow > height) break;
         for (let bc = 0; bc < repeatCols; bc++) {
-          const baseCol = c1 + bc * colStride;
-          if (baseCol > width) break;
+          const baseCol = direction === 'rtl' ? c1 - bc * colStride : c1 + bc * colStride;
+          if (direction === 'ltr' ? baseCol > width : baseCol + w - 1 < 1) break;
           if (br === 0 && bc === 0) continue;
           for (let i = 0; i < h; i++) {
             const nr = baseRow + i;

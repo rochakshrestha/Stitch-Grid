@@ -130,7 +130,7 @@ Use projects for multi-gauge mockups, an outfit (sweater garment + hat chart + c
 - \`{"type":"moveRegion","row1":8,"col1":5,"row2":13,"col2":9,"dRow":0,"dCol":4,"copy":false}\`
 - \`{"type":"flipRegion","row1":8,"col1":5,"row2":13,"col2":9,"axis":"horizontal"}\`
 - \`{"type":"rotateRegion","row1":8,"col1":5,"row2":13,"col2":9,"direction":"cw"}\` (or \`"ccw"\`)
-- \`{"type":"tileRegion","row1":1,"col1":1,"row2":4,"col2":4,"repeatCols":3,"repeatRows":2,"gapCols":0,"gapRows":0}\` — tile a section across/down (clipped at edges)
+- \`{"type":"tileRegion","row1":1,"col1":1,"row2":4,"col2":4,"repeatCols":3,"repeatRows":2,"gapCols":0,"gapRows":0,"direction":"ltr"}\` — tile a section across/down (clipped at edges); \`direction\` is \`"ltr"\` (right, default) or \`"rtl"\` (left)
 - \`{"type":"scaleRegion","row1":1,"col1":1,"row2":2,"col2":2,"factor":2}\` — double a section in place (each stitch → 2×2; canvas grows and outside content shifts). Use \`"factor":0.5\` to halve in place on the target layer (each 2×2 block → one sampled stitch, odd sides round up; leftover cells in the section are cleared to empty, chart size stays the same)
 - \`{"type":"resize","width":30,"height":30,"offsetRow":0,"offsetCol":0}\`
 - \`{"type":"paletteAdd","color":{"name":"Teal","hex":"#0d9488","stitch":{"code":"k","consumes":1,"produces":1}}}\`

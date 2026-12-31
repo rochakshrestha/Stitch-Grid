@@ -242,7 +242,7 @@ export function ProjectGroupDialog({
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line bg-paper/35 px-5 py-4">
           <span className="text-[11.5px] text-ink-soft">
             {totalSelected === 0
-              ? 'Empty project — add items from the project page.'
+              ? 'No items selected — creates an empty project you can fill later.'
               : `${totalSelected} item${totalSelected === 1 ? '' : 's'} selected`}
           </span>
           <div className="flex items-center gap-2">
@@ -262,7 +262,7 @@ export function ProjectGroupDialog({
               className="btn btn-primary px-4 py-2 text-xs"
             >
               {pending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Layers className="h-3.5 w-3.5" />}
-              Create project
+              {totalSelected === 0 ? 'Create empty project' : 'Create project'}
             </button>
           </div>
         </div>

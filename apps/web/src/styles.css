@@ -310,3 +310,8 @@
     transform: translate(0, -50%);
   }
 }
+
+/* Viewport-clamped tooltips are rendered by InstantTooltipProvider; keep .qtip as a harmless class. */
+.qtip::after {
+  content: none !important;
+}

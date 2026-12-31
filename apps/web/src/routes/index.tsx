@@ -1,9 +1,11 @@
-import { Suspense, lazy, useMemo, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useState, type ComponentType } from 'react';
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
   Bot,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   ExternalLink,
   Grid3x3,
@@ -30,10 +32,31 @@ import { api, garmentRenderUrl } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { CRAFT_META, cn } from '@/lib/utils';
 
-const CreateChartPanel = lazy(() =>
+function lazyWithChunkRecovery<T extends ComponentType<any>>(load: () => Promise<{ default: T }>) {
+  return lazy(async () => {
+    try {
+      return await load();
+    } catch (error) {
+      try {
+        const key = 'stitchgrid:chunk-reload-at';
+        const lastReload = Number(window.sessionStorage.getItem(key) ?? '0');
+        if (!Number.isFinite(lastReload) || Date.now() - lastReload > 15_000) {
+          window.sessionStorage.setItem(key, String(Date.now()));
+          window.location.reload();
+          return await new Promise<{ default: T }>(() => {});
+        }
+      } catch {
+        /* ignore storage access errors */
+      }
+      throw error;
+    }
+  });
+}
+
+const CreateChartPanel = lazyWithChunkRecovery(() =>
   import('@/components/CreateChartPanel').then((m) => ({ default: m.CreateChartPanel })),
 );
-const LandingHomeView = lazy(() =>
+const LandingHomeView = lazyWithChunkRecovery(() =>
   import('@/components/LandingHomeView').then((m) => ({ default: m.LandingHomeView })),
 );
 
@@ -46,6 +69,20 @@ export const Route = createFileRoute('/')({
   },
   component: HomePage,
 });
+
+const CHARTS_PER_PAGE = 6;
+
+function getPaginationItems(current: number, total: number): Array<number | 'ellipsis-start' | 'ellipsis-end'> {
+  if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
+  const items: Array<number | 'ellipsis-start' | 'ellipsis-end'> = [1];
+  if (current > 4) items.push('ellipsis-start');
+  const start = Math.max(2, current - 1);
+  const end = Math.min(total - 1, current + 1);
+  for (let p = start; p <= end; p++) items.push(p);
+  if (current < total - 3) items.push('ellipsis-end');
+  items.push(total);
+  return items;
+}
 
 const GARMENT_OPTIONS: ReadonlyArray<{ id: GarmentType; label: string; detail: string }> = [
   { id: 'beanie', label: 'Beanie', detail: 'Crown shaping & brim ribbing' },
@@ -79,6 +116,9 @@ function HomePage() {
   const [chartSearch, setChartSearch] = useState('');
   const [chartCraft, setChartCraft] = useState<'all' | CraftId>('all');
   const [chartSort, setChartSort] = useState<'recent' | 'name' | 'stitches' | 'size'>('recent');
+  const [chartPage, setChartPage] = useState(1);
+  const [showCreateChart, setShowCreateChart] = useState(false);
+  const [createSessionKey, setCreateSessionKey] = useState(0);
   const [createMode, setCreateMode] = useState<CreateChartMode>('blank');
   const [newGarmentModalOpen, setNewGarmentModalOpen] = useState(false);
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
@@ -172,6 +212,21 @@ function HomePage() {
 
   const hasActiveChartFilter = chartCraft !== 'all' || chartSearch.trim().length > 0;
 
+  useEffect(() => {
+    setChartPage(1);
+  }, [chartSearch, chartCraft, chartSort]);
+
+  const chartTotalPages = Math.max(1, Math.ceil(filteredCharts.length / CHARTS_PER_PAGE));
+  const safeChartPage = Math.min(chartPage, chartTotalPages);
+  const pagedCharts = useMemo(() => {
+    const start = (safeChartPage - 1) * CHARTS_PER_PAGE;
+    return filteredCharts.slice(start, start + CHARTS_PER_PAGE);
+  }, [filteredCharts, safeChartPage]);
+  const chartPageItems = useMemo(
+    () => getPaginationItems(safeChartPage, chartTotalPages),
+    [safeChartPage, chartTotalPages],
+  );
+
   const openNewGarmentModal = () => {
     closeMobileNav();
     setNewGarmentModalOpen(true);
@@ -183,15 +238,25 @@ function HomePage() {
     setNewProjectModalOpen(true);
   };
 
-  const jumpToNewChart = () => {
+  const openNewChart = (mode: CreateChartMode = 'blank') => {
     closeMobileNav();
+    setCreateMode(mode);
+    setShowCreateChart(true);
+    setCreateSessionKey((k) => k + 1);
+    const scrollToCreate = () => {
+      window.setTimeout(() => {
+        document.getElementById('new-chart-create')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 80);
+    };
     if (view === 'home') {
-      void navigate({ to: '/', search: {} }).then(() => {
-        window.setTimeout(() => document.getElementById('new')?.scrollIntoView({ behavior: 'smooth' }), 60);
-      });
+      void navigate({ to: '/', search: {} }).then(scrollToCreate);
       return;
     }
-    document.getElementById('new')?.scrollIntoView({ behavior: 'smooth' });
+    scrollToCreate();
+  };
+
+  const closeNewChart = () => {
+    setShowCreateChart(false);
   };
 
   const newGarmentModal = newGarmentModalOpen && (
@@ -282,7 +347,7 @@ function HomePage() {
             userName={authEnabled ? user.name || 'Profile' : 'Profile'}
             onOpenStudio={() => void navigate({ to: '/', search: {} })}
             onNewGarment={openNewGarmentModal}
-            onNewChart={jumpToNewChart}
+            onNewChart={() => openNewChart('blank')}
           />
         </Suspense>
         {newGarmentModal}
@@ -299,11 +364,11 @@ function HomePage() {
           <Brand hideWordmarkOnTiny />
 
           <nav className="hidden items-center gap-5 text-sm font-semibold text-ink-soft md:flex" aria-label="Studio">
-            <a href="#garment-studio" className="whitespace-nowrap shrink-0 transition hover:text-coral-dark">
-              Garments{garments.length > 0 ? ` (${garments.length})` : ''}
-            </a>
             <a href="#projects" className="whitespace-nowrap shrink-0 transition hover:text-ink">
               Projects{projects.length > 0 ? ` (${projects.length})` : ''}
+            </a>
+            <a href="#garment-studio" className="whitespace-nowrap shrink-0 transition hover:text-coral-dark">
+              Garments{garments.length > 0 ? ` (${garments.length})` : ''}
             </a>
             <a href="#charts" className="whitespace-nowrap shrink-0 transition hover:text-ink">
               Charts{charts.length > 0 ? ` (${charts.length})` : ''}
@@ -348,10 +413,10 @@ function HomePage() {
               <span>New garment</span>
             </button>
             <a
-              href="#new"
+              href="#charts"
               onClick={(e) => {
                 e.preventDefault();
-                jumpToNewChart();
+                openNewChart('blank');
               }}
               className="btn btn-dark px-3.5 py-2 text-[13px] whitespace-nowrap shrink-0"
             >
@@ -385,11 +450,11 @@ function HomePage() {
               >
                 New garment
               </button>
-              <a href="#garment-studio" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
-                Garment Studio
-              </a>
               <a href="#projects" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
                 Projects
+              </a>
+              <a href="#garment-studio" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
+                Garment Studio
               </a>
               <a href="#charts" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
                 Charts{charts.length > 0 ? ` (${charts.length})` : ''}
@@ -462,7 +527,7 @@ function HomePage() {
             <div className="flex flex-wrap items-center gap-2">
               <div className="mr-1 hidden items-center gap-3 rounded-xl border border-line bg-cream px-3.5 py-2 text-xs text-ink-soft tabular-nums sm:flex">
                 <span>
-                  <strong className="font-semibold text-ink">{charts.length}</strong> chart{charts.length === 1 ? '' : 's'}
+                  <strong className="font-semibold text-ink">{projects.length}</strong> project{projects.length === 1 ? '' : 's'}
                 </span>
                 <span aria-hidden="true" className="h-3 w-px bg-line" />
                 <span>
@@ -470,7 +535,7 @@ function HomePage() {
                 </span>
                 <span aria-hidden="true" className="h-3 w-px bg-line" />
                 <span>
-                  <strong className="font-semibold text-ink">{projects.length}</strong> project{projects.length === 1 ? '' : 's'}
+                  <strong className="font-semibold text-ink">{charts.length}</strong> chart{charts.length === 1 ? '' : 's'}
                 </span>
               </div>
               <Link to="/profile" search={{ section: 'trash' }} className="btn btn-outline px-3 py-2 text-xs">
@@ -483,6 +548,75 @@ function HomePage() {
               </Link>
             </div>
           </div>
+        </section>
+
+        {/* Projects */}
+        <section id="projects" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-12 sm:scroll-mt-20 sm:px-5 sm:pb-14">
+          <div className="mb-5 flex flex-wrap items-end justify-between gap-3 sm:mb-6">
+            <div>
+              <div className="text-[11px] font-semibold tracking-[0.12em] text-coral uppercase">Group your work</div>
+              <h2 className="mt-1 flex items-center gap-3 font-display text-3xl font-semibold tracking-tight sm:text-4xl">
+                Your projects
+                {projects.length > 0 && (
+                  <span className="rounded-full bg-ink px-2.5 py-0.5 text-sm font-bold text-cream">{projects.length}</span>
+                )}
+              </h2>
+            </div>
+            <div className="flex flex-col items-start gap-2.5 sm:items-end">
+              <p className="max-w-md text-sm leading-relaxed text-ink-soft">
+                Group charts and garments into projects — from multi-gauge mockups to a whole outfit or collection — with separate, editable
+                charts on a composite canvas.
+              </p>
+              <button type="button" onClick={openNewProjectModal} className="btn btn-primary px-4 py-2.5 text-[13px]">
+                <Plus className="h-4 w-4" strokeWidth={2.5} />
+                New project
+              </button>
+            </div>
+          </div>
+
+          {projectsQuery.isLoading ? (
+            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              {[0, 1].map((i) => (
+                <div key={i} className="card h-72 animate-pulse bg-cream/60" />
+              ))}
+            </div>
+          ) : projectsQuery.isError ? (
+            <div className="card p-6 text-sm text-coral-dark">Could not load projects. Check that the API is running.</div>
+          ) : projects.length === 0 ? (
+            <div className="card flex flex-col items-center justify-between gap-4 border-dashed p-6 text-center sm:flex-row sm:text-left">
+              <div className="flex flex-col items-center gap-3 sm:flex-row">
+                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-teal-soft text-teal-dark">
+                  <Layers className="h-6 w-6" />
+                </span>
+                <div>
+                  <h3 className="font-display text-xl font-semibold">No projects yet</h3>
+                  <p className="mt-0.5 max-w-xl text-sm leading-relaxed text-ink-soft">
+                    Create a project to group existing charts and/or garments, or choose{' '}
+                    <strong className="font-semibold text-ink">Multi-part import</strong> to split a mockup into a composite project.
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center justify-center gap-2">
+                <button type="button" onClick={openNewProjectModal} className="btn btn-primary px-4 py-2.5 text-[13px]">
+                  <Plus className="h-4 w-4" strokeWidth={2.5} />
+                  New project
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openNewChart('project')}
+                  className="btn btn-outline px-4 py-2.5 text-[13px]"
+                >
+                  Import a mockup
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              {projects.map((project) => (
+                <ProjectCard key={project.id} project={project} />
+              ))}
+            </div>
+          )}
         </section>
 
         {/* Garment Studio */}
@@ -667,103 +801,14 @@ function HomePage() {
           </div>
         </section>
 
-        {/* Create Chart */}
+        {/* Charts */}
         <section
-          id="new"
+          id="charts"
           className={cn(
-            'mx-auto w-full scroll-mt-24 px-4 pb-12 sm:scroll-mt-20 sm:px-5 sm:pb-14',
-            createMode === 'image' ? 'max-w-[1800px]' : 'max-w-6xl',
+            'mx-auto w-full scroll-mt-24 px-4 pb-16 sm:scroll-mt-20 sm:px-5 sm:pb-20',
+            showCreateChart && createMode === 'image' ? 'max-w-[1800px]' : 'max-w-6xl',
           )}
         >
-          <div className="mb-5 flex flex-wrap items-end justify-between gap-3 sm:mb-6">
-            <div>
-              <div className="text-[11px] font-semibold tracking-[0.12em] text-coral uppercase">Start creating</div>
-              <h2 className="mt-1 font-display text-3xl font-semibold tracking-tight sm:text-4xl">Start a new chart</h2>
-            </div>
-            <p className="max-w-sm text-sm leading-relaxed text-ink-soft">
-              Pick a craft and draw from scratch — or upload a mockup image and let StitchGrid extract the grid, palette and empty background for you.
-            </p>
-          </div>
-          {craftsQuery.data ? (
-            <Suspense fallback={<div className="card h-72 animate-pulse bg-cream/60" />}>
-              <CreateChartPanel crafts={craftsQuery.data.crafts} onModeChange={setCreateMode} />
-            </Suspense>
-          ) : craftsQuery.isError ? (
-            <div className="card p-6 text-sm text-coral-dark">
-              Could not reach the StitchGrid API. Start it with <code className="font-mono">bun run dev</code> and reload.
-            </div>
-          ) : (
-            <div className="card h-72 animate-pulse bg-cream/60" />
-          )}
-        </section>
-
-        {/* Projects */}
-        <section id="projects" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-12 sm:scroll-mt-20 sm:px-5 sm:pb-14">
-          <div className="mb-5 flex flex-wrap items-end justify-between gap-3 sm:mb-6">
-            <div>
-              <div className="text-[11px] font-semibold tracking-[0.12em] text-coral uppercase">Group your work</div>
-              <h2 className="mt-1 flex items-center gap-3 font-display text-3xl font-semibold tracking-tight sm:text-4xl">
-                Your projects
-                {projects.length > 0 && (
-                  <span className="rounded-full bg-ink px-2.5 py-0.5 text-sm font-bold text-cream">{projects.length}</span>
-                )}
-              </h2>
-            </div>
-            <div className="flex flex-col items-start gap-2.5 sm:items-end">
-              <p className="max-w-md text-sm leading-relaxed text-ink-soft">
-                Group charts and garments into projects — from multi-gauge mockups to a whole outfit or collection — with separate, editable
-                charts on a composite canvas.
-              </p>
-              <button type="button" onClick={openNewProjectModal} className="btn btn-primary px-4 py-2.5 text-[13px]">
-                <Plus className="h-4 w-4" strokeWidth={2.5} />
-                New project
-              </button>
-            </div>
-          </div>
-
-          {projectsQuery.isLoading ? (
-            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-              {[0, 1].map((i) => (
-                <div key={i} className="card h-72 animate-pulse bg-cream/60" />
-              ))}
-            </div>
-          ) : projectsQuery.isError ? (
-            <div className="card p-6 text-sm text-coral-dark">Could not load projects. Check that the API is running.</div>
-          ) : projects.length === 0 ? (
-            <div className="card flex flex-col items-center justify-between gap-4 border-dashed p-6 text-center sm:flex-row sm:text-left">
-              <div className="flex flex-col items-center gap-3 sm:flex-row">
-                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-teal-soft text-teal-dark">
-                  <Layers className="h-6 w-6" />
-                </span>
-                <div>
-                  <h3 className="font-display text-xl font-semibold">No projects yet</h3>
-                  <p className="mt-0.5 max-w-xl text-sm leading-relaxed text-ink-soft">
-                    Create a project to group existing charts and/or garments, or choose{' '}
-                    <strong className="font-semibold text-ink">Multi-part import</strong> above to split a mockup into a composite project.
-                  </p>
-                </div>
-              </div>
-              <div className="flex shrink-0 flex-wrap items-center justify-center gap-2">
-                <button type="button" onClick={openNewProjectModal} className="btn btn-primary px-4 py-2.5 text-[13px]">
-                  <Plus className="h-4 w-4" strokeWidth={2.5} />
-                  New project
-                </button>
-                <a href="#new" className="btn btn-outline px-4 py-2.5 text-[13px]">
-                  Import a mockup
-                </a>
-              </div>
-            </div>
-          ) : (
-            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-              {projects.map((project) => (
-                <ProjectCard key={project.id} project={project} />
-              ))}
-            </div>
-          )}
-        </section>
-
-        {/* Charts */}
-        <section id="charts" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-16 sm:scroll-mt-20 sm:px-5 sm:pb-20">
           <div className="mb-5 flex flex-wrap items-end justify-between gap-3 sm:mb-6">
             <div>
               <div className="text-[11px] font-semibold tracking-[0.12em] text-teal uppercase">Your library</div>
@@ -774,10 +819,55 @@ function HomePage() {
                 )}
               </h2>
             </div>
-            <p className="max-w-sm text-sm leading-relaxed text-ink-soft">
-              Charts created here and by your agents over MCP all live in the same place.
-            </p>
+            <div className="flex flex-col items-start gap-2.5 sm:items-end">
+              <p className="max-w-sm text-sm leading-relaxed text-ink-soft">
+                Charts created here and by your agents over MCP all live in the same place.
+              </p>
+              <button
+                type="button"
+                onClick={() => (showCreateChart ? closeNewChart() : openNewChart('blank'))}
+                aria-expanded={showCreateChart}
+                aria-controls="new-chart-create"
+                className={cn(
+                  'btn px-4 py-2.5 text-[13.5px]',
+                  showCreateChart ? 'btn-outline' : 'btn-primary',
+                )}
+              >
+                {showCreateChart ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" strokeWidth={2.5} />}
+                {showCreateChart ? 'Close new chart' : 'New chart'}
+              </button>
+            </div>
           </div>
+
+          {showCreateChart && (
+            <div id="new-chart-create" className="mb-6 scroll-mt-24 sm:scroll-mt-20">
+              <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <div className="text-[11px] font-semibold tracking-[0.12em] text-coral uppercase">Start creating</div>
+                  <h3 className="mt-1 font-display text-2xl font-semibold tracking-tight sm:text-3xl">Start a new chart</h3>
+                  <p className="mt-1 max-w-xl text-sm leading-relaxed text-ink-soft">
+                    Pick a craft and draw from scratch — or upload a mockup image and let StitchGrid extract the grid, palette and empty background for you.
+                  </p>
+                </div>
+              </div>
+              {craftsQuery.data ? (
+                <Suspense fallback={<div className="card h-72 animate-pulse bg-cream/60" />}>
+                  <CreateChartPanel
+                    key={createSessionKey}
+                    crafts={craftsQuery.data.crafts}
+                    initialMode={createMode}
+                    onModeChange={setCreateMode}
+                  />
+                </Suspense>
+              ) : craftsQuery.isError ? (
+                <div className="card p-6 text-sm text-coral-dark">
+                  Could not reach the StitchGrid API. Start it with <code className="font-mono">bun run dev</code> and reload.
+                </div>
+              ) : (
+                <div className="card h-72 animate-pulse bg-cream/60" />
+              )}
+            </div>
+          )}
 
           {chartsQuery.isLoading ? (
             <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
@@ -806,12 +896,12 @@ function HomePage() {
               </span>
               <h3 className="mt-4 font-display text-2xl font-semibold">No charts yet</h3>
               <p className="mt-1 max-w-md text-sm leading-relaxed text-ink-soft">
-                Create your first chart above — or connect your agent over MCP and ask it to draw something.
+                Create your first chart — or connect your agent over MCP and ask it to draw something.
               </p>
               <div className="mt-5 flex flex-wrap justify-center gap-2">
-                <a href="#new" className="btn btn-primary">
+                <button type="button" onClick={() => openNewChart('blank')} className="btn btn-primary">
                   Create a chart
-                </a>
+                </button>
                 <Link to="/profile" search={{ section: 'agents' }} className="btn btn-outline">
                   <Bot className="h-4 w-4" />
                   Agent setup
@@ -920,11 +1010,74 @@ function HomePage() {
                   </button>
                 </div>
               ) : (
-                <div className="grid gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3">
-                  {filteredCharts.map((chart) => (
-                    <ChartCard key={chart.id} chart={chart} />
-                  ))}
-                </div>
+                <>
+                  <div className="grid gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3">
+                    {pagedCharts.map((chart) => (
+                      <ChartCard key={chart.id} chart={chart} />
+                    ))}
+                  </div>
+
+                  {chartTotalPages > 1 && (
+                    <nav
+                      aria-label="Charts pagination"
+                      className="flex flex-col items-center justify-between gap-3 rounded-2xl border border-line bg-white/80 px-3.5 py-3 sm:flex-row"
+                    >
+                      <p className="text-xs text-ink-soft tabular-nums">
+                        Showing{' '}
+                        <strong className="font-semibold text-ink">
+                          {(safeChartPage - 1) * CHARTS_PER_PAGE + 1}–{Math.min(safeChartPage * CHARTS_PER_PAGE, filteredCharts.length)}
+                        </strong>{' '}
+                        of <strong className="font-semibold text-ink">{filteredCharts.length}</strong> chart
+                        {filteredCharts.length === 1 ? '' : 's'}
+                      </p>
+                      <div className="flex flex-wrap items-center justify-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setChartPage(Math.max(1, safeChartPage - 1))}
+                          disabled={safeChartPage === 1}
+                          aria-label="Previous page"
+                          className="btn btn-outline px-2.5 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <ChevronLeft className="h-3.5 w-3.5" />
+                          Prev
+                        </button>
+                        {chartPageItems.map((item, index) =>
+                          typeof item === 'number' ? (
+                            <button
+                              key={item}
+                              type="button"
+                              onClick={() => setChartPage(item)}
+                              aria-label={`Page ${item}`}
+                              aria-current={item === safeChartPage ? 'page' : undefined}
+                              className={cn(
+                                'inline-flex h-8 min-w-8 items-center justify-center rounded-lg border px-2 text-xs font-semibold tabular-nums transition cursor-pointer',
+                                item === safeChartPage
+                                  ? 'border-ink bg-ink text-cream'
+                                  : 'border-line bg-white text-ink-soft hover:border-line-strong hover:text-ink',
+                              )}
+                            >
+                              {item}
+                            </button>
+                          ) : (
+                            <span key={`${item}-${index}`} aria-hidden="true" className="px-1 text-xs text-ink-soft">
+                              …
+                            </span>
+                          ),
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setChartPage(Math.min(chartTotalPages, safeChartPage + 1))}
+                          disabled={safeChartPage === chartTotalPages}
+                          aria-label="Next page"
+                          className="btn btn-outline px-2.5 py-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          Next
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </nav>
+                  )}
+                </>
               )}
             </div>
           )}
