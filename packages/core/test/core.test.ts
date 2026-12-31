@@ -251,6 +251,68 @@ describe('ops', () => {
     expect(() => applyOps(base, [{ type: 'flipRegion', row1: 1, col1: 1, row2: 2, col2: 2, axis: 'diagonal' as never }])).toThrow(ChartError);
   });
 
+  test('scaleRegion doubles a section in place, grows the chart and shifts outside cells', () => {
+    const doc = createChartDoc({ craft: 'pixel', width: 5, height: 4 });
+    const base = applyOps(doc, [
+      {
+        type: 'set',
+        cells: [
+          [1, 1, 'red'], [1, 2, 'red'], [2, 1, 'red'],
+          [1, 4, 'blue'], [1, 5, 'blue'], [2, 4, 'blue'], [2, 5, 'blue'],
+          [3, 5, 'yellow'], [4, 5, 'yellow'],
+          [4, 1, 'green'], [4, 2, 'green'],
+        ],
+      },
+    ]);
+    const out = applyOps(base, [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 2, col2: 2, factor: 2 }]);
+    expect(out.width).toBe(7);
+    expect(out.height).toBe(6);
+    expect(out.cells[0]).toEqual([0, 0, 0, 0, -1, 4, 4]);
+    expect(out.cells[1]).toEqual([0, 0, 0, 0, -1, 4, 4]);
+    expect(out.cells[2]).toEqual([0, 0, -1, -1, -1, -1, -1]);
+    expect(out.cells[3]).toEqual([0, 0, -1, -1, -1, -1, -1]);
+    expect(out.cells[4]).toEqual([-1, -1, -1, -1, -1, -1, 2]);
+    expect(out.cells[5]).toEqual([3, 3, -1, -1, -1, -1, 2]);
+
+    // Halving the doubled section restores the original chart exactly.
+    const back = applyOps(out, [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 4, col2: 4, factor: 0.5 }]);
+    expect(back.width).toBe(base.width);
+    expect(back.height).toBe(base.height);
+    expect(back.cells).toEqual(base.cells);
+  });
+
+  test('scaleRegion halves with nearest-block sampling, shrinks the chart and closes the gap', () => {
+    const doc = createChartDoc({ craft: 'pixel', width: 5, height: 4 });
+    const base = applyOps(doc, [
+      { type: 'set', cells: [[1, 1, 'red'], [1, 2, 'green'], [1, 3, 'blue'], [3, 5, 'yellow']] },
+    ]);
+    const out = applyOps(base, [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 2, col2: 3, factor: 0.5 }]);
+    // 3 cols → ceil(3/2) = 2 (samples cols 1 and 3), 2 rows → 1; right/below content moves left/up.
+    expect(out.width).toBe(4);
+    expect(out.height).toBe(3);
+    expect(out.cells[0]).toEqual([0, 4, -1, -1]);
+    expect(out.cells[1]).toEqual([-1, -1, -1, 2]);
+    // The dropped green stitch at (1,2) is gone.
+    expect(out.cells.flat()).not.toContain(3);
+  });
+
+  test('scaleRegion applies to every layer and validates factor, bounds and max size', () => {
+    const layered = applyOps(makeDoc(), [
+      { type: 'layerAdd', id: 'top', name: 'Top' },
+      { type: 'set', cells: [[1, 1, 'blue']] },
+    ]);
+    const scaled = applyOps(layered, [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 1, col2: 1, factor: 2 }]);
+    expect(scaled.width).toBe(9);
+    expect(scaled.height).toBe(7);
+    expect(scaled.layers!.find((l) => l.id === 'top')!.cells[0]!.slice(0, 2)).toEqual([4, 4]);
+    expect(scaled.layers!.find((l) => l.id === 'base')!.cells[0]).toHaveLength(9);
+
+    expect(() => applyOps(makeDoc(), [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 1, col2: 1, factor: 3 as never }])).toThrow(/factor/);
+    expect(() => applyOps(makeDoc(), [{ type: 'scaleRegion', row1: 9, col1: 1, row2: 10, col2: 1, factor: 2 }])).toThrow(ChartError);
+    const wide = createChartDoc({ craft: 'pixel', width: 150, height: 4 });
+    expect(() => applyOps(wide, [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 1, col2: 100, factor: 2 }])).toThrow(/200/);
+  });
+
   test('rotateRegion rotates cw/ccw, preserves data over 4 turns and clips at edges', () => {
     const doc = makeDoc(); // 8x6
     const base = applyOps(doc, [

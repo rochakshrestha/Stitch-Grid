@@ -68,6 +68,7 @@ Supported ChartOp formats (exact field names):
 - {"type":"flipRegion","row1":1,"col1":1,"row2":8,"col2":8,"axis":"horizontal"}
 - {"type":"rotateRegion","row1":1,"col1":1,"row2":height,"col2":width,"direction":"cw"} (or "ccw")
 - {"type":"tileRegion","row1":1,"col1":1,"row2":5,"col2":5,"repeatCols":3,"repeatRows":2,"gapCols":1,"gapRows":1}
+- {"type":"scaleRegion","row1":1,"col1":1,"row2":2,"col2":2,"factor":2} (or "factor":0.5 to halve)
 - {"type":"resize","width":30,"height":30,"offsetRow":0,"offsetCol":0}
 
 Rules:

@@ -1850,7 +1850,7 @@ export function createApi(opts: ApiOptions = {}) {
           ops: t.Array(t.Any(), {
             maxItems: LIMITS.maxOps,
             description:
-              `Batch of operations applied atomically (maximum ${LIMITS.maxOps} per request). Op types: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, tileRegion, resize, paletteAdd, paletteUpdate, paletteRemove, layerAdd, layerDuplicate, layerRename, layerUpdate, layerRemove, layerReorder, layerActivate. Drawing ops default to the active layer (override with layerId or allLayers:true).`,
+              `Batch of operations applied atomically (maximum ${LIMITS.maxOps} per request). Op types: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, tileRegion, scaleRegion, resize, paletteAdd, paletteUpdate, paletteRemove, layerAdd, layerDuplicate, layerRename, layerUpdate, layerRemove, layerReorder, layerActivate. Drawing ops default to the active layer (override with layerId or allLayers:true).`,
           }),
           note: t.Optional(t.String({ description: 'Optional snapshot label shown in version history' })),
           expectedVersion: t.Optional(t.Integer({ minimum: 1, description: 'Optimistic concurrency version guard; returns 409 with diff on mismatch.' })),

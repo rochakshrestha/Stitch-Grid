@@ -131,7 +131,7 @@ export const FEATURES: FeatureEntry[] = [
       {
         mode: 'Pointer',
         title: 'Right-click a rectangular selection',
-        steps: 'Jump straight to Move/Copy to new layer, Copy, Cut, Duplicate, Paste, Mirror H/V, Rotate L/R, Fill, Border, Repeat & tile, Matching patterns, Crop, or Delete.',
+        steps: 'Jump straight to Move/Copy to new layer, Copy, Cut, Duplicate, Paste, Mirror H/V, Rotate L/R, Fill, Border, Repeat & tile, Double or Halve section, Matching patterns, Crop, or Delete.',
       },
       {
         mode: 'Pointer',

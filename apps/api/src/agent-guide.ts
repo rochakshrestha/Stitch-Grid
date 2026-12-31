@@ -131,6 +131,7 @@ Use projects for multi-gauge mockups, an outfit (sweater garment + hat chart + c
 - \`{"type":"flipRegion","row1":8,"col1":5,"row2":13,"col2":9,"axis":"horizontal"}\`
 - \`{"type":"rotateRegion","row1":8,"col1":5,"row2":13,"col2":9,"direction":"cw"}\` (or \`"ccw"\`)
 - \`{"type":"tileRegion","row1":1,"col1":1,"row2":4,"col2":4,"repeatCols":3,"repeatRows":2,"gapCols":0,"gapRows":0}\` — tile a section across/down (clipped at edges)
+- \`{"type":"scaleRegion","row1":1,"col1":1,"row2":2,"col2":2,"factor":2}\` — double a section in place (each stitch → 2×2; canvas grows and outside content shifts). Use \`"factor":0.5\` to halve (each 2×2 block → one sampled stitch, odd sides round up; canvas shrinks and the gap closes)
 - \`{"type":"resize","width":30,"height":30,"offsetRow":0,"offsetCol":0}\`
 - \`{"type":"paletteAdd","color":{"name":"Teal","hex":"#0d9488","stitch":{"code":"k","consumes":1,"produces":1}}}\`
 - \`{"type":"paletteUpdate","id":"teal","hex":"#00bcd4","stitch":{"code":"k2tog","consumes":2,"produces":1}}\` (send \`"stitch": null\` to clear stitch metadata)
@@ -145,7 +146,7 @@ Use projects for multi-gauge mockups, an outfit (sweater garment + hat chart + c
 
 ## Layers
 
-Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders/exports/instructions) is always the flattened composite of **visible** layers (topmost non-empty cell wins; \`-1\` is transparent). Drawing ops (\`set\`, \`clear\`, \`rect\`, \`fill\`, \`line\`, \`stamp\`, \`replaceColor\`, \`swapColors\`, \`moveRegion\`, \`flipRegion\`, \`rotateRegion\`, \`tileRegion\`) target the active layer by default — pass \`"layerId":"..."\` to pick another layer or \`"allLayers":true\` to edit every layer. \`shift\`, \`flip\` and \`resize\` (plus row/column insert/remove) apply to all layers; palette changes remap every layer. Locked or hidden layers reject single-layer edits. Old charts without \`layers\` are treated as a single \`base\` layer. Switch the default target without a version snapshot via \`PATCH /api/charts/{id}\` with \`{"activeLayerId":"..."}\`.
+Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders/exports/instructions) is always the flattened composite of **visible** layers (topmost non-empty cell wins; \`-1\` is transparent). Drawing ops (\`set\`, \`clear\`, \`rect\`, \`fill\`, \`line\`, \`stamp\`, \`replaceColor\`, \`swapColors\`, \`moveRegion\`, \`flipRegion\`, \`rotateRegion\`, \`tileRegion\`) target the active layer by default — pass \`"layerId":"..."\` to pick another layer or \`"allLayers":true\` to edit every layer. \`shift\`, \`flip\`, \`scaleRegion\` and \`resize\` (plus row/column insert/remove) apply to all layers; palette changes remap every layer. Locked or hidden layers reject single-layer edits. Old charts without \`layers\` are treated as a single \`base\` layer. Switch the default target without a version snapshot via \`PATCH /api/charts/{id}\` with \`{"activeLayerId":"..."}\`.
 
 ## REST endpoints
 

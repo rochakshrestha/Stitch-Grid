@@ -889,6 +889,7 @@ export function createMcpServer(client?: McpApiClient): McpServer {
         '{"type":"moveRegion","row1":1,"col1":1,"row2":4,"col2":4,"dRow":2,"dCol":2,"copy":false} move (or with copy:true duplicate) a section by a row/col delta; ' +
         '{"type":"flipRegion","row1":1,"col1":1,"row2":4,"col2":4,"axis":"horizontal"|"vertical"} mirror a section in place; ' +
         '{"type":"rotateRegion","row1":1,"col1":1,"row2":4,"col2":4,"direction":"cw"|"ccw"} rotate a section 90° right/left (anchored at its top-left, clipped to grid); ' +
+        '{"type":"scaleRegion","row1":1,"col1":1,"row2":4,"col2":4,"factor":2|0.5} double ("factor":2, each stitch → 2×2, canvas grows) or halve ("factor":0.5, each 2×2 → 1, canvas shrinks) a section in place on every layer; ' +
         '{"type":"resize","width":30,"height":30,"offsetRow":0,"offsetCol":0} resize canvas (optional offsets: positive adds rows/cols above/left, negative crops top/left; default crops/pads bottom-right); ' +
         '{"type":"paletteAdd","color":{"name":"Teal","hex":"#009688"}}; ' +
         '{"type":"paletteUpdate","id":"teal","hex":"#00bcd4"}; ' +
@@ -924,6 +925,7 @@ export function createMcpServer(client?: McpApiClient): McpServer {
         'Transform a rectangular section of the chart in one call (the same actions as the editor’s Select tool). ' +
         '`action`: "copy" (duplicate the section shifted by dRow/dCol, source stays), "move" (shift the section by dRow/dCol; source is cleared), ' +
         '"mirror-horizontal" or "mirror-vertical" (flip the section in place), "rotate-right" or "rotate-left" (rotate the section 90°, anchored at its top-left), ' +
+        '"double" (each stitch → 2×2, canvas grows and outside content shifts), "halve" (each 2×2 block → 1 stitch, canvas shrinks and outside content closes the gap), ' +
         '"delete" (erase the section) or "fill" (paint the whole section with `color`). ' + COORDS,
       inputSchema: {
         id: z.string().describe('Chart id'),
@@ -932,7 +934,7 @@ export function createMcpServer(client?: McpApiClient): McpServer {
         row2: z.number().int().describe('1-based bottom row (inclusive)'),
         col2: z.number().int().describe('1-based right column (inclusive)'),
         action: z
-          .enum(['copy', 'move', 'mirror-horizontal', 'mirror-vertical', 'rotate-right', 'rotate-left', 'delete', 'fill'])
+          .enum(['copy', 'move', 'mirror-horizontal', 'mirror-vertical', 'rotate-right', 'rotate-left', 'double', 'halve', 'delete', 'fill'])
           .describe('What to do with the section'),
         dRow: z.number().int().optional().describe('Rows to shift for copy/move (positive = down, negative = up)'),
         dCol: z.number().int().optional().describe('Columns to shift for copy/move (positive = right, negative = left)'),
@@ -969,6 +971,14 @@ export function createMcpServer(client?: McpApiClient): McpServer {
           case 'rotate-left':
             op = { type: 'rotateRegion', row1, col1, row2, col2, direction: 'ccw' };
             label = 'Rotate left';
+            break;
+          case 'double':
+            op = { type: 'scaleRegion', row1, col1, row2, col2, factor: 2 };
+            label = 'Double section';
+            break;
+          case 'halve':
+            op = { type: 'scaleRegion', row1, col1, row2, col2, factor: 0.5 };
+            label = 'Halve section';
             break;
           case 'delete':
             op = { type: 'clear', row1, col1, row2, col2 };

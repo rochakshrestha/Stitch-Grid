@@ -21,6 +21,7 @@ import {
   Crop,
   Download,
   Eraser,
+  Expand,
   Eye,
   EyeOff,
   FileText,
@@ -60,6 +61,7 @@ import {
   Scissors,
   Search,
   Shirt,
+  Shrink,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -138,6 +140,7 @@ import {
   insertLineOps,
   parseKey,
   removeLineOps,
+  scaleSelectionRect,
   selectionBounds,
   shiftSelectionForInsert,
   SIMILAR_COLOR_MAX,
@@ -1674,6 +1677,43 @@ function EditorPage() {
     [applyOpsAndSave, notify],
   );
 
+  const scaleSelection = useCallback(
+    (factor: 2 | 0.5) => {
+      const cur = docRef.current;
+      const sel = selectionRef.current;
+      if (!cur || !sel || isCellsSelection(sel)) return;
+      const bounds = selectionBounds(sel);
+      if (!bounds) return;
+      const w = bounds.col2 - bounds.col1 + 1;
+      const h = bounds.row2 - bounds.row1 + 1;
+      const outW = factor === 2 ? w * 2 : Math.ceil(w / 2);
+      const outH = factor === 2 ? h * 2 : Math.ceil(h / 2);
+      if (factor === 0.5 && outW === w && outH === h) {
+        notify('That selection is already 1×1 — nothing to halve.', 'info');
+        return;
+      }
+      const newW = cur.width - w + outW;
+      const newH = cur.height - h + outH;
+      if (newW > 200 || newH > 200) {
+        notify(
+          `Canvas can be at most 200×200 — doubling this ${w}×${h} section would make it ${newW}×${newH}.`,
+          'error',
+        );
+        return;
+      }
+      const label = factor === 2 ? 'Double section' : 'Halve section';
+      applyOpsAndSave([{ type: 'scaleRegion', row1: bounds.row1, col1: bounds.col1, row2: bounds.row2, col2: bounds.col2, factor }], label);
+      setSelection(scaleSelectionRect(bounds, factor));
+      notify(
+        factor === 2
+          ? `Doubled section to ${outW}×${outH} — each stitch became 2×2 and the chart is now ${newW}×${newH}.`
+          : `Halved section to ${outW}×${outH} — each 2×2 block became 1 stitch and the chart is now ${newW}×${newH}.`,
+        'success',
+      );
+    },
+    [applyOpsAndSave, notify],
+  );
+
   /* ------------------ Pixel-set selections (color / pattern) ------------------ */
 
   const startSelectionTool = useCallback(() => {
@@ -3052,6 +3092,10 @@ function EditorPage() {
   const showAddRow = !isColumnSelection;
   const showAddColumn = !isRowSelection;
   const showRotate = !isRowSelection && !isColumnSelection;
+  const rectW = rectSel ? Math.abs(rectSel.col2 - rectSel.col1) + 1 : 0;
+  const rectH = rectSel ? Math.abs(rectSel.row2 - rectSel.row1) + 1 : 0;
+  const canDouble = !!rectSel && doc.width + rectW <= 200 && doc.height + rectH <= 200;
+  const canHalve = !!rectSel && (rectW > 1 || rectH > 1);
 
   const selectionSummary = rectSel
     ? `${rectSel.col2 - rectSel.col1 + 1}×${rectSel.row2 - rectSel.row1 + 1}`
@@ -3074,6 +3118,22 @@ function EditorPage() {
       <ToolbarSep vertical={selectionBarVertical} />
       <SelectionAction icon={CopyPlus} label="Duplicate" hint="⌘D" showLabel={selectionBarLabels} onClick={() => duplicateSelection()} />
       <SelectionAction icon={LayoutGrid} label="Repeat" hint="tile this section across & down" showLabel={selectionBarLabels} onClick={() => setRepeatOpen(true)} />
+      <SelectionAction
+        icon={Expand}
+        label="Double"
+        hint="scale this section 2× in place — each stitch becomes 2×2"
+        showLabel={selectionBarLabels}
+        disabled={!canDouble}
+        onClick={() => scaleSelection(2)}
+      />
+      <SelectionAction
+        icon={Shrink}
+        label="Halve"
+        hint="halve this section in place — each 2×2 block becomes 1 stitch"
+        showLabel={selectionBarLabels}
+        disabled={!canHalve}
+        onClick={() => scaleSelection(0.5)}
+      />
       <SelectionAction
         icon={Trash2}
         label="Delete"
@@ -3225,6 +3285,8 @@ function EditorPage() {
         { kind: 'item', id: 'fill', label: `Fill with ${currentColor.name}`, icon: PaintBucket, onSelect: fillSelection },
         { kind: 'item', id: 'border', label: `Outline border (${currentColor.name})`, icon: Frame, onSelect: addBorder },
         { kind: 'item', id: 'repeat', label: 'Repeat & tile…', icon: LayoutGrid, onSelect: () => setRepeatOpen(true) },
+        { kind: 'item', id: 'double', label: 'Double section (2× stitches)', icon: Expand, disabled: !canDouble, onSelect: () => scaleSelection(2) },
+        { kind: 'item', id: 'halve', label: 'Halve section', icon: Shrink, disabled: !canHalve, onSelect: () => scaleSelection(0.5) },
         { kind: 'item', id: 'matches', label: 'Select matching patterns', icon: ScanSearch, onSelect: patternSelectMatches },
         { kind: 'item', id: 'crop', label: 'Crop chart to selection', icon: Crop, onSelect: cropToSelection },
         { kind: 'separator', id: 'sep-end' },

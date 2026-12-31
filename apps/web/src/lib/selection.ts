@@ -164,6 +164,19 @@ export function selectionBounds(sel: Selection): RectSelection | null {
   };
 }
 
+/** Keep a rectangular selection over its artwork after a `scaleRegion` op (factor 2 doubles, 0.5 halves). */
+export function scaleSelectionRect(sel: RectSelection, factor: 2 | 0.5): RectSelection {
+  const row1 = Math.min(sel.row1, sel.row2);
+  const row2 = Math.max(sel.row1, sel.row2);
+  const col1 = Math.min(sel.col1, sel.col2);
+  const col2 = Math.max(sel.col1, sel.col2);
+  const w = col2 - col1 + 1;
+  const h = row2 - row1 + 1;
+  const outW = factor === 2 ? w * 2 : Math.ceil(w / 2);
+  const outH = factor === 2 ? h * 2 : Math.ceil(h / 2);
+  return { ...sel, row1, col1, row2: row1 + outH - 1, col2: col1 + outW - 1 };
+}
+
 /** Clamp a move offset so every selected cell stays inside the chart instead of clipping at an edge. */
 export function clampMoveOffset(
   sel: Selection,

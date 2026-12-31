@@ -11,6 +11,7 @@ import {
   mapCellKeys,
   perceptualColorDistance,
   removeLineOps,
+  scaleSelectionRect,
   shiftSelectionForInsert,
   similarColorIds,
   subtractCellKeys,
@@ -131,6 +132,13 @@ describe('color & pattern helpers', () => {
 });
 
 describe('clamp move offset', () => {
+  test('scaleSelectionRect doubles and halves around the selection origin (ceil for odd sides)', () => {
+    const sel = { row1: 2, col1: 3, row2: 3, col2: 5 }; // 2 rows × 3 cols
+    expect(scaleSelectionRect(sel, 2)).toEqual({ row1: 2, col1: 3, row2: 5, col2: 8 });
+    expect(scaleSelectionRect(sel, 0.5)).toEqual({ row1: 2, col1: 3, row2: 2, col2: 4 });
+    expect(scaleSelectionRect({ row1: 1, col1: 1, row2: 4, col2: 4 }, 0.5)).toEqual({ row1: 1, col1: 1, row2: 2, col2: 2 });
+  });
+
   test('keeps a rectangular selection inside the grid edges', () => {
     const rect = { row1: 2, col1: 2, row2: 3, col2: 4 };
     expect(clampMoveOffset(rect, 5, 5, -9, 0)).toEqual({ dRow: -1, dCol: 0 });

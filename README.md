@@ -175,7 +175,7 @@ Register/sign in through the web app to get a session cookie, create a scoped AP
 Driving a canvas-only chart editor through a browser means hundreds of blind clicks. In StitchGrid every chart operation is a logical, batchable call shared by the web editor, REST API and MCP server:
 
 - **Logical grid coordinates** — 1-based `(row, col)` anywhere. No screen-pixel math.
-- **Batch ops** — `set` hundreds of cells at once, `stamp` ASCII art, `fill`, `rect`, `line`, `replaceColor`, `swapColors`, `shift`, `flip`, region move/flip/rotate, `resize` with offsets, palette ops and more.
+- **Batch ops** — `set` hundreds of cells at once, `stamp` ASCII art, `fill`, `rect`, `line`, `replaceColor`, `swapColors`, `shift`, `flip`, region move/flip/rotate/double/halve, `resize` with offsets, palette ops and more.
 - **Bulk, image & SVG import** — `POST /api/charts` and `POST /api/charts/import` accept a full `cells` matrix or symbol-grid `rows` like `["DDTT..", "DDTT..", ".DD..."]` (no numeric indexing needed). `POST /api/import/image` previews a PNG/JPG/Stitch Fiddle SVG → pattern conversion and `POST /api/charts/import` creates it in one call; MCP exposes `import_grid` and `import_image`. SVG export (`format=svg`) includes a standard print layout plus `layout=stitchfiddle` for layered `<g id="Grid">` rects that re-import losslessly.
 - **Visual feedback loop** — the MCP `render_chart` tool returns the rendered PNG back to the agent so it can *look* at what it drew and iterate on proportions, eyes and outlines.
 - **Automatic versioning** — every edit or agent call creates a snapshot you can list and restore.
@@ -199,7 +199,7 @@ There is also a ready-made MCP **prompt**, `design-chart`, that walks an agent t
 | `draw_rect` / `draw_line` | Rectangle (filled/outline) / Bresenham line |
 | `stamp_pattern` | Paste ASCII pixel art with char→color mapping (clipped at edges) |
 | `edit_chart` | Power tool: raw ops batch (`clear`, `replaceColor`, `swapColors`, `shift`, `flip`, `moveRegion`, `flipRegion`, `rotateRegion`, `resize` with offsets, palette ops, …) |
-| `transform_region` | Section actions in one call: `copy` / `move` (with `dRow`,`dCol` offset), `mirror-horizontal`, `mirror-vertical`, `rotate-right`, `rotate-left`, `delete`, `fill` |
+| `transform_region` | Section actions in one call: `copy` / `move` (with `dRow`,`dCol` offset), `mirror-horizontal`, `mirror-vertical`, `rotate-right`, `rotate-left`, `double`, `halve`, `delete`, `fill` |
 | `render_chart` | **Returns the PNG to the agent** (+ optional `saveTo` path) — the see-what-you-draw loop |
 | `get_instructions` | Row-by-row pattern sheet (Markdown / text / JSON) |
 | `check_chart` | Stitch-count / pattern check with per-row balances |

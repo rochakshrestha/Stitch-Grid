@@ -483,6 +483,15 @@ export type ChartOp =
       gapCols?: number;
       gapRows?: number;
     } & LayerTarget)
+  | {
+      type: 'scaleRegion';
+      row1: number;
+      col1: number;
+      row2: number;
+      col2: number;
+      /** 2 doubles the section (each stitch becomes 2×2); 0.5 halves it (each 2×2 becomes 1). */
+      factor: 2 | 0.5;
+    }
   | { type: 'resize'; width: number; height: number; offsetRow?: number; offsetCol?: number }
   | { type: 'paletteAdd'; color: PaletteInputColor }
   | { type: 'paletteUpdate'; id: string; name?: string; hex?: string; symbol?: string; stitch?: StitchSpec | null }
@@ -859,6 +868,63 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
       }
       return;
     }
+    case 'scaleRegion': {
+      const row1 = intOrThrow(op.row1, 'row1');
+      const col1 = intOrThrow(op.col1, 'col1');
+      const row2 = intOrThrow(op.row2, 'row2');
+      const col2 = intOrThrow(op.col2, 'col2');
+      if (op.factor !== 2 && op.factor !== 0.5) {
+        throw new ChartError('scaleRegion: "factor" must be 2 (double) or 0.5 (halve).');
+      }
+      const { r1, r2, c1, c2 } = clampBounds(work.doc, row1, col1, row2, col2);
+      const oldW = c2 - c1 + 1;
+      const oldH = r2 - r1 + 1;
+      const double = op.factor === 2;
+      // Doubling grows the section 2×; halving keeps ceil(old/2) rows/cols, sampling every other stitch from the top-left.
+      const outW = double ? oldW * 2 : Math.ceil(oldW / 2);
+      const outH = double ? oldH * 2 : Math.ceil(oldH / 2);
+      const newW = width - oldW + outW;
+      const newH = height - oldH + outH;
+      assertSide(newW, 'width');
+      assertSide(newH, 'height');
+      const dW = outW - oldW;
+      const dH = outH - oldH;
+      for (const layer of work.layers) {
+        const next = createEmptyCells(newW, newH);
+        // Copy cells outside the section; content right of / below it shifts to make room (or closes the gap).
+        for (let r = 1; r <= height; r++) {
+          for (let c = 1; c <= width; c++) {
+            if (r >= r1 && r <= r2 && c >= c1 && c <= c2) continue;
+            const nr = r > r2 ? r + dH : r;
+            const nc = c > c2 ? c + dW : c;
+            next[nr - 1]![nc - 1] = layer.cells[r - 1]![c - 1]!;
+          }
+        }
+        if (double) {
+          for (let r = 0; r < oldH; r++) {
+            for (let c = 0; c < oldW; c++) {
+              const v = layer.cells[r1 - 1 + r]![c1 - 1 + c]!;
+              const nr = r1 - 1 + r * 2;
+              const nc = c1 - 1 + c * 2;
+              next[nr]![nc] = v;
+              next[nr]![nc + 1] = v;
+              next[nr + 1]![nc] = v;
+              next[nr + 1]![nc + 1] = v;
+            }
+          }
+        } else {
+          for (let r = 0; r < outH; r++) {
+            for (let c = 0; c < outW; c++) {
+              next[r1 - 1 + r]![c1 - 1 + c] = layer.cells[r1 - 1 + r * 2]![c1 - 1 + c * 2]!;
+            }
+          }
+        }
+        layer.cells = next;
+      }
+      work.doc.width = newW;
+      work.doc.height = newH;
+      return;
+    }
     case 'resize': {
       const newW = assertSide(op.width, 'width');
       const newH = assertSide(op.height, 'height');
@@ -1050,7 +1116,7 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
     default: {
       const t = (op as { type: string }).type;
       throw new ChartError(
-        `Unknown op type "${t}". Supported ops: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, tileRegion, resize, paletteAdd, paletteUpdate, paletteRemove, layerAdd, layerDuplicate, layerRename, layerUpdate, layerRemove, layerReorder, layerActivate.`,
+        `Unknown op type "${t}". Supported ops: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, tileRegion, scaleRegion, resize, paletteAdd, paletteUpdate, paletteRemove, layerAdd, layerDuplicate, layerRename, layerUpdate, layerRemove, layerReorder, layerActivate.`,
       );
     }
   }

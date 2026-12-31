@@ -219,6 +219,36 @@ describe('charts lifecycle', () => {
     expect(bad.status).toBe(400);
   });
 
+  test('scaleRegion doubles and halves sections over HTTP', async () => {
+    const created = await call('POST', '/api/charts', { title: 'Scale test', craft: 'pixel', width: 5, height: 4 });
+    expect(created.status).toBe(201);
+    const id = created.json.id;
+    const base = await call('POST', `/api/charts/${id}/ops`, {
+      ops: [{ type: 'set', cells: [[1, 1, 'red'], [1, 2, 'red'], [2, 1, 'red']] }],
+    });
+    expect(base.status).toBe(200);
+    const doubled = await call('POST', `/api/charts/${id}/ops`, {
+      note: 'Double section',
+      ops: [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 2, col2: 2, factor: 2 }],
+    });
+    expect(doubled.status).toBe(200);
+    expect(doubled.json.chart.width).toBe(7);
+    expect(doubled.json.chart.height).toBe(6);
+    expect(doubled.json.chart.cells[0].slice(0, 5)).toEqual([0, 0, 0, 0, -1]);
+    const halved = await call('POST', `/api/charts/${id}/ops`, {
+      note: 'Halve section',
+      ops: [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 4, col2: 4, factor: 0.5 }],
+    });
+    expect(halved.status).toBe(200);
+    expect(halved.json.chart.width).toBe(5);
+    expect(halved.json.chart.height).toBe(4);
+    expect(halved.json.chart.cells).toEqual(base.json.chart.cells);
+    const bad = await call('POST', `/api/charts/${id}/ops`, {
+      ops: [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 1, col2: 1, factor: 3 }],
+    });
+    expect(bad.status).toBe(400);
+  });
+
   test('resize ops, swapColors and state replace with new dimensions (undo path)', async () => {
     const created = await call('POST', '/api/charts', { title: 'Resize test', craft: 'pixel', width: 5, height: 4 });
     const id3 = created.json.id;

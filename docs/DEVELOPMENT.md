@@ -64,6 +64,7 @@ All coordinates are **1-based**; rectangles clamp to the grid, `set` cells must 
     { "type": "flipRegion", "row1": 8, "col1": 5, "row2": 13, "col2": 9, "axis": "horizontal" },
     { "type": "rotateRegion", "row1": 8, "col1": 5, "row2": 13, "col2": 9, "direction": "cw" },
     { "type": "tileRegion", "row1": 1, "col1": 1, "row2": 4, "col2": 4, "repeatCols": 3, "repeatRows": 2, "gapCols": 0, "gapRows": 0 },
+    { "type": "scaleRegion", "row1": 1, "col1": 1, "row2": 2, "col2": 2, "factor": 2 },
     { "type": "resize", "width": 30, "height": 30, "offsetRow": 0, "offsetCol": 0 },
     { "type": "paletteAdd", "color": { "name": "Teal", "hex": "#0d9488", "stitch": { "code": "k", "consumes": 1, "produces": 1 } } },
     { "type": "paletteUpdate", "id": "teal", "hex": "#00bcd4", "stitch": { "code": "k2tog", "consumes": 2, "produces": 1 } },
@@ -79,9 +80,9 @@ All coordinates are **1-based**; rectangles clamp to the grid, `set` cells must 
 }
 ```
 
-`stamp`: `.` and space are transparent; other chars resolve from `mapping` first, then palette symbol/id/hex. Patterns are clipped at grid edges. `tileRegion` copies a section `repeatCols` × `repeatRows` times (including the original) with optional gaps, clipped at the grid edge. Knitting/crochet palette entries carry optional `stitch: { code, label?, consumes?, produces?, noStitch? }`; charts carry optional `pattern: { mode?: flat|round|c2c, start?, rowWord?, notes? }`.
+`stamp`: `.` and space are transparent; other chars resolve from `mapping` first, then palette symbol/id/hex. Patterns are clipped at grid edges. `tileRegion` copies a section `repeatCols` × `repeatRows` times (including the original) with optional gaps, clipped at the grid edge. `scaleRegion` scales a section in place: `factor: 2` doubles it (each stitch → 2×2, canvas grows, content right/below shifts) and `factor: 0.5` halves it (each 2×2 block → one sampled stitch, odd sides round up with the edge sample; canvas shrinks and the gap closes); it applies to every layer. Knitting/crochet palette entries carry optional `stitch: { code, label?, consumes?, produces?, noStitch? }`; charts carry optional `pattern: { mode?: flat|round|c2c, start?, rowWord?, notes? }`.
 
-**Layers:** charts carry `layers: [{ id, name, visible, locked, cells }]` bottom-to-top and `activeLayerId`; `cells` is always the flattened visible composite (topmost non-empty cell wins, `-1` is transparent). Drawing ops target the active layer by default, or pass `layerId` / `allLayers: true`. `shift`, `flip`, `resize` and row/column edits affect every layer; palette changes remap every layer. Locked/hidden layers reject single-layer edits. Old charts without `layers` resolve as one `base` layer. `PATCH /api/charts/:id` accepts `activeLayerId` without creating a version; `PUT /api/charts/:id/state` accepts `layers` + `activeLayerId` for undo/redo snapshots.
+**Layers:** charts carry `layers: [{ id, name, visible, locked, cells }]` bottom-to-top and `activeLayerId`; `cells` is always the flattened visible composite (topmost non-empty cell wins, `-1` is transparent). Drawing ops target the active layer by default, or pass `layerId` / `allLayers: true`. `shift`, `flip`, `scaleRegion`, `resize` and row/column edits affect every layer; palette changes remap every layer. Locked/hidden layers reject single-layer edits. Old charts without `layers` resolve as one `base` layer. `PATCH /api/charts/:id` accepts `activeLayerId` without creating a version; `PUT /api/charts/:id/state` accepts `layers` + `activeLayerId` for undo/redo snapshots.
 
 ## Bulk import & image → pattern
 
