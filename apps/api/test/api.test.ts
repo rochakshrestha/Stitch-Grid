@@ -240,9 +240,12 @@ describe('charts lifecycle', () => {
       ops: [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 4, col2: 4, factor: 0.5 }],
     });
     expect(halved.status).toBe(200);
-    expect(halved.json.chart.width).toBe(5);
-    expect(halved.json.chart.height).toBe(4);
-    expect(halved.json.chart.cells).toEqual(base.json.chart.cells);
+    // Halving keeps the chart size and clears the leftover cells inside the selection.
+    expect(halved.json.chart.width).toBe(7);
+    expect(halved.json.chart.height).toBe(6);
+    expect(halved.json.chart.cells[0]).toEqual([0, 0, -1, -1, -1, -1, -1]);
+    expect(halved.json.chart.cells[1]).toEqual([0, -1, -1, -1, -1, -1, -1]);
+    expect(halved.json.chart.cells[2]).toEqual([-1, -1, -1, -1, -1, -1, -1]);
     const bad = await call('POST', `/api/charts/${id}/ops`, {
       ops: [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 1, col2: 1, factor: 3 }],
     });

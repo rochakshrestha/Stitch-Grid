@@ -274,29 +274,37 @@ describe('ops', () => {
     expect(out.cells[4]).toEqual([-1, -1, -1, -1, -1, -1, 2]);
     expect(out.cells[5]).toEqual([3, 3, -1, -1, -1, -1, 2]);
 
-    // Halving the doubled section restores the original chart exactly.
+    // Halving the doubled section keeps the 7×6 chart: the top-left 2×2 is restored, the rest of the
+    // selected 4×4 section is cleared to empty, and outside cells stay where they are.
     const back = applyOps(out, [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 4, col2: 4, factor: 0.5 }]);
-    expect(back.width).toBe(base.width);
-    expect(back.height).toBe(base.height);
-    expect(back.cells).toEqual(base.cells);
+    expect(back.width).toBe(7);
+    expect(back.height).toBe(6);
+    expect(back.cells[0]).toEqual([0, 0, -1, -1, -1, 4, 4]);
+    expect(back.cells[1]).toEqual([0, -1, -1, -1, -1, 4, 4]);
+    expect(back.cells[2]).toEqual([-1, -1, -1, -1, -1, -1, -1]);
+    expect(back.cells[3]).toEqual([-1, -1, -1, -1, -1, -1, -1]);
+    expect(back.cells[4]).toEqual([-1, -1, -1, -1, -1, -1, 2]);
+    expect(back.cells[5]).toEqual([3, 3, -1, -1, -1, -1, 2]);
   });
 
-  test('scaleRegion halves with nearest-block sampling, shrinks the chart and closes the gap', () => {
+  test('scaleRegion halves in place: samples the block, clears leftovers and keeps the chart size', () => {
     const doc = createChartDoc({ craft: 'pixel', width: 5, height: 4 });
     const base = applyOps(doc, [
       { type: 'set', cells: [[1, 1, 'red'], [1, 2, 'green'], [1, 3, 'blue'], [3, 5, 'yellow']] },
     ]);
     const out = applyOps(base, [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 2, col2: 3, factor: 0.5 }]);
-    // 3 cols → ceil(3/2) = 2 (samples cols 1 and 3), 2 rows → 1; right/below content moves left/up.
-    expect(out.width).toBe(4);
-    expect(out.height).toBe(3);
-    expect(out.cells[0]).toEqual([0, 4, -1, -1]);
-    expect(out.cells[1]).toEqual([-1, -1, -1, 2]);
+    // 3×2 → 2×1 at the top-left; no rows/columns are removed and outside cells stay put.
+    expect(out.width).toBe(5);
+    expect(out.height).toBe(4);
+    expect(out.cells[0]).toEqual([0, 4, -1, -1, -1]);
+    expect(out.cells[1]).toEqual([-1, -1, -1, -1, -1]);
+    expect(out.cells[2]).toEqual([-1, -1, -1, -1, 2]);
+    expect(out.cells[3]).toEqual([-1, -1, -1, -1, -1]);
     // The dropped green stitch at (1,2) is gone.
     expect(out.cells.flat()).not.toContain(3);
   });
 
-  test('scaleRegion applies to every layer and validates factor, bounds and max size', () => {
+  test('scaleRegion doubles every layer and validates factor, bounds and max size', () => {
     const layered = applyOps(makeDoc(), [
       { type: 'layerAdd', id: 'top', name: 'Top' },
       { type: 'set', cells: [[1, 1, 'blue']] },
@@ -311,6 +319,24 @@ describe('ops', () => {
     expect(() => applyOps(makeDoc(), [{ type: 'scaleRegion', row1: 9, col1: 1, row2: 10, col2: 1, factor: 2 }])).toThrow(ChartError);
     const wide = createChartDoc({ craft: 'pixel', width: 150, height: 4 });
     expect(() => applyOps(wide, [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 1, col2: 100, factor: 2 }])).toThrow(/200/);
+  });
+
+  test('scaleRegion halving edits only the target layer and leaves other layers untouched', () => {
+    const layered = applyOps(makeDoc(), [
+      { type: 'set', cells: [[1, 1, 'red'], [2, 2, 'green']] },
+      { type: 'layerAdd', id: 'top', name: 'Top' },
+      { type: 'set', cells: [[1, 1, 'blue'], [1, 2, 'blue'], [2, 1, 'blue'], [2, 2, 'blue'], [1, 3, 'yellow']] },
+    ]);
+    const baseBefore = layered.layers!.find((l) => l.id === 'base')!.cells.map((row) => [...row]);
+    const out = applyOps(layered, [{ type: 'scaleRegion', row1: 1, col1: 1, row2: 2, col2: 3, factor: 0.5 }]);
+    expect(out.width).toBe(8);
+    expect(out.height).toBe(6);
+    expect(out.layers!.find((l) => l.id === 'base')!.cells).toEqual(baseBefore);
+    const top = out.layers!.find((l) => l.id === 'top')!.cells;
+    expect(top[0]!.slice(0, 4)).toEqual([4, 2, -1, -1]);
+    expect(top[1]!.slice(0, 4)).toEqual([-1, -1, -1, -1]);
+    // The cleared top-left cell reveals the untouched base layer below it.
+    expect(out.cells[1]![1]).toBe(3);
   });
 
   test('rotateRegion rotates cw/ccw, preserves data over 4 turns and clips at edges', () => {

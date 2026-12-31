@@ -483,15 +483,15 @@ export type ChartOp =
       gapCols?: number;
       gapRows?: number;
     } & LayerTarget)
-  | {
+  | ({
       type: 'scaleRegion';
       row1: number;
       col1: number;
       row2: number;
       col2: number;
-      /** 2 doubles the section (each stitch becomes 2×2); 0.5 halves it (each 2×2 becomes 1). */
+      /** 2 doubles the section (each stitch becomes 2×2); 0.5 halves it in place on the target layer. */
       factor: 2 | 0.5;
-    }
+    } & LayerTarget)
   | { type: 'resize'; width: number; height: number; offsetRow?: number; offsetCol?: number }
   | { type: 'paletteAdd'; color: PaletteInputColor }
   | { type: 'paletteUpdate'; id: string; name?: string; hex?: string; symbol?: string; stitch?: StitchSpec | null }
@@ -587,6 +587,16 @@ function uniqueLayerName(work: Work, base: string): string {
 function applyOne(work: Work, op: ChartOp, opIndex: number): void {
   if (!op || typeof op !== 'object' || typeof (op as { type?: unknown }).type !== 'string') {
     throw new ChartError(`Op #${opIndex + 1} must be an object with a "type" field.`);
+  }
+  // Halving edits only the target layer(s) in place; doubling is structural and grows every layer.
+  if (op.type === 'scaleRegion' && op.factor === 0.5) {
+    const targets = resolveEditTargets(work, op as ChartOp & LayerTarget);
+    for (const layer of targets) {
+      work.cells = layer.cells;
+      applyOneRaw(work, op, opIndex);
+      layer.cells = work.cells;
+    }
+    return;
   }
   if (EDIT_OP_TYPES.has(op.type)) {
     const targets = resolveEditTargets(work, op as ChartOp & LayerTarget);
@@ -879,10 +889,22 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
       const { r1, r2, c1, c2 } = clampBounds(work.doc, row1, col1, row2, col2);
       const oldW = c2 - c1 + 1;
       const oldH = r2 - r1 + 1;
-      const double = op.factor === 2;
-      // Doubling grows the section 2×; halving keeps ceil(old/2) rows/cols, sampling every other stitch from the top-left.
-      const outW = double ? oldW * 2 : Math.ceil(oldW / 2);
-      const outH = double ? oldH * 2 : Math.ceil(oldH / 2);
+      const outW = op.factor === 2 ? oldW * 2 : Math.ceil(oldW / 2);
+      const outH = op.factor === 2 ? oldH * 2 : Math.ceil(oldH / 2);
+      if (op.factor === 0.5) {
+        // Halving stays inside the current chart: sample every other stitch to the top-left of the section
+        // and clear the leftover cells of the section (so it looks white/empty without removing grid rows/cols).
+        const block: number[][] = [];
+        for (let r = r1; r <= r2; r++) block.push(work.cells[r - 1]!.slice(c1 - 1, c2));
+        for (let r = 0; r < oldH; r++) {
+          for (let c = 0; c < oldW; c++) {
+            work.cells[r1 - 1 + r]![c1 - 1 + c] =
+              r < outH && c < outW ? block[r * 2]![c * 2]! : -1;
+          }
+        }
+        return;
+      }
+      // Doubling grows the section 2× and shifts every layer's outside content right/below.
       const newW = width - oldW + outW;
       const newH = height - oldH + outH;
       assertSide(newW, 'width');
@@ -891,7 +913,7 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
       const dH = outH - oldH;
       for (const layer of work.layers) {
         const next = createEmptyCells(newW, newH);
-        // Copy cells outside the section; content right of / below it shifts to make room (or closes the gap).
+        // Copy cells outside the section; content right of / below it shifts to make room.
         for (let r = 1; r <= height; r++) {
           for (let c = 1; c <= width; c++) {
             if (r >= r1 && r <= r2 && c >= c1 && c <= c2) continue;
@@ -900,23 +922,15 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
             next[nr - 1]![nc - 1] = layer.cells[r - 1]![c - 1]!;
           }
         }
-        if (double) {
-          for (let r = 0; r < oldH; r++) {
-            for (let c = 0; c < oldW; c++) {
-              const v = layer.cells[r1 - 1 + r]![c1 - 1 + c]!;
-              const nr = r1 - 1 + r * 2;
-              const nc = c1 - 1 + c * 2;
-              next[nr]![nc] = v;
-              next[nr]![nc + 1] = v;
-              next[nr + 1]![nc] = v;
-              next[nr + 1]![nc + 1] = v;
-            }
-          }
-        } else {
-          for (let r = 0; r < outH; r++) {
-            for (let c = 0; c < outW; c++) {
-              next[r1 - 1 + r]![c1 - 1 + c] = layer.cells[r1 - 1 + r * 2]![c1 - 1 + c * 2]!;
-            }
+        for (let r = 0; r < oldH; r++) {
+          for (let c = 0; c < oldW; c++) {
+            const v = layer.cells[r1 - 1 + r]![c1 - 1 + c]!;
+            const nr = r1 - 1 + r * 2;
+            const nc = c1 - 1 + c * 2;
+            next[nr]![nc] = v;
+            next[nr]![nc + 1] = v;
+            next[nr + 1]![nc] = v;
+            next[nr + 1]![nc + 1] = v;
           }
         }
         layer.cells = next;

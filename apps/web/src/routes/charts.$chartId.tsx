@@ -221,6 +221,7 @@ const LAYER_SCOPED_OPS = new Set<string>([
   'flipRegion',
   'rotateRegion',
   'tileRegion',
+  'scaleRegion',
 ]);
 
 const ACTIVE_LAYER_CHANGING_OPS = new Set<string>(['layerAdd', 'layerDuplicate', 'layerRemove', 'layerActivate']);
@@ -306,7 +307,7 @@ function EditorPage() {
   const [viewOptions, setViewOptions] = useState<EditorViewOptions>(() => loadEditorViewOptions());
   const [viewOpen, setViewOpen] = useState(false);
   const [titleInput, setTitleInput] = useState('');
-  const [tool, setTool] = useState<Tool>('draw');
+  const [tool, setTool] = useState<Tool>('select');
   const [cellSize, setCellSize] = useState(28);
   const [showPanel, setShowPanel] = useState<boolean>(() => {
     try {
@@ -785,7 +786,7 @@ function EditorPage() {
     setTitleInput(data.title);
     setSelectedColorId((cur) => (data.palette.some((c) => c.id === cur) ? cur : (data.palette[0]?.id ?? '')));
     setShowSymbols(CRAFTS[data.craft].showSymbols);
-    setTool('draw');
+    setTool('select');
     setSelection(null);
     setClipboard(null);
     setPasteMode(false);
@@ -1692,8 +1693,8 @@ function EditorPage() {
         notify('That selection is already 1×1 — nothing to halve.', 'info');
         return;
       }
-      const newW = cur.width - w + outW;
-      const newH = cur.height - h + outH;
+      const newW = factor === 2 ? cur.width + w : cur.width;
+      const newH = factor === 2 ? cur.height + h : cur.height;
       if (newW > 200 || newH > 200) {
         notify(
           `Canvas can be at most 200×200 — doubling this ${w}×${h} section would make it ${newW}×${newH}.`,
@@ -1707,7 +1708,7 @@ function EditorPage() {
       notify(
         factor === 2
           ? `Doubled section to ${outW}×${outH} — each stitch became 2×2 and the chart is now ${newW}×${newH}.`
-          : `Halved section to ${outW}×${outH} — each 2×2 block became 1 stitch and the chart is now ${newW}×${newH}.`,
+          : `Halved section to ${outW}×${outH} — leftover cells were cleared to empty on this layer; chart size stays ${newW}×${newH}.`,
         'success',
       );
     },
@@ -3129,7 +3130,7 @@ function EditorPage() {
       <SelectionAction
         icon={Shrink}
         label="Halve"
-        hint="halve this section in place — each 2×2 block becomes 1 stitch"
+        hint="halve this section in place — leftover cells are cleared, chart size stays the same"
         showLabel={selectionBarLabels}
         disabled={!canHalve}
         onClick={() => scaleSelection(0.5)}

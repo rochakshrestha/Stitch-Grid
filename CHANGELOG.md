@@ -9,8 +9,9 @@ All notable changes to StitchGrid are documented in this file. The format is bas
 
 - **Double / halve a selection in place** — new `scaleRegion` core op scales a rectangular section
   inside the chart: `factor: 2` turns every stitch into a 2×2 block, grows the canvas and shifts
-  content right/below; `factor: 0.5` samples each 2×2 block back to one stitch (odd sides round
-  up with the edge sample), shrinks the canvas and closes the gap. Applies to all layers. The chart editor’s
+  content right/below; `factor: 0.5` samples each 2×2 block back to one stitch on the target layer
+  only, clears the leftover cells inside the section to empty, and keeps the chart size/other layers
+  unchanged (odd sides round up with the edge sample). The chart editor’s
   selection toolbar and right-click menu expose **Double** and **Halve** (with a 200×200 canvas guard),
   and the same op is available via REST ops and the MCP `transform_region` actions `double` / `halve`.
 - **Repeating-pattern detection & split-to-layers** — `packages/core/src/repeat.ts` finds the
