@@ -165,6 +165,8 @@ Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders
 - \`GET /api/charts/{id}/offline\` — self-contained offline HTML export (chart + legend + written rows + interactive Make mode with \`localStorage\` progress; add \`download=1\` for an attachment); opens from \`file://\` with no server, account or network
 - \`GET /api/charts/{id}/instructions\` — written instructions (\`format=markdown|text|json\`); stitch-aware for knitting/crochet, respecting \`pattern\` flat/round/c2c settings
 - \`GET /api/charts/{id}/check\` — pattern check: per-row consumed/produced stitch counts, mismatches, warnings and color counts
+- \`GET /api/charts/{id}/repeats\` — detect a repeating pattern on the active layer (or \`?layerId=\`): motif size, gaps, repeat grid, per-copy transform/clipped flags, pattern signature and whether it can be split (\`allowTransforms=0\` ignores mirrored/rotated copies)
+- \`POST /api/charts/{id}/repeats/split\` — split a detected repeat into one layer per copy (atomically moves each copy; Copy 1 reuses the current layer; requires \`If-Match\`/\`expectedVersion\`; max 32 layers)
 - \`GET /api/charts/{id}/progress\` / \`PUT /api/charts/{id}/progress\` — personal make-mode follow-along state (direction, cursor, start edge, dimming, marked cells)
 - \`GET /api/charts/{id}/ascii\` — token-friendly ASCII map + legend
 - \`GET /api/charts/{id}/versions\` — version snapshots (includes \`actor\` and \`source\` labels)
@@ -184,7 +186,7 @@ Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders
 
 ## Optimistic concurrency, actors & dry-run
 
-- **Every mutating** chart, project and garment endpoint (\`POST /api/charts/{id}/ops\`, \`PUT /api/charts/{id}/state\`, \`PATCH/DELETE /api/charts/{id}\`, \`POST /api/charts/{id}/restore/{v}\`, project ops/patch/parts/delete, garment update/delete) returns \`ETag: "<version>"\` and **requires** \`If-Match: "<version>"\` or \`expectedVersion\`. Missing guard → **\`428 Precondition Required\`**; stale version → **\`409 Conflict\`** with \`{ error, code: "VERSION_CONFLICT", expectedVersion, currentVersion, diff, latestMeta }\`. Re-read, rebase your change, and retry.
+- **Every mutating** chart, project and garment endpoint (\`POST /api/charts/{id}/ops\`, \`PUT /api/charts/{id}/state\`, \`POST /api/charts/{id}/repeats/split\`, \`PATCH/DELETE /api/charts/{id}\`, \`POST /api/charts/{id}/restore/{v}\`, project ops/patch/parts/delete, garment update/delete) returns \`ETag: "<version>"\` and **requires** \`If-Match: "<version>"\` or \`expectedVersion\`. Missing guard → **\`428 Precondition Required\`**; stale version → **\`409 Conflict\`** with \`{ error, code: "VERSION_CONFLICT", expectedVersion, currentVersion, diff, latestMeta }\`. Re-read, rebase your change, and retry.
 - Chart versions record \`actor\` (from \`X-Actor\`, body \`actor\`, or API key name / user name) and \`source\` (\`web\`, \`mcp\`, \`api\`, or \`X-Source\`).
 - Pass \`coalesce: true\` on \`POST /api/charts/{id}/ops\` with a matching \`note\` to group repeated agent edits into one snapshot instead of creating 50 versions.
 - Pass \`?dryRun=1\` (or \`dryRun: true\`) on \`POST /api/charts/{id}/ops\` or \`PUT /api/charts/{id}/state\` to inspect affected \`bbox\`, \`changedCellsCount\`, and color counts without modifying the chart.
@@ -205,7 +207,7 @@ Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders
 
 ## Web studio routes & keyboard shortcuts
 
-- **Segregated homepage & studio:** Signed-out visitors see the public overview homepage (features, 50 MCP tools, REST summary); signed-in users land directly on the Studio dashboard (\`/\`) with quick **New garment** and **New chart** header actions, and can revisit the overview anytime at \`/?view=home\`.
+- **Segregated homepage & studio:** Signed-out visitors see the public overview homepage (features, 52 MCP tools, REST summary); signed-in users land directly on the Studio dashboard (\`/\`) with quick **New garment** and **New chart** header actions, and can revisit the overview anytime at \`/?view=home\`.
 - **Workspace URLs:** \`/charts/{id}\` (Chart Editor), \`/garments/{id}\` (standalone Garment Studio), \`/garment/{chartId}\` (fit chart to garment), \`/make/{chartId}\` (follow-along Make mode), \`/projects/{id}\` (multi-part composite studio), \`/features\` (interactive guide), \`/profile\` (identity, Agents & MCP at \`?section=agents\`, API keys, paired devices, server status & Trash at \`?section=trash\`).
 - **Quick transitions & shortcuts:** Press \`?\` or \`⌘/\` in either studio for the full shortcut sheet. In Garment Studio: \`E\` quick-edits selected motif pixels inline, \`⇧E\` opens the motif in the full Chart Editor, \`G\` toggles shaping guides, \`F\` toggles focus zoom loupe, \`Y\` toggles symbols, \`M\`/\`P\` toggle left/right panels (all accordions start closed). In Chart Editor: \`⌘⇧G\` jumps to Garment Studio, \`⇧G\` toggles grid lines, \`T\` toggles symbols, \`\\\` toggles Details, \`⌘S\` saves, \`⌘Z\`/\`⇧⌘Z\` undo/redo.
 
@@ -250,8 +252,8 @@ claude mcp add stitchgrid -e STITCHGRID_API_URL=${base} -- bun run /absolute/pat
 
 Or pair a device with auto-rotating short-lived tokens (no static key in config): run \`STITCHGRID_API_URL=${base} bun run pair --name "My agent"\`, approve the printed link in the web app, and the stdio MCP server reads \`~/.config/stitchgrid/credentials.json\` (override with \`STITCHGRID_CREDENTIALS_FILE\`) and refreshes tokens automatically.
 
-**50 MCP tools** registered:
-- **Charts:** \`list_crafts\`, \`create_chart\`, \`list_charts\`, \`get_chart\` (supports \`format=ascii|rows|rle|json\`), \`draw_cells\`, \`fill_region\`, \`draw_rect\`, \`draw_line\`, \`stamp_pattern\`, \`edit_chart\`, \`transform_region\`, \`preview_render\`, \`import_grid\`, \`import_image\`, \`render_chart\`, \`get_instructions\`, \`check_chart\`, \`create_qr_chart\`, \`list_versions\`, \`get_version_diff\`, \`restore_version\`, \`delete_chart\`
+**52 MCP tools** registered:
+- **Charts:** \`list_crafts\`, \`create_chart\`, \`list_charts\`, \`get_chart\` (supports \`format=ascii|rows|rle|json\`), \`draw_cells\`, \`fill_region\`, \`draw_rect\`, \`draw_line\`, \`stamp_pattern\`, \`edit_chart\`, \`transform_region\`, \`preview_render\`, \`import_grid\`, \`import_image\`, \`render_chart\`, \`get_instructions\`, \`check_chart\`, \`detect_repeats\`, \`split_repeats\`, \`create_qr_chart\`, \`list_versions\`, \`get_version_diff\`, \`restore_version\`, \`delete_chart\`
 - **Projects:** \`list_projects\`, \`get_project\`, \`create_project\`, \`edit_project\`, \`add_project_part\`, \`update_project_part\`, \`remove_project_part\`, \`render_project\`, \`project_instructions\`, \`import_project\`, \`delete_project\`
 - **Garments:** \`get_garment_schema\`, \`list_garments\`, \`get_garment\`, \`create_garment\`, \`edit_garment\`, \`render_garment\`, \`garment_instructions\`, \`fit_chart_to_garment\`, \`delete_garment\`
 - **Drafts:** \`list_drafts\`, \`create_draft\`, \`get_draft\`, \`diff_draft\`, \`edit_draft\`, \`render_draft\`, \`merge_draft\`, \`discard_draft\`

@@ -80,17 +80,20 @@ import {
   applyOps,
   baseLayer,
   computeStats,
+  detectRepeatsInChart,
   finishedSizeForGrid,
   flattenLayers,
   generateLayerId,
   gridColLabel,
   gridRowLabel,
+  planRepeatSplit,
   resolveChartLayers,
   type ChartLayer,
   type ChartOp,
   type ChartRecord,
   type GaugeSpec,
   type PaletteColor,
+  type RepeatDetectionResult,
 } from '@stitchgrid/core';
 import { api, instructionsUrl, isVersionConflict, offlineChartUrl, renderUrl } from '@/lib/api';
 import { EditorCanvas, type ClipboardData, type EditorCanvasHandle, type SymmetryMode, type Tool } from '@/components/editor/EditorCanvas';
@@ -112,6 +115,8 @@ import { ImportImageDialog } from '@/components/editor/ImportImageDialog';
 import type { ImportedImagePayload } from '@/components/ImageImportStudio';
 import { ExportDialog } from '@/components/editor/ExportDialog';
 import { RepeatDialog } from '@/components/editor/RepeatDialog';
+import { RepeatHintBanner } from '@/components/editor/RepeatHintBanner';
+import { RepeatSplitDialog } from '@/components/editor/RepeatSplitDialog';
 import { EditorViewMenu } from '@/components/editor/EditorViewMenu';
 import { SpringPopover } from '@/components/SpringPopover';
 import { loadEditorViewOptions, saveEditorViewOptions, type EditorViewOptions } from '@/lib/editor-view';
@@ -328,6 +333,10 @@ function EditorPage() {
   }, []);
   const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [checkOpen, setCheckOpen] = useState(false);
+  const [repeatDialogOpen, setRepeatDialogOpen] = useState(false);
+  const [repeatReview, setRepeatReview] = useState<RepeatDetectionResult | null>(null);
+  const [repeatAuto, setRepeatAuto] = useState<RepeatDetectionResult | null>(null);
+  const [dismissedRepeatSig, setDismissedRepeatSig] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -783,7 +792,45 @@ function EditorPage() {
     redoRef.current = [];
     bumpHist();
     fittedRef.current = null;
+    setRepeatAuto(null);
+    setRepeatReview(null);
+    setRepeatDialogOpen(false);
   }, [chartQuery.data]);
+
+  // Load the per-chart repeat-hint dismissal when switching charts.
+  useEffect(() => {
+    let saved = '';
+    try {
+      saved = window.localStorage.getItem(`stitchgrid:repeat-dismissed:${chartId}`) ?? '';
+    } catch {
+      /* ignore */
+    }
+    setDismissedRepeatSig(saved);
+    setRepeatAuto(null);
+    setRepeatReview(null);
+    setRepeatDialogOpen(false);
+  }, [chartId]);
+
+  // Automatic repeat hint: debounced scan of the active layer after edits/undo/layer switches.
+  useEffect(() => {
+    if (!doc) {
+      setRepeatAuto(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const latest = docRef.current;
+      if (!latest) return;
+      try {
+        const resolved = resolveChartLayers(latest);
+        const requested = activeLayerIdRef.current;
+        const layerId = resolved.layers.some((l) => l.id === requested) ? requested : resolved.activeLayerId;
+        setRepeatAuto(detectRepeatsInChart(latest, { layerId }));
+      } catch {
+        setRepeatAuto(null);
+      }
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [doc]);
 
   /* ---------------------------- Saving & history ---------------------------- */
 
@@ -2337,6 +2384,65 @@ function EditorPage() {
     [applyDoc, notify],
   );
 
+  /** Manual "find repeating pattern" action: always scans the active layer and opens the review drawer. */
+  const openRepeatDetector = useCallback(() => {
+    const cur = docRef.current;
+    if (!cur) return;
+    const resolved = resolveChartLayers(cur);
+    const requested = activeLayerIdRef.current;
+    const layerId = resolved.layers.some((l) => l.id === requested) ? requested : resolved.activeLayerId;
+    const detection = detectRepeatsInChart(cur, { layerId });
+    if (!detection.match) {
+      notify(
+        `No repeating pattern found on layer “${detection.layerName}”. Draw the motif at least twice (copies may be mirrored or rotated) to detect it.`,
+        'info',
+      );
+      return;
+    }
+    setRepeatReview(detection);
+    setRepeatDialogOpen(true);
+  }, [notify]);
+
+  /** Dismiss the automatic hint until the detected pattern signature changes. */
+  const dismissRepeatHint = useCallback(() => {
+    const sig = repeatAuto?.match?.signature;
+    if (!sig) return;
+    setDismissedRepeatSig(sig);
+    try {
+      window.localStorage.setItem(`stitchgrid:repeat-dismissed:${chartId}`, sig);
+    } catch {
+      /* ignore */
+    }
+  }, [repeatAuto, chartId]);
+
+  /** Apply the reviewed split as one atomic, undoable op batch. */
+  const applyRepeatSplit = useCallback(() => {
+    const cur = docRef.current;
+    if (!cur || !repeatReview) return;
+    const fresh = detectRepeatsInChart(cur, { layerId: repeatReview.layerId });
+    if (!fresh.match || fresh.match.signature !== repeatReview.match?.signature) {
+      if (fresh.match) {
+        setRepeatReview(fresh);
+        notify('The pattern changed — updated the repeat preview. Review it and split again.', 'info');
+      } else {
+        setRepeatDialogOpen(false);
+        setRepeatReview(null);
+        notify('The pattern changed — no repeating pattern remains on that layer.', 'info');
+      }
+      return;
+    }
+    const plan = planRepeatSplit(cur, fresh.match);
+    if (!plan.ok) {
+      notify(plan.reason, 'error');
+      return;
+    }
+    applyOpsAndSave(plan.ops, `Split repeat into ${fresh.match.copies.length} layers`);
+    setRepeatDialogOpen(false);
+    setRepeatReview(null);
+    setSelection(null);
+    notify(`Split into ${fresh.match.copies.length} layers — one layer per copy.`, 'success');
+  }, [applyOpsAndSave, notify, repeatReview]);
+
   const copyAgentPrompt = useCallback(async () => {
     const cur = docRef.current;
     if (!cur) return;
@@ -2811,6 +2917,12 @@ function EditorPage() {
     : resolvedLayers.activeLayerId;
   activeLayerIdRef.current = visibleActiveLayerId;
   const activeLayer = resolvedLayers.layers.find((l) => l.id === visibleActiveLayerId) ?? resolvedLayers.layers[resolvedLayers.layers.length - 1]!;
+  const repeatHintDetection =
+    repeatAuto && repeatDialogOpen === false && repeatAuto.layerId === visibleActiveLayerId &&
+    repeatAuto.match &&
+    repeatAuto.match.signature !== dismissedRepeatSig
+      ? repeatAuto
+      : null;
 
   // Hover preview for the wand's Similar colors mode: which palette swatches are within tolerance.
   const wandPreview = (() => {
@@ -3651,6 +3763,14 @@ function EditorPage() {
                         setShiftOpen(true);
                       }}
                     />
+                    <ArrangeItem
+                      icon={ScanSearch}
+                      label="Find repeating pattern…"
+                      onClick={() => {
+                        setArrangeOpen(false);
+                        openRepeatDetector();
+                      }}
+                    />
                     <div className="my-1 h-px bg-line" />
                     <ArrangeItem
                       icon={Scaling}
@@ -3678,6 +3798,15 @@ function EditorPage() {
 
             {/* Desktop secondary tools (progressive disclosure) */}
             <div className="hidden items-center gap-1 sm:flex">
+              <button
+                type="button"
+                onClick={openRepeatDetector}
+                className="icon-btn qtip touch-manipulation"
+                data-tip="Find repeating pattern on active layer"
+                aria-label="Find repeating pattern"
+              >
+                <ScanSearch className="h-4 w-4" />
+              </button>
               <button
                 type="button"
                 onClick={toggleToolLabels}
@@ -3765,6 +3894,14 @@ function EditorPage() {
                       onClick={() => {
                         setMoreOpen(false);
                         setCheckOpen(true);
+                      }}
+                    />
+                    <ArrangeItem
+                      icon={ScanSearch}
+                      label="Find repeating pattern…"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        openRepeatDetector();
                       }}
                     />
                     <ArrangeItem
@@ -4184,6 +4321,17 @@ function EditorPage() {
 
         {/* Canvas viewport */}
         <div className="relative flex min-w-0 flex-1 flex-col">
+          {repeatHintDetection && (
+            <RepeatHintBanner
+              detection={repeatHintDetection}
+              onReview={() => {
+                if (!repeatHintDetection.match) return;
+                setRepeatReview(repeatHintDetection);
+                setRepeatDialogOpen(true);
+              }}
+              onDismiss={dismissRepeatHint}
+            />
+          )}
           <div
             ref={viewportRef}
             className={cn(
@@ -4361,6 +4509,7 @@ function EditorPage() {
                 setContextMenu({ x: clientX, y: clientY, cell });
               }}
               gestureActive={pinching}
+              repeatPreview={repeatDialogOpen ? (repeatReview?.match ?? null) : null}
             />
           </div>
 
@@ -4604,6 +4753,7 @@ function EditorPage() {
                 selectionLabel={selectionSummary}
                 onMoveSelectionToLayer={moveSelectionToNewLayer}
                 onCopySelectionToLayer={copySelectionToNewLayer}
+                onFindRepeats={openRepeatDetector}
                 onNotify={notify}
               />
             </SidebarAccordion>
@@ -4825,6 +4975,14 @@ function EditorPage() {
                     }}
                   />
                   <ArrangeItem
+                    icon={ScanSearch}
+                    label="Find repeating pattern…"
+                    onClick={() => {
+                      setStudioMoreOpen(false);
+                      openRepeatDetector();
+                    }}
+                  />
+                  <ArrangeItem
                     icon={Shirt}
                     label="Knit preview mockup"
                     onClick={() => {
@@ -4965,6 +5123,15 @@ function EditorPage() {
         chartHeight={doc.height}
         onApply={repeatSelection}
       />
+      <RepeatSplitDialog
+        open={repeatDialogOpen}
+        detection={repeatReview}
+        onClose={() => {
+          setRepeatDialogOpen(false);
+          setRepeatReview(null);
+        }}
+        onSplit={applyRepeatSplit}
+      />
       <ImportImageDialog
         open={importOpen}
         onClose={() => {
@@ -5083,6 +5250,15 @@ function EditorPage() {
               icon: ListChecks,
               keywords: 'stitch balance validate',
               onSelect: () => setCheckOpen(true),
+            },
+            {
+              id: 'open-repeats',
+              group: 'Studio & previews',
+              label: 'Find repeating pattern…',
+              description: 'Detect a repeating motif on the active layer and split it into layers',
+              icon: ScanSearch,
+              keywords: 'repeat pattern motif tile layer split mirrored rotated',
+              onSelect: () => openRepeatDetector(),
             },
             {
               id: 'open-export',

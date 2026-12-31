@@ -22,6 +22,8 @@ import {
   chartToRleRows,
   chartToSymbolRows,
   checkPattern,
+  detectRepeatsInChart,
+  planRepeatSplit,
   composeGarmentCore,
   computeStats,
   createChartDoc,
@@ -1894,6 +1896,73 @@ export function createApi(opts: ApiOptions = {}) {
       },
     )
     .post(
+      '/api/charts/:id/repeats/split',
+      ({ params, body, query, request, set, authCtx }) => {
+        try {
+          const owner = ownerOf(authCtx);
+          const current = charts.getChart(db, params.id, owner);
+          const doc: ChartDoc = { ...docOf(current), layers: current.layers, activeLayerId: current.activeLayerId };
+          const detection = detectRepeatsInChart(doc, {
+            layerId: body.layerId,
+            allowTransforms: body.allowTransforms,
+          });
+          if (!detection.match) {
+            throw new ChartError(`No repeating pattern was found on layer "${detection.layerName}".`);
+          }
+          const plan = planRepeatSplit(doc, detection.match);
+          if (!plan.ok) throw new ChartError(plan.reason);
+          const meta = resolveActorMeta(request, authCtx, body, query);
+          const result = charts.applyChartOps(
+            db,
+            params.id,
+            plan.ops,
+            body.note ?? `Split repeating pattern into ${detection.match.copies.length} layers`,
+            owner,
+            meta,
+          );
+          setEtag(set, result.chart.version);
+          broadcastChart(params.id, {
+            version: result.chart.version,
+            updatedAt: result.chart.updatedAt,
+            actor: meta.actor,
+            source: meta.source,
+            note: body.note ?? `Split repeating pattern into ${detection.match.copies.length} layers`,
+            kind: 'ops',
+          });
+          return {
+            ...result,
+            detection,
+            copyLayers: plan.copyLayers,
+            layerCount: plan.layerCount,
+          };
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        query: t.Object({
+          expectedVersion: t.Optional(t.String({ description: 'Optimistic concurrency version precondition (or use If-Match header)' })),
+        }),
+        body: t.Object({
+          layerId: t.Optional(t.String({ description: 'Layer holding the repeat (defaults to the active layer)' })),
+          allowTransforms: t.Optional(t.Boolean({ description: 'Accept mirrored/rotated copies (default true)' })),
+          note: t.Optional(t.String({ description: 'Optional snapshot label for version history' })),
+          expectedVersion: t.Optional(t.Integer({ minimum: 1, description: 'Optimistic concurrency guard; returns 409 with diff on mismatch.' })),
+          actor: t.Optional(t.String({ description: 'Optional actor label recorded in version history.' })),
+          source: t.Optional(t.String({ description: 'Optional source label (e.g. web, mcp, api).' })),
+        }),
+        detail: {
+          tags: ['Charts'],
+          summary: 'Split a repeating pattern into one layer per copy',
+          description:
+            'Detects the repeat on the active layer (or `layerId`), then atomically moves each copy onto its own layer. ' +
+            'Copy 1 reuses the existing layer; copies 2..N become new layers (max 32 layers total). Transformed and edge-clipped copies are included. ' +
+            'Requires `If-Match` / `expectedVersion` like other mutations.',
+        },
+      },
+    )
+    .post(
       '/api/charts/:id/ai-edit',
       async ({ params, body, set, authCtx }) => {
         try {
@@ -2242,6 +2311,36 @@ export function createApi(opts: ApiOptions = {}) {
       },
     )
 
+    .get(
+      '/api/charts/:id/repeats',
+      ({ params, query, set, authCtx }) => {
+        try {
+          const record = charts.getChart(db, params.id, ownerOf(authCtx));
+          const doc: ChartDoc = { ...docOf(record), layers: record.layers, activeLayerId: record.activeLayerId };
+          return detectRepeatsInChart(doc, {
+            layerId: query.layerId,
+            allowTransforms: query.allowTransforms === undefined ? true : parseBool(query.allowTransforms, true),
+          });
+        } catch (err) {
+          return handleError(set, err);
+        }
+      },
+      {
+        params: t.Object({ id: t.String() }),
+        query: t.Object({
+          layerId: t.Optional(t.String({ description: 'Layer to inspect (defaults to the active layer)' })),
+          allowTransforms: t.Optional(t.String({ description: 'Set 0/false to ignore mirrored/rotated copies (default true)' })),
+        }),
+        detail: {
+          tags: ['Charts'],
+          summary: 'Detect a repeating pattern on the active layer',
+          description:
+            'Scans the active layer (or `layerId`) for the smallest repeating motif tiled left↔right and/or top↔bottom. ' +
+            'Accepts mirrored and rotated copies (square motifs for 90°/270° rotations) and partially clipped copies at the chart edge; each copy reports its transform and clipping. ' +
+            'Returns 1-based content bounds, motif size, gaps, repeat counts, per-copy details, a pattern signature and whether the repeat can be split into one layer per copy.',
+        },
+      },
+    )
     .get(
       '/api/charts/:id/check',
       ({ params, set, authCtx }) => {

@@ -1081,6 +1081,114 @@ export function createMcpServer(client?: McpApiClient): McpServer {
   );
 
   server.registerTool(
+    'detect_repeats',
+    {
+      title: 'Detect a repeating pattern',
+      description:
+        'Find the smallest repeating motif on the active layer (or layer_id) and report its bounds, motif size, gaps, repeat counts and copies. ' +
+        'Copies may be mirrored/rotated and a copy clipped at the chart edge is included when at least half visible; every copy reports its transform and whether it is clipped. ' +
+        'Returns whether the repeat can be split into one layer per copy (max 32 layers). Read-only — use split_repeats to apply the split.',
+      inputSchema: {
+        id: z.string().describe('Chart id'),
+        layer_id: z.string().optional().describe('Layer to inspect (defaults to the active layer)'),
+        allow_transforms: z.boolean().optional().describe('Accept mirrored/rotated copies (default true)'),
+      },
+      annotations: { readOnlyHint: true, idempotentHint: true },
+    },
+    ({ id, layer_id, allow_transforms }) =>
+      run(async () => {
+        const qs = new URLSearchParams();
+        if (layer_id) qs.set('layerId', layer_id);
+        if (allow_transforms === false) qs.set('allowTransforms', '0');
+        const q = qs.toString();
+        const result = await apiJson<{
+          layerId: string;
+          layerName: string;
+          match: {
+            row1: number; col1: number; row2: number; col2: number;
+            motifRows: number; motifCols: number; gapRows: number; gapCols: number;
+            repeatRows: number; repeatCols: number;
+            hasTransforms: boolean; hasClipped: boolean;
+            directions: string[];
+            signature: string;
+            copies: Array<{
+              index: number; row: number; col: number; rows: number; cols: number;
+              row1: number; col1: number; row2: number; col2: number;
+              transform: string; clipped: boolean; stitches: number;
+            }>;
+          } | null;
+          splittable: boolean;
+          splitReason: string | null;
+          layerCount: number;
+          maxLayers: number;
+        }>('GET', `/api/charts/${enc(id)}/repeats${q ? `?${q}` : ''}`);
+        if (!result.match) {
+          return text(`No repeating pattern found on layer "${result.layerName}" (${result.layerId}).`);
+        }
+        const m = result.match;
+        const lines = [
+          `Repeating pattern on layer "${result.layerName}" (${result.layerId}):`,
+          `- Motif: ${m.motifCols} wide × ${m.motifRows} tall${m.gapCols || m.gapRows ? `, gap ${m.gapCols} col / ${m.gapRows} row` : ''}`,
+          `- Copies: ${m.repeatCols} across × ${m.repeatRows} down = ${m.copies.length} copies (${m.directions.join(' + ') || 'single'})`,
+          `- Region: rows ${m.row1}..${m.row2}, cols ${m.col1}..${m.col2}`,
+          `- Transforms: ${m.hasTransforms ? 'some copies are mirrored/rotated' : 'none (all original)'}; clipped copies: ${m.hasClipped ? 'yes (included)' : 'no'}`,
+          `- Signature: ${m.signature}`,
+        ];
+        for (const c of m.copies.slice(0, 40)) {
+          const tags = [c.transform, c.clipped ? 'clipped' : ''].filter(Boolean).join(', ');
+          lines.push(`  ${c.index}. r${c.row1}..${c.row2} c${c.col1}..${c.col2} — ${tags} · ${c.stitches} stitches`);
+        }
+        if (m.copies.length > 40) lines.push(`  … and ${m.copies.length - 40} more copies`);
+        lines.push(
+          result.splittable
+            ? `Splittable: yes — ${m.copies.length} copies would use ${result.layerCount + m.copies.length - 1} of ${result.maxLayers} layers. Call split_repeats to create one layer per copy.`
+            : `Splittable: no — ${result.splitReason ?? 'not enough layer capacity'}`,
+        );
+        return text(lines.join('\n'));
+      }),
+  );
+
+  server.registerTool(
+    'split_repeats',
+    {
+      title: 'Split a repeating pattern into layers',
+      description:
+        'Detect the repeat on the active layer (or layer_id) and atomically split it into one layer per copy. ' +
+        'Copy 1 reuses the current layer and copies 2..N are new layers; mirrored/rotated and edge-clipped copies are placed on their own layers. ' +
+        'Requires room under the 32-layer limit. Read the result with render_chart or get_chart after splitting.',
+      inputSchema: {
+        id: z.string().describe('Chart id'),
+        layer_id: z.string().optional().describe('Layer holding the repeat (defaults to the active layer)'),
+        allow_transforms: z.boolean().optional().describe('Accept mirrored/rotated copies (default true)'),
+        note: z.string().optional().describe('Short label for version history'),
+        expected_version: z.number().int().min(1).optional().describe('Optional optimistic concurrency guard (defaults to auto-fetched current version)'),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    ({ id, layer_id, allow_transforms, note, expected_version }) =>
+      run(async () => {
+        const res = await apiJson<{
+          chart: ChartRecord;
+          applied: number;
+          copyLayers: Array<{ copyIndex: number; layerId: string; name: string; reused: boolean }>;
+          layerCount: number;
+        }>('POST', `/api/charts/${enc(id)}/repeats/split`, {
+          layerId: layer_id,
+          allowTransforms: allow_transforms,
+          note: note ?? 'split_repeats',
+          expectedVersion: expected_version,
+        });
+        const layers = res.copyLayers.map((l) => `${l.name} (${l.layerId})`).join(', ');
+        return text(
+          await stateText(
+            res.chart,
+            `Split into ${res.copyLayers.length} layers (${layers}) → ${res.layerCount} total layers, version ${res.chart.version}.`,
+          ),
+        );
+      }),
+  );
+
+  server.registerTool(
     'list_versions',
     {
       title: 'List chart versions',

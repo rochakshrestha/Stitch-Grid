@@ -27,9 +27,10 @@ StitchGrid is a cozy, local-first **pattern studio for pixel art, cross-stitch, 
 - **Pattern check** — A dedicated check drawer compares each knitting/crochet row’s consumed stitches with the previous row’s produced stitches, flags mismatches and empty rows, and shows a per-row balance table.
 - **Make mode** — A focused follow-along view with row/column/diagonal cursors, start-from edge/corner, dimming strategies and strength, tap/drag cell marking, written-row panel and progress saved to the chart (synced via the API) — or grab the offline HTML copy from the header / export menu.
 - **Repeat tiling** — Select a motif and tile it across and down (with optional gaps) in one undoable op, with a live footprint preview and edge-clipping warning.
+- **Repeat detection → layers** — The editor automatically hints when the active layer contains a repeating pattern (across and/or down) and lets you split it into one layer per copy in one undoable action. Mirrored/rotated copies are detected and clearly labeled, partially clipped edge copies are included and flagged, and the review drawer shows copy outlines on the canvas. Also available via **Find repeating pattern** and the REST/MCP tools `GET /api/charts/{id}/repeats`, `POST /api/charts/{id}/repeats/split`, `detect_repeats` and `split_repeats`.
 - **QR code → stitch chart** — New chart panel → **QR code** encodes a website, text, email address or phone number into a scannable chart. Tune stitches per module, quiet zone, error correction and dark/light colors, preview it live, then edit it like any other chart.
 - **Mockup image / Stitch Fiddle SVG → pattern** — Upload a PNG/JPG/WebP on the dashboard (or **Arrange → Import from image…** in the editor), drag to crop just one region, and let StitchGrid auto-detect the grid (columns, rows, fractional cell pitch & offset) and dominant colors. Nudge cell size/offset, pick **majority area** or **nearest center** sampling, turn the background into empty cells, preview the detected palette and quantized grid before saving. Stitch Fiddle SVG exports (with a `<g id="Grid">` cell-rect layer) are also accepted and parsed directly for exact cells/colors without rasterizing — margins, ruler numbers and grid highlights are ignored. Also available as a REST preview (`POST /api/import/image`), one-shot create (`POST /api/charts/import`) and MCP tools (`import_image`, `import_grid`).
-- **Built for AI agents (when you want one)** — A 24-tool MCP server plus a REST API, with a visual feedback loop so your agent can *see* what it draws and iterate.
+- **Built for AI agents (when you want one)** — A 52-tool MCP server plus a REST API, with a visual feedback loop so your agent can *see* what it draws and iterate.
 - **Local-first and private** — Everything lives in a SQLite file on your machine with no login gate required; no cloud, no lock-in.
 
 ---
@@ -183,7 +184,7 @@ Driving a canvas-only chart editor through a browser means hundreds of blind cli
 There is also a ready-made MCP **prompt**, `design-chart`, that walks an agent through the full workflow. Colors can be referenced by palette id (`"blue"`), symbol (`"B"`) or hex (`"#1e88e5"`).
 
 <details>
-<summary><strong>All 24 MCP tools</strong></summary>
+<summary><strong>All 52 MCP tools</strong></summary>
 
 | Tool | Purpose |
 | --- | --- |
@@ -202,6 +203,7 @@ There is also a ready-made MCP **prompt**, `design-chart`, that walks an agent t
 | `render_chart` | **Returns the PNG to the agent** (+ optional `saveTo` path) — the see-what-you-draw loop |
 | `get_instructions` | Row-by-row pattern sheet (Markdown / text / JSON) |
 | `check_chart` | Stitch-count / pattern check with per-row balances |
+| `detect_repeats` / `split_repeats` | Find a repeating motif on the active layer (mirrored/rotated and clipped copies flagged) and split it into one layer per copy |
 | `list_versions` / `restore_version` | Version timeline and restore |
 | `delete_chart` | Remove a chart (destructive) |
 
