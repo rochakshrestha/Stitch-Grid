@@ -7,6 +7,22 @@ All notable changes to StitchGrid are documented in this file. The format is bas
 
 ### Added
 
+- **Installable desktop PWA** — StitchGrid can now be installed as a standalone app on Windows,
+  macOS, Linux, iPhone and iPad. New `apps/web/public/manifest.webmanifest` (standalone display,
+  theme/background colors, 192/512 `any` + `maskable` icons, Apple touch icon, shortcuts for
+  `Open studio` and `Feature guide`) and PWA meta tags in `index.html`. `bun run build` now emits
+  `/sw.js` via `apps/web/pwa/vite-plugin-pwa-sw.ts` with a deterministic content-hash cache and a
+  complete precache of emitted JS/CSS/font/icon/manifest assets; navigations are network-first
+  with cached shell fallback, static assets cache-first, and `/api/*`, `/docs`, `/mcp`,
+  `/llms.txt`, `/agent.md` and non-GET requests bypass the worker entirely. New
+  `InstallAppButton` on the landing hero, studio workspace header, profile header and mobile
+  menus captures `beforeinstallprompt` for the native Chrome/Edge dialog and otherwise shows
+  platform-specific instructions (Safari **File → Add to Dock**, iOS **Share → Add to Home
+  Screen**, browser menu steps, Firefox guidance). Installed/standalone sessions hide install
+  buttons. Production API serves `/manifest.webmanifest`, `/sw.js` (root scope, no-cache) and
+  `/icons/*`; offline launches show a branded retry screen instead of a browser error. Docs:
+  new README “Install as a desktop app (PWA)” section, FEATURES §17, DEVELOPMENT PWA notes and
+  deployment check.
 - **Device-code pairing (OAuth-style) & auto-rotating tokens** — `POST /api/auth/device/code`
   returns `device_code`, `user_code` (`XXXX-XXXX`) and `verification_uri_complete` (`/?pair=CODE`).
   Polling `POST /api/auth/device/token` returns `authorization_pending` until a signed-in user
