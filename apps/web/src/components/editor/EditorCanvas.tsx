@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { flattenLayers, gridColLabel, gridRowLabel, resolveChartLayers, type ChartOp, type ChartRecord } from '@stitchgrid/core';
+import { flattenLayers, gridColLabel, gridRowLabel, resolveChartLayers, type ChartOp, type ChartRecord, type RepeatMatch } from '@stitchgrid/core';
 import { cn, contrastText, linePoints } from '@/lib/utils';
 import { GRID_CONTRAST_STYLES, numberIndexesForMode, type EditorViewOptions } from '@/lib/editor-view';
 import { clampMoveOffset, isCellsSelection, parseKey, selectionBounds, type CellsSelectionMode, type RectSelection, type Selection, type WandMode } from '@/lib/selection';
@@ -99,6 +99,8 @@ interface EditorCanvasProps {
   allowTouchInk?: boolean;
   /** Fires on pen input so the parent can suppress palm touches around pen use. Argument is whether the pen owns a drag. */
   onPenEvent?: (active: boolean) => void;
+  /** Optional detected repeat overlay (motif copy outlines + copy numbers) shown while reviewing a split. */
+  repeatPreview?: RepeatMatch | null;
 }
 
 export interface EditorCanvasHandle {
@@ -126,7 +128,7 @@ function insideSel(cell: Cell, sel: RectSelection): boolean {
 }
 
 export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(function EditorCanvas(props, ref) {
-  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive = false, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry = NO_SYMMETRY, onContextMenu, allowTouchInk = false, onPenEvent } = props;
+  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive = false, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry = NO_SYMMETRY, onContextMenu, allowTouchInk = false, onPenEvent, repeatPreview = null } = props;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hover, setHover] = useState<Cell | null>(null);
   const strokeRef = useRef<StrokeState | null>(null);
@@ -145,8 +147,8 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
   /** Offscreen committed-cells layer (background + doc fills + symbols); live stroke/overlays blit it. */
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const baseDepsRef = useRef<{ doc: ChartRecord; cellSize: number; showSymbols: boolean; cssW: number; cssH: number; dpr: number } | null>(null);
-  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent });
-  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent };
+  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent, repeatPreview });
+  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent, repeatPreview };
 
   const refreshRect = useCallback(() => {
     rectRef.current = canvasRef.current?.getBoundingClientRect() ?? null;
@@ -590,6 +592,56 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
       }
     }
 
+    // Repeat-split preview: outline each detected copy, tint transformed/clipped copies and number them.
+    if (p.repeatPreview) {
+      const m = p.repeatPreview;
+      for (const copy of m.copies) {
+        const x = (copy.col1 - 1) * cs;
+        const y = (copy.row1 - 1) * cs;
+        const w = (copy.col2 - copy.col1 + 1) * cs;
+        const h = (copy.row2 - copy.row1 + 1) * cs;
+        const transformed = copy.transform !== 'identity';
+        const color = copy.clipped ? '#c98a12' : transformed ? '#6d5bd0' : '#0f766e';
+        ctx.save();
+        ctx.fillStyle = copy.clipped
+          ? 'rgba(201,138,18,0.15)'
+          : transformed
+            ? 'rgba(109,91,208,0.15)'
+            : 'rgba(15,118,110,0.12)';
+        ctx.fillRect(x, y, w, h);
+        ctx.setLineDash(copy.clipped ? [6, 4] : []);
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+        ctx.strokeRect(x + 2, y + 2, Math.max(0, w - 4), Math.max(0, h - 4));
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = color;
+        ctx.strokeRect(x + 2, y + 2, Math.max(0, w - 4), Math.max(0, h - 4));
+        const label = String(copy.index);
+        const badgeR = Math.max(7, Math.min(11, cs * 0.42));
+        if (w >= 14 && h >= 14) {
+          const bx = x + 2 + badgeR + 2;
+          const by = y + 2 + badgeR + 2;
+          ctx.setLineDash([]);
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.arc(bx, by, badgeR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = '#ffffff';
+          ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = `700 ${Math.max(8, Math.round(badgeR * 1.15))}px "DM Sans Variable", "DM Sans", system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, bx, by + 0.5);
+        } else if (w >= 4 && h >= 4) {
+          ctx.fillStyle = color;
+          ctx.fillRect(x + 2, y + 2, 4, 4);
+        }
+        ctx.restore();
+      }
+    }
+
     // Paste target outline
     if (paste && hv) {
       const r1 = Math.max(1, hv.row);
@@ -674,7 +726,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
   // Redraw when visual props or hover cell change (avoids full repaints on unrelated parent renders).
   useEffect(() => {
     redraw();
-  }, [redraw, doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, symmetry, gestureActive, hover]);
+  }, [redraw, doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, symmetry, gestureActive, hover, repeatPreview]);
 
   const addStrokeCell = (cell: Cell) => {
     const stroke = strokeRef.current;

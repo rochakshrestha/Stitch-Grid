@@ -4,6 +4,7 @@ export * from './gauge.ts';
 export * from './presets.ts';
 export * from './chart.ts';
 export * from './pattern.ts';
+export * from './repeat.ts';
 export * from './qr.ts';
 export * from './progress.ts';
 export * from './garment.ts';

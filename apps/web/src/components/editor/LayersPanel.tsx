@@ -11,6 +11,7 @@ import {
   Lock,
   Pencil,
   Plus,
+  ScanSearch,
   SquareStack,
   Trash2,
   Unlock,
@@ -45,6 +46,7 @@ export function LayersPanel({
   selectionLabel,
   onMoveSelectionToLayer,
   onCopySelectionToLayer,
+  onFindRepeats,
   onNotify,
 }: {
   doc: ChartRecord;
@@ -56,6 +58,7 @@ export function LayersPanel({
   selectionLabel?: string;
   onMoveSelectionToLayer?: () => void;
   onCopySelectionToLayer?: () => void;
+  onFindRepeats?: () => void;
   onNotify?: (text: string, kind?: 'info' | 'success' | 'error') => void;
 }) {
   const { layers } = resolveChartLayers(doc);
@@ -174,6 +177,17 @@ export function LayersPanel({
       >
         <Plus className="h-3.5 w-3.5" /> Add blank layer
       </button>
+
+      {onFindRepeats && (
+        <button
+          type="button"
+          onClick={onFindRepeats}
+          className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-teal/30 bg-teal-soft/45 px-2 text-[11.5px] font-semibold text-teal-dark transition hover:bg-teal-soft cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40"
+          title="Detect a repeating pattern on the active layer and offer to split it into one layer per copy"
+        >
+          <ScanSearch className="h-3.5 w-3.5" /> Find repeating pattern
+        </button>
+      )}
 
       {hasSelection && (onMoveSelectionToLayer || onCopySelectionToLayer) && (
         <div className="space-y-1.5 rounded-xl border border-teal/25 bg-teal-soft/55 p-2">

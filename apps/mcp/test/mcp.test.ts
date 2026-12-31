@@ -126,6 +126,8 @@ describe('mcp server', () => {
       'render_chart',
       'get_instructions',
       'check_chart',
+      'detect_repeats',
+      'split_repeats',
       'list_versions',
       'restore_version',
       'delete_chart',
@@ -559,6 +561,61 @@ describe('mcp server', () => {
     const discardDenied = (await client.callTool({ name: 'discard_draft', arguments: { id: draftId } })) as any;
     expect(discardDenied.isError).toBe(true);
     expect(textOf(discardDenied)).toContain('"delete"');
+  });
+
+  test('detect_repeats and split_repeats split copies into layers', async () => {
+    const created = textOf(
+      (await client.callTool({
+        name: 'create_chart',
+        arguments: {
+          title: 'MCP Repeats',
+          craft: 'pixel',
+          width: 6,
+          height: 2,
+          palette: [
+            { id: 'a', name: 'A', hex: '#111111', symbol: 'A' },
+            { id: 'b', name: 'B', hex: '#22aa22', symbol: 'B' },
+            { id: 'c', name: 'C', hex: '#cc3333', symbol: 'C' },
+            { id: 'd', name: 'D', hex: '#3355cc', symbol: 'D' },
+          ],
+        },
+      })) as any,
+    );
+    const id = /id: ([a-z0-9-]+)/.exec(created)![1]!;
+    const cells: Array<[number, number, string]> = [];
+    const rows = [
+      ['a', 'b', 'a', 'b', 'a', 'b'],
+      ['c', 'd', 'c', 'd', 'c', 'd'],
+    ];
+    rows.forEach((row, r) => row.forEach((color, c) => cells.push([r + 1, c + 1, color])));
+    const drawn = textOf(
+      (await client.callTool({
+        name: 'edit_chart',
+        arguments: { id, ops: [{ type: 'set', cells }] },
+      })) as any,
+    );
+    expect(drawn).toContain('Applied 1 op(s)');
+
+    const detected = textOf(
+      (await client.callTool({ name: 'detect_repeats', arguments: { id } })) as any,
+    );
+    expect(detected).toContain('Motif: 2 wide × 2 tall');
+    expect(detected).toContain('3 across × 1 down = 3 copies');
+    expect(detected).toContain('Splittable: yes');
+
+    const split = textOf(
+      (await client.callTool({ name: 'split_repeats', arguments: { id } })) as any,
+    );
+    expect(split).toContain('Split into 3 layers');
+    expect(split).toContain('Layers (bottom→top):');
+    expect(split).toContain('Copy 1');
+    expect(split).toContain('Copy 2');
+    expect(split).toContain('Copy 3');
+
+    const none = textOf(
+      (await client.callTool({ name: 'detect_repeats', arguments: { id } })) as any,
+    );
+    expect(none).toContain('No repeating pattern found');
   });
 
   test('errors are reported cleanly', async () => {

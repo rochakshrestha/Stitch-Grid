@@ -522,7 +522,7 @@ export const FEATURES: FeatureEntry[] = [
     number: '17',
     title: 'Segregated homepage & Trash in Profile',
     summary:
-      'A dedicated public homepage introduces features, all 50 MCP tools, and REST API endpoints — keeping the logged-in studio focused on your garments, projects, and charts, with recoverable Trash tucked inside Profile.',
+      'A dedicated public homepage introduces features, all 52 MCP tools, and REST API endpoints — keeping the logged-in studio focused on your garments, projects, and charts, with recoverable Trash tucked inside Profile.',
     where: ['/?view=home (Public homepage)', '/ (Studio)', '/profile?section=agents', '/profile?section=trash'],
     methods: [
       {

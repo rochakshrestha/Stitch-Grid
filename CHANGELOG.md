@@ -7,6 +7,15 @@ All notable changes to StitchGrid are documented in this file. The format is bas
 
 ### Added
 
+- **Repeating-pattern detection & split-to-layers** — `packages/core/src/repeat.ts` finds the
+  smallest repeating motif on a chart layer (across and/or down, with gaps), accepting mirrored and
+  rotated copies (square motifs for 90°/270°) and partially clipped copies at the chart edge. The
+  editor shows a debounced automatic hint (dismissed until the pattern signature changes), a manual
+  **Find repeating pattern** action (header, Layers panel, Arrange/More menus, command palette), and
+  a review drawer with canvas copy outlines that splits the repeat into one layer per copy (Copy 1
+  reuses the existing layer; capped at the 32-layer limit; single undoable batch). New REST endpoints
+  `GET /api/charts/:id/repeats` and `POST /api/charts/:id/repeats/split`, plus MCP tools
+  `detect_repeats` and `split_repeats`.
 - **Device-code pairing (OAuth-style) & auto-rotating tokens** — `POST /api/auth/device/code`
   returns `device_code`, `user_code` (`XXXX-XXXX`) and `verification_uri_complete` (`/?pair=CODE`).
   Polling `POST /api/auth/device/token` returns `authorization_pending` until a signed-in user

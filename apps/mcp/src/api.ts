@@ -184,7 +184,7 @@ export function guardTarget(method: string, path: string): string | null {
   const m = method.toUpperCase();
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(m)) return null;
   const p = path.split('?')[0]!;
-  const chartOps = /^\/api\/charts\/([^/]+)\/(?:ops|state)$/.exec(p);
+  const chartOps = /^\/api\/charts\/([^/]+)\/(?:ops|state|repeats\/split)$/.exec(p);
   if (chartOps) return `/api/charts/${chartOps[1]}`;
   const chartRestore = /^\/api\/charts\/([^/]+)\/restore\/[^/]+$/.exec(p);
   if (chartRestore) return `/api/charts/${chartRestore[1]}`;
