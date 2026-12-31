@@ -16,7 +16,7 @@
     "mcp": "bun apps/mcp/src/index.ts",
     "seed": "bun scripts/seed-demo.ts",
     "demo": "bun apps/mcp/scripts/demo-agent.ts",
-    "test": "bun test packages/core apps/api apps/mcp",
+    "test": "bun test packages/core apps/api apps/mcp apps/web",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "pair": "bun scripts/pair-device.ts"
   },

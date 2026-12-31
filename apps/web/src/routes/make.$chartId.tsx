@@ -1283,6 +1283,33 @@ function MakeModePage() {
               {activeLineStats.allDone ? 'Clear line' : `Mark ${activeDirWord.toLowerCase()} done`}
             </button>
 
+            {activeColorSummary.length > 0 && (
+              <div
+                className="hidden max-w-[220px] items-center gap-1 overflow-hidden pl-1 md:flex xl:max-w-[320px]"
+                aria-label={`Colors on ${activeDirWord} ${cursor}`}
+              >
+                {activeColorSummary.slice(0, 4).map((c) => (
+                  <span
+                    key={c.id}
+                    title={`${c.name}: ${c.total} ${c.total === 1 ? 'stitch' : 'stitches'}`}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-line bg-cream px-1.5 py-1 text-[10px] font-bold text-ink"
+                  >
+                    <span
+                      className="h-3 w-3 shrink-0 rounded-sm border border-ink/20"
+                      style={{ backgroundColor: c.hex }}
+                      aria-hidden="true"
+                    />
+                    <span className="tabular-nums">{c.total}</span>
+                  </span>
+                ))}
+                {activeColorSummary.length > 4 && (
+                  <span className="shrink-0 text-[10px] font-semibold text-ink-soft tabular-nums">
+                    +{activeColorSummary.length - 4}
+                  </span>
+                )}
+              </div>
+            )}
+
             <span className="hidden px-1.5 text-[11px] font-bold text-ink-soft tabular-nums sm:inline">
               {activeLineStats.done}/{activeLineStats.total}
             </span>

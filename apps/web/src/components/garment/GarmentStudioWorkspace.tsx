@@ -39,6 +39,9 @@ import {
   composeGarmentStudio,
   computeExpandedGridForMotif,
   computeScaledToFit,
+  getSleeveTargetSize,
+  hasTopSleeves,
+  isTailoredTopGarment,
   makeMotifId,
   resolveGarmentGrid,
   swapGarmentColor,
@@ -89,9 +92,41 @@ import { cn } from '@/lib/utils';
 const GARMENT_SWITCH_OPTIONS: Array<{ id: StudioGarmentMode; label: string }> = [
   { id: 'beanie', label: 'Beanie' },
   { id: 'sweater', label: 'Sweater' },
+  { id: 'cardigan', label: 'Cardigan' },
   { id: 'mittens', label: 'Mittens' },
   { id: 'free', label: 'Free' },
 ];
+
+type CanvasPanel = 'body' | 'sleeves';
+
+function buildSleeveViewLayout(layout: GarmentLayoutState): GarmentLayoutState {
+  const size = getSleeveTargetSize(layout);
+  const sleeveMotifs = layout.motifs.filter((m) => m.panel === 'sleeves');
+  const selected = sleeveMotifs.find((m) => m.id === layout.selectedMotifId)?.id ?? null;
+  const rowHeightCm = layout.gauge.swatchHeightCm / Math.max(1, layout.gauge.rows);
+  const customCuffHeight = layout.measurements?.cuffHeightCm;
+  const cuffRows =
+    typeof customCuffHeight === 'number' && Number.isFinite(customCuffHeight)
+      ? Math.max(0, Math.min(60, Math.round(customCuffHeight / Math.max(0.05, rowHeightCm))))
+      : layout.rib.cuffRows;
+  return {
+    ...layout,
+    garment: 'free',
+    targetSize: size,
+    gridOverrides: { cols: null, rows: null },
+    wrapX: false,
+    borShiftCols: 0,
+    rib: { ...layout.rib, rows: cuffRows },
+    motifs: sleeveMotifs,
+    selectedMotifId: selected,
+  };
+}
+
+function buildBodyViewLayout(layout: GarmentLayoutState): GarmentLayoutState {
+  const bodyMotifs = layout.motifs.filter((m) => m.panel !== 'sleeves');
+  const selected = bodyMotifs.find((m) => m.id === layout.selectedMotifId)?.id ?? null;
+  return { ...layout, motifs: bodyMotifs, selectedMotifId: selected };
+}
 
 export const EMPTY_PRIMARY_DOC: ChartRecord = {
   id: '__empty__',
@@ -203,6 +238,7 @@ export function GarmentStudioWorkspace({
   const [draggingLeft, setDraggingLeft] = useState(false);
   const [draggingRight, setDraggingRight] = useState(false);
   const [showGuides, setShowGuides] = useState(true);
+  const [activePanel, setActivePanel] = useState<CanvasPanel>('body');
   const [showSymbols, setShowSymbols] = useState(false);
   const [loupeEnabled, setLoupeEnabled] = useState(false);
   const [dimBack, setDimBack] = useState(true);
@@ -355,6 +391,8 @@ export function GarmentStudioWorkspace({
       heightCm: layout.targetSize.heightCm,
       ribType: layout.rib.type,
       ribRows: layout.rib.rows,
+      ribCuffRows: layout.rib.cuffRows,
+      ribNeckRows: layout.rib.neckRows,
       wrapX: layout.wrapX,
       brimColor: trim.brimColor,
     });
@@ -365,6 +403,8 @@ export function GarmentStudioWorkspace({
     layout.targetSize.heightCm,
     layout.rib.type,
     layout.rib.rows,
+    layout.rib.cuffRows,
+    layout.rib.neckRows,
     layout.wrapX,
     trim.brimColor,
   ]);
@@ -614,12 +654,13 @@ export function GarmentStudioWorkspace({
         commitLayout({ ...cur, borShiftCols: nextShift }, { recordHistory: false, debounceMs: 200 });
         return;
       }
-      if (key === '1' || key === '2' || key === '3' || key === '4') {
+      if (key === '1' || key === '2' || key === '3' || key === '4' || key === '5') {
         const modeByKey: Record<string, StudioGarmentMode> = {
           '1': 'beanie',
           '2': 'sweater',
-          '3': 'mittens',
-          '4': 'free',
+          '3': 'cardigan',
+          '4': 'mittens',
+          '5': 'free',
         };
         const targetMode = modeByKey[key]!;
         if (cur.garment !== targetMode) {
@@ -717,15 +758,42 @@ export function GarmentStudioWorkspace({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [commitLayout, handleUndo, handleRedo, scheduleSave, handleOpenMotifInChart, editingMotifId, pendingOversizedChart, helpOpen]);
 
+  const isTopGarment = isTailoredTopGarment(effectiveGarment);
+  const sleevesEnabled = hasTopSleeves(layout);
+  const activeCanvasPanel: CanvasPanel = isTopGarment && sleevesEnabled ? activePanel : 'body';
+  const bodyViewLayout = useMemo(() => buildBodyViewLayout(layout), [layout]);
+  const sleeveViewLayout = useMemo(() => buildSleeveViewLayout(layout), [layout]);
   const composed = useMemo(
-    () => composeGarmentStudio(layout, primaryDoc, sourcesById),
-    [layout, primaryDoc, sourcesById],
+    () => composeGarmentStudio(bodyViewLayout, primaryDoc, sourcesById),
+    [bodyViewLayout, primaryDoc, sourcesById],
+  );
+  const sleeveComposed = useMemo(
+    () => composeGarmentStudio(sleeveViewLayout, primaryDoc, sourcesById),
+    [sleeveViewLayout, primaryDoc, sourcesById],
   );
 
-  const displayComposed = useMemo(
-    () => (aiPreviewLayout ? composeGarmentStudio(aiPreviewLayout, primaryDoc, sourcesById) : composed),
-    [aiPreviewLayout, primaryDoc, sourcesById, composed],
+  const aiPanelLayout = useMemo(
+    () =>
+      aiPreviewLayout
+        ? activeCanvasPanel === 'sleeves'
+          ? buildSleeveViewLayout(aiPreviewLayout)
+          : buildBodyViewLayout(aiPreviewLayout)
+        : null,
+    [aiPreviewLayout, activeCanvasPanel],
   );
+  const displayComposed = useMemo(
+    () =>
+      aiPreviewLayout
+        ? composeGarmentStudio(aiPanelLayout ?? buildBodyViewLayout(aiPreviewLayout), primaryDoc, sourcesById)
+        : composed,
+    [aiPreviewLayout, aiPanelLayout, primaryDoc, sourcesById, composed],
+  );
+  const canvasLayout = aiPanelLayout ?? (activeCanvasPanel === 'sleeves' ? sleeveViewLayout : bodyViewLayout);
+  const canvasComposed = aiPreviewLayout ? displayComposed : activeCanvasPanel === 'sleeves' ? sleeveComposed : composed;
+  const legacyBrimColor = trim.brimColor?.toLowerCase() ?? null;
+  const partColors = layout.partColors ?? { hem: null, cuff: null, neck: null };
+  const hemColor = partColors.hem ?? legacyBrimColor;
+  const cuffColor = partColors.cuff ?? legacyBrimColor;
 
   const garmentColors = useMemo(
     () => collectGarmentColors(layout, primaryDoc, sourcesById),
@@ -736,6 +804,7 @@ export function GarmentStudioWorkspace({
     () =>
       estimateGarmentYarnWeight({
         garmentMode: layout.garment,
+        sleeveStyle: layout.sleeveStyle,
         swatchWidthCm: layout.gauge.swatchWidthCm,
         swatchHeightCm: layout.gauge.swatchHeightCm,
         swatchWeightG: layout.swatchWeightG,
@@ -749,9 +818,22 @@ export function GarmentStudioWorkspace({
   const handlePatchLayout = useCallback(
     (patch: Partial<GarmentLayoutState>) => {
       const cur = latestLayoutRef.current;
+      if (patch.sleeveStyle === 'sleeveless') setActivePanel('body');
       commitLayout({ ...cur, ...patch });
     },
     [commitLayout],
+  );
+
+  const handleSelectMotif = useCallback(
+    (id: string | null) => {
+      const cur = latestLayoutRef.current;
+      const target = id ? cur.motifs.find((m) => m.id === id) : null;
+      if (target && hasTopSleeves(cur)) {
+        setActivePanel(target.panel === 'sleeves' ? 'sleeves' : 'body');
+      }
+      handlePatchLayout({ selectedMotifId: id });
+    },
+    [handlePatchLayout],
   );
 
   const handleSwapGarmentColor = useCallback(
@@ -776,6 +858,8 @@ export function GarmentStudioWorkspace({
         heightCm: cur.targetSize.heightCm,
         ribType: cur.rib.type,
         ribRows: cur.rib.rows,
+        ribCuffRows: cur.rib.cuffRows,
+        ribNeckRows: cur.rib.neckRows,
         wrapX: cur.wrapX,
         brimColor: trim.brimColor,
       });
@@ -802,14 +886,16 @@ export function GarmentStudioWorkspace({
           rib: {
             type: saved?.ribType ?? '2x2',
             rows: typeof saved?.ribRows === 'number' ? saved.ribRows : 10,
+            cuffRows: 0,
+            neckRows: 0,
           },
           wrapX: typeof saved?.wrapX === 'boolean' ? saved.wrapX : true,
           borShiftCols: 0,
         });
-      } else if (nextMode === 'sweater') {
+      } else if (nextMode === 'sweater' || nextMode === 'cardigan') {
         commitLayout({
           ...cur,
-          garment: 'sweater',
+          garment: nextMode,
           targetSize: {
             widthCm: saved?.widthCm && saved.widthCm > 0 ? saved.widthCm : 52,
             heightCm: saved?.heightCm && saved.heightCm > 0 ? saved.heightCm : 62,
@@ -818,6 +904,8 @@ export function GarmentStudioWorkspace({
           rib: {
             type: saved?.ribType ?? '1x1',
             rows: typeof saved?.ribRows === 'number' ? saved.ribRows : 12,
+            cuffRows: typeof saved?.ribCuffRows === 'number' ? saved.ribCuffRows : 10,
+            neckRows: typeof saved?.ribNeckRows === 'number' ? saved.ribNeckRows : 4,
           },
           wrapX: typeof saved?.wrapX === 'boolean' ? saved.wrapX : false,
           borShiftCols: 0,
@@ -834,6 +922,8 @@ export function GarmentStudioWorkspace({
           rib: {
             type: saved?.ribType ?? '1x1',
             rows: typeof saved?.ribRows === 'number' ? saved.ribRows : 8,
+            cuffRows: typeof saved?.ribCuffRows === 'number' ? saved.ribCuffRows : 8,
+            neckRows: typeof saved?.ribNeckRows === 'number' ? saved.ribNeckRows : 0,
           },
           wrapX: typeof saved?.wrapX === 'boolean' ? saved.wrapX : true,
           borShiftCols: 0,
@@ -851,11 +941,14 @@ export function GarmentStudioWorkspace({
           rib: {
             type: saved?.ribType ?? cur.rib.type,
             rows: typeof saved?.ribRows === 'number' ? saved.ribRows : cur.rib.rows,
+            cuffRows: typeof saved?.ribCuffRows === 'number' ? saved.ribCuffRows : cur.rib.cuffRows,
+            neckRows: typeof saved?.ribNeckRows === 'number' ? saved.ribNeckRows : cur.rib.neckRows,
           },
           wrapX: typeof saved?.wrapX === 'boolean' ? saved.wrapX : false,
           borShiftCols: 0,
         });
       }
+      setActivePanel('body');
       setHighlightedWarning(null);
     },
     [commitLayout, studioKey, trim.brimColor],
@@ -937,10 +1030,12 @@ export function GarmentStudioWorkspace({
       const baseLayout: GarmentLayoutState = opts?.expandGrid
         ? { ...cur, gridOverrides: { cols: opts.expandGrid.cols, rows: opts.expandGrid.rows } }
         : cur;
-      const grid = resolveGarmentGrid(baseLayout);
+      const panelActive = activeCanvasPanel === 'sleeves' && hasTopSleeves(cur);
+      const panelLayout = panelActive ? buildSleeveViewLayout(baseLayout) : buildBodyViewLayout(baseLayout);
+      const grid = resolveGarmentGrid(panelLayout);
       const w = Math.max(1, opts?.widthStitches ?? src.width);
       const h = Math.max(1, opts?.heightRounds ?? src.height);
-      const usableBottom = Math.max(1, grid.rows - baseLayout.rib.rows);
+      const usableBottom = Math.max(1, grid.rows - panelLayout.rib.rows);
       const offset = (cur.motifs.length % 4) * (w <= grid.cols - 6 ? 3 : 0);
       const item: GarmentMotifItem = {
         id: makeMotifId(),
@@ -959,18 +1054,21 @@ export function GarmentStudioWorkspace({
         flipX: false,
         flipY: false,
         colorMap: {},
+        panel: panelActive ? 'sleeves' : 'body',
       };
       setSourcesById((prev) => ({ ...prev, [src.id]: src }));
       commitLayout({ ...baseLayout, motifs: [...baseLayout.motifs, item], selectedMotifId: item.id });
     },
-    [commitLayout],
+    [activeCanvasPanel, commitLayout],
   );
 
   const addMotifFromChart = useCallback(
     (src: ChartRecord) => {
       const cur = latestLayoutRef.current;
-      const grid = resolveGarmentGrid(cur);
-      const usableRows = Math.max(1, grid.rows - Math.max(0, cur.rib.rows));
+      const panelActive = activeCanvasPanel === 'sleeves' && hasTopSleeves(cur);
+      const panelLayout = panelActive ? buildSleeveViewLayout(cur) : buildBodyViewLayout(cur);
+      const grid = resolveGarmentGrid(panelLayout);
+      const usableRows = Math.max(1, grid.rows - Math.max(0, panelLayout.rib.rows));
       // Never silently shrink the user's motif: ask explicitly when it exceeds garment capacity
       if (src.width > grid.cols || src.height > usableRows) {
         setPendingOversizedChart(src);
@@ -978,7 +1076,7 @@ export function GarmentStudioWorkspace({
       }
       placeMotifFromChart(src);
     },
-    [placeMotifFromChart],
+    [activeCanvasPanel, placeMotifFromChart],
   );
 
   const handleAddLibraryChart = useCallback(
@@ -1337,7 +1435,8 @@ export function GarmentStudioWorkspace({
               weightEstimate={weightEstimate}
               onPatchLayout={handlePatchLayout}
               onUpdateMotif={handleUpdateMotif}
-              onSelectMotif={(id) => handlePatchLayout({ selectedMotifId: id })}
+              onSelectMotif={handleSelectMotif}
+              activePanel={activeCanvasPanel}
               onAddCurrentChart={() => addMotifFromChart(primaryDoc)}
               onAddLibraryChart={(id) => void handleAddLibraryChart(id)}
               onDuplicateMotif={handleDuplicateMotif}
@@ -1403,9 +1502,11 @@ export function GarmentStudioWorkspace({
                 ? 'Beanie'
                 : effectiveGarment === 'sweater'
                   ? 'Sweater'
-                  : effectiveGarment === 'mittens'
-                    ? 'Mittens'
-                    : 'Free size';
+                  : effectiveGarment === 'cardigan'
+                    ? 'Cardigan'
+                    : effectiveGarment === 'mittens'
+                      ? 'Mittens'
+                      : 'Free size';
             return (
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f0d3a8] bg-[#fff8ec] px-3.5 py-2 text-[11.5px] text-[#7c3f0c]">
                 <div className="flex min-w-0 items-center gap-2">
@@ -1466,15 +1567,74 @@ export function GarmentStudioWorkspace({
               </button>
             </div>
           )}
+          {isTopGarment && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#d6e4e1] bg-[#f3f9f8] px-3.5 py-1.5">
+              <div className="flex items-center gap-2">
+                <span className="text-[10.5px] font-semibold tracking-[0.05em] text-[#475467] uppercase">Canvas</span>
+                <div
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-[#dce1e8] bg-white p-0.5"
+                  role="group"
+                  aria-label="Garment canvas panel"
+                >
+                  {(
+                    [
+                      { id: 'body' as const, label: 'Body', count: layout.motifs.filter((m) => m.panel !== 'sleeves').length },
+                      ...(sleevesEnabled
+                        ? [
+                            {
+                              id: 'sleeves' as const,
+                              label: 'Sleeves',
+                              count: layout.motifs.filter((m) => m.panel === 'sleeves').length,
+                            },
+                          ]
+                        : []),
+                    ] as const
+                  ).map((panel) => (
+                    <button
+                      key={panel.id}
+                      type="button"
+                      onClick={() => setActivePanel(panel.id)}
+                      aria-pressed={activeCanvasPanel === panel.id}
+                      className={cn(
+                        'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-semibold transition whitespace-nowrap',
+                        activeCanvasPanel === panel.id
+                          ? 'bg-[#161e24] text-white'
+                          : 'text-[#667085] hover:text-[#161e24]',
+                      )}
+                    >
+                      {panel.label}
+                      {panel.count > 0 && (
+                        <span
+                          className={cn(
+                            'rounded px-1 text-[9.5px] tabular-nums',
+                            activeCanvasPanel === panel.id ? 'bg-white/20 text-white' : 'bg-[#eef0f3] text-[#667085]',
+                          )}
+                        >
+                          {panel.count}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <span className="text-[10.5px] text-[#667085] tabular-nums">
+                {activeCanvasPanel === 'sleeves'
+                  ? `Sleeve panel ${sleeveViewLayout.targetSize.widthCm} cm long × ${sleeveViewLayout.targetSize.heightCm} cm wide · horizontal cuff-to-armhole layout · knit 2 identical sleeves (mirror)`
+                  : sleevesEnabled
+                    ? 'Front/back body panel · place sleeves separately in the Sleeves canvas'
+                    : 'Sleeveless · front/back body panel only'}
+              </span>
+            </div>
+          )}
           <GarmentGridCanvas
-            layout={aiPreviewLayout ?? layout}
-            garmentMode={aiPreviewLayout?.garment ?? effectiveGarment}
-            composed={displayComposed}
+            layout={canvasLayout}
+            garmentMode={effectiveGarment}
+            composed={canvasComposed}
             primaryDoc={primaryDoc}
             sourcesById={sourcesById}
-            selectedMotifId={(aiPreviewLayout ?? layout).selectedMotifId}
+            selectedMotifId={canvasLayout.selectedMotifId}
             highlightedWarning={highlightedWarning}
-            onSelectMotif={(id) => handlePatchLayout({ selectedMotifId: id })}
+            onSelectMotif={handleSelectMotif}
             onUpdateMotif={handleUpdateMotif}
             onPatchLayout={handlePatchLayout}
             onBeginDrag={handleBeginDrag}
@@ -1486,7 +1646,8 @@ export function GarmentStudioWorkspace({
             beanieConstruction={constructions.beanie}
             mittenConstruction={constructions.mittens}
             mittenOptions={mittenOptions}
-            brimColor={trim.brimColor}
+            brimColor={activeCanvasPanel === 'sleeves' ? cuffColor : hemColor}
+            panelMode={activeCanvasPanel}
             onStatusChange={setCanvasStatus}
             fitActionRef={canvasFitRef}
             zoomActionRef={canvasZoomRef}
@@ -1583,11 +1744,13 @@ export function GarmentStudioWorkspace({
         const garmentLabel =
           effectiveGarment === 'sweater'
             ? 'Sweater'
-            : effectiveGarment === 'beanie'
-              ? 'Beanie'
-              : effectiveGarment === 'mittens'
-                ? 'Mittens'
-                : 'Panel';
+            : effectiveGarment === 'cardigan'
+              ? 'Cardigan'
+              : effectiveGarment === 'beanie'
+                ? 'Beanie'
+                : effectiveGarment === 'mittens'
+                  ? 'Mittens'
+                  : 'Panel';
         const rowUnit = effectiveGarment === 'beanie' || effectiveGarment === 'mittens' ? 'rnds' : 'rows';
         const rowWord = effectiveGarment === 'beanie' || effectiveGarment === 'mittens' ? 'Rnd' : 'Row';
         return (
@@ -1645,14 +1808,15 @@ export function GarmentStudioWorkspace({
                 </>
               )}
               <span className="hidden tabular-nums lg:inline">
-                {composed.grid.cols}×{composed.grid.rows} {rowUnit}
+                {canvasComposed.grid.cols}×{canvasComposed.grid.rows} {rowUnit}
+                {activeCanvasPanel === 'sleeves' ? ' · Sleeve' : ''}
               </span>
               <span className="hidden text-[#d0d5dd] lg:inline">·</span>
               <span className="hidden font-semibold text-[#1b5c56] tabular-nums lg:inline">
-                {composed.grid.actualWidthCm}×{composed.grid.actualHeightCm} cm
-                {layout.wrapX && (
+                {canvasComposed.grid.actualWidthCm}×{canvasComposed.grid.actualHeightCm} cm
+                {layout.wrapX && activeCanvasPanel === 'body' && (
                   <span className="font-normal text-[#667085]">
-                    {' '}(~{Math.round((composed.grid.actualWidthCm / 2) * 10) / 10} cm flat)
+                    {' '}(~{Math.round((canvasComposed.grid.actualWidthCm / 2) * 10) / 10} cm flat)
                   </span>
                 )}
               </span>

@@ -6,7 +6,7 @@ import { cn } from '@/lib/utils';
 import { useKnitPreviewOptions } from '@/lib/knitOptions';
 import { KNIT_PLACEMENT_OPTIONS, YARN_STYLE_LABELS, YARN_SWATCHES, type YarnStyle } from '@/lib/knitTile';
 import { KnitwearStage } from './KnitwearStage';
-import type { Garment } from './KnitwearSvg';
+import { GARMENT_OPTIONS, type Garment } from './KnitwearSvg';
 
 interface KnitPreviewModalProps {
   open: boolean;
@@ -66,19 +66,19 @@ export function KnitPreviewModal({ open, onClose, doc, garment, onGarmentChange 
             <h2 className="mt-0.5 font-display text-xl font-semibold">See “{doc.title}” knitted up</h2>
           </div>
           <div className="flex items-center gap-2">
-            <div className="flex rounded-xl bg-paper p-1">
-              {(['sweater', 'beanie'] as const).map((g) => (
+            <div className="flex rounded-xl bg-paper p-1" role="group" aria-label="Preview garment">
+              {GARMENT_OPTIONS.map(({ id: g, label }) => (
                 <button
                   key={g}
                   type="button"
                   onClick={() => onGarmentChange(g)}
                   aria-pressed={garment === g}
                   className={cn(
-                    'rounded-lg px-3 py-1.5 text-xs font-semibold capitalize transition cursor-pointer',
+                    'rounded-lg px-3 py-1.5 text-xs font-semibold transition cursor-pointer',
                     garment === g ? 'bg-ink text-cream shadow-[0_2px_0_#0a1517]' : 'text-ink-soft hover:text-ink',
                   )}
                 >
-                  {g}
+                  {label}
                 </button>
               ))}
             </div>

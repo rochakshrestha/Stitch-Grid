@@ -1,4 +1,4 @@
-import type { ChartRecord, RibType, SweaterConstruction } from '@stitchgrid/core';
+import type { CardiganConstruction, ChartRecord, GarmentPartColors, GarmentSleeveStyle, ResolvedCardiganButtons, ResolvedGarmentMeasurements, RibType, SweaterConstruction } from '@stitchgrid/core';
 import {
   KNIT_BASE_YARN,
   getActiveStitchAspect,
@@ -568,14 +568,27 @@ function drawSweater(
   style: YarnStyle,
   placement: KnitPlacement,
   quality: 'live' | 'modal',
-  construction: SweaterConstruction = 'set-in',
+  construction: SweaterConstruction | CardiganConstruction = 'set-in',
   ribType: RibType = '1x1',
   ribRows = 12,
   viewSide: 'front' | 'back' = 'front',
   brimColor?: string | null,
   borShiftCols?: number,
+  partColors?: GarmentPartColors,
+  cuffRows?: number,
+  neckRows?: number,
+  isCardigan = false,
+  sleeveless = false,
+  measurements?: ResolvedGarmentMeasurements,
+  cardiganButtons?: ResolvedCardiganButtons | null,
+  sleeveSize?: { lengthCm: number; widthCm: number },
+  wrapX = false,
+  bodyWidthCm?: number,
+  bodyHeightCm?: number,
 ) {
-  const trimColor = brimColor || baseYarn;
+  const hemColor = partColors?.hem || brimColor || baseYarn;
+  const cuffColor = partColors?.cuff || brimColor || baseYarn;
+  const neckColor = partColors?.neck || brimColor || baseYarn;
   const maxSide = Math.max(doc.width, doc.height);
   // Match mittens' crisp, well-defined stockinette V-stitch clarity across all garments
   const stitchDispH = placement === 'exact'
@@ -603,6 +616,38 @@ function drawSweater(
   const torsoBottom = placement === 'exact' ? (hasRibHem ? hemTopY : 472) : Math.min(466, hemTopY + 26);
   const torsoW = torsoRight - torsoLeft;
   const torsoH = torsoBottom - torsoTop;
+
+  // Detailed garment measurements drive the live preview silhouette, neckline,
+  // sleeve proportions, and cardigan button/placket placement.
+  const refHeight = bodyHeightCm && bodyHeightCm > 0 ? bodyHeightCm : 62;
+  const refWidth = bodyWidthCm && bodyWidthCm > 0 ? (wrapX ? bodyWidthCm / 2 : bodyWidthCm) : 52;
+  const clampNum = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+  const neckCm = clampNum(measurements?.neckSizeCm ?? refWidth * 0.34, 4, refWidth);
+  const frontDropCm = clampNum(measurements?.frontDropCm ?? refHeight * 0.11, 1, refHeight * 0.5);
+  const backDropCm = clampNum(measurements?.backDropCm ?? refHeight * 0.045, 1, refHeight * 0.4);
+  const shoulderDropCm = clampNum(measurements?.shoulderDropCm ?? refHeight * 0.045, 0, refHeight * 0.2);
+  const waistCm = clampNum(measurements?.waistCm ?? refWidth, refWidth * 0.72, refWidth);
+  const bottomCm = clampNum(measurements?.bottomWidthCm ?? refWidth, refWidth * 0.72, refWidth);
+  const neckHalfPx = clampNum((neckCm / refWidth) / 0.34 * 64, 34, 98);
+  const shoulderDropPx = clampNum((shoulderDropCm / refHeight) * torsoH * 1.2, 8, 48);
+  const shoulderY = torsoTop + shoulderDropPx;
+  const neckDropPx = clampNum(((viewSide === 'back' ? backDropCm : frontDropCm) / refHeight) * torsoH * 0.8, 8, torsoH * 0.55);
+  const waistHalfPx = 122 * (waistCm / refWidth);
+  const bottomHalfPx = 122 * (bottomCm / refWidth);
+  const sleeveLenRatio = sleeveless || !sleeveSize
+    ? 1
+    : clampNum(sleeveSize.lengthCm / Math.max(1, refHeight * 0.72), 0.72, 1.25);
+  const sleeveWidthRatio = sleeveless || !sleeveSize
+    ? 1
+    : clampNum(sleeveSize.widthCm / Math.max(1, refWidth * 0.42), 0.72, 1.3);
+
+  const applySleeveTransform = (side: 'left' | 'right') => {
+    const pivotX = side === 'left' ? 202 : 438;
+    const pivotY = 118;
+    ctx.translate(pivotX, pivotY);
+    ctx.scale(sleeveWidthRatio, sleeveLenRatio);
+    ctx.translate(-pivotX, -pivotY);
+  };
 
   const torsoCols = placement === 'exact' ? Math.max(12, Math.min(120, doc.width)) : Math.ceil(torsoW / stitchDispW) + 2;
   const torsoRows = placement === 'exact' ? Math.max(12, Math.min(120, stockinetteRows)) : Math.ceil(torsoH / stitchDispH) + 2;
@@ -670,7 +715,7 @@ function drawSweater(
     ribPw,
     ribPh,
     baseYarn,
-    trimColor,
+    hemColor,
     style,
     ribType,
     stockinetteRows,
@@ -679,8 +724,10 @@ function drawSweater(
     borShiftCols,
     placement === 'exact' && effectiveRibRows > 0,
   );
-  const cuffRib = getCachedRib(26, 10, ribPw, ribPh, trimColor, style, ribType);
-  const neckRib = getCachedRib(18, 8, ribPw, ribPh, trimColor, style, ribType);
+  const cuffRibRowsCount = Math.max(4, Math.min(30, Math.round(cuffRows ?? 10)));
+  const neckRibRowsCount = Math.max(4, Math.min(24, Math.round(neckRows ?? 8)));
+  const cuffRib = getCachedRib(26, cuffRibRowsCount, ribPw, ribPh, cuffColor, style, ribType);
+  const neckRib = getCachedRib(18, neckRibRowsCount, ribPw, ribPh, neckColor, style, ribType);
 
   // Organic garment paths
   const leftSleevePath = (c: CanvasRenderingContext2D) => {
@@ -705,30 +752,40 @@ function drawSweater(
     c.closePath();
   };
 
+  const neckLeftX = 320 - neckHalfPx;
+  const neckRightX = 320 + neckHalfPx;
+  const leftTopX = 198;
+  const rightTopX = 442;
+  const leftWaistX = 320 - waistHalfPx;
+  const rightWaistX = 320 + waistHalfPx;
+  const leftBottomX = 320 - bottomHalfPx;
+  const rightBottomX = 320 + bottomHalfPx;
+
   const torsoPath = (c: CanvasRenderingContext2D) => {
     c.beginPath();
-    c.moveTo(256, 98); // left neck base
-    c.quadraticCurveTo(222, 108, 198, 118); // left shoulder slope
-    c.bezierCurveTo(194, 158, 195, 192, 198, 214); // left armhole drop
-    c.bezierCurveTo(195, 292, 193, 366, 200, 448); // left torso subtle taper/blouse
-    c.quadraticCurveTo(202, 462, 212, 466);
-    c.quadraticCurveTo(320, 476, 428, 466); // slight curved lower waist edge
-    c.quadraticCurveTo(438, 462, 440, 448);
-    c.bezierCurveTo(447, 366, 445, 292, 442, 214); // right torso
-    c.bezierCurveTo(445, 192, 446, 158, 442, 118); // right armhole
-    c.quadraticCurveTo(418, 108, 384, 98); // right shoulder slope
-    c.quadraticCurveTo(320, 126, 256, 98); // neck scoop dip
+    c.moveTo(neckLeftX, torsoTop); // left neck base
+    c.quadraticCurveTo((neckLeftX + leftTopX) / 2 + 2, torsoTop + 10, leftTopX, shoulderY); // left shoulder slope
+    c.bezierCurveTo(leftTopX - 4, shoulderY + 40, leftTopX - 3, torsoTop + 94, leftTopX, torsoTop + 116); // left armhole drop
+    c.bezierCurveTo(leftTopX - 3 + (leftWaistX - leftTopX) * 0.25, 292, leftWaistX - 5, 366, leftBottomX + 2, 448);
+    c.quadraticCurveTo(leftBottomX + 4, 462, leftBottomX + 14, 466);
+    c.quadraticCurveTo(320, 476, rightBottomX - 14, 466); // slight curved lower waist edge
+    c.quadraticCurveTo(rightBottomX - 4, 462, rightBottomX - 2, 448);
+    c.bezierCurveTo(rightWaistX + 5, 366, rightTopX + 3 - (rightTopX - rightWaistX) * 0.25, 292, rightTopX, torsoTop + 116); // right torso
+    c.bezierCurveTo(rightTopX + 3, torsoTop + 94, rightTopX + 4, shoulderY + 40, rightTopX, shoulderY); // right armhole
+    c.quadraticCurveTo((neckRightX + rightTopX) / 2 - 2, torsoTop + 10, neckRightX, torsoTop); // right shoulder slope
+    c.quadraticCurveTo(320, torsoTop + neckDropPx * 2, neckLeftX, torsoTop); // neck scoop dip
     c.closePath();
   };
 
+  const hemHalfPx = Math.max(84, bottomHalfPx - 5);
   const hemPath = (c: CanvasRenderingContext2D) => {
     c.beginPath();
-    c.moveTo(203, hemTopY);
-    c.quadraticCurveTo(320, hemTopY + 10, 437, hemTopY);
-    c.lineTo(431, 480);
-    c.quadraticCurveTo(429, 490, 418, 492);
-    c.quadraticCurveTo(320, 502, 222, 492);
-    c.quadraticCurveTo(211, 490, 209, 480);
+    c.moveTo(320 - hemHalfPx, hemTopY);
+    c.quadraticCurveTo(320, hemTopY + 10, 320 + hemHalfPx, hemTopY);
+    c.lineTo(320 + hemHalfPx - 6, 480);
+    c.quadraticCurveTo(320 + hemHalfPx - 8, 490, 320 + hemHalfPx - 19, 492);
+    c.quadraticCurveTo(320, 502, 320 - hemHalfPx + 19, 492);
+    c.quadraticCurveTo(320 - hemHalfPx + 8, 490, 320 - hemHalfPx + 6, 480);
     c.closePath();
   };
 
@@ -767,13 +824,23 @@ function drawSweater(
     ctx.restore();
   };
 
-  castShadow(leftSleevePath, 26, 8, 16, 0.16);
-  castShadow(rightSleevePath, 26, 10, 18, 0.18);
+  if (!sleeveless) {
+    ctx.save();
+    applySleeveTransform('left');
+    castShadow(leftSleevePath, 26, 8, 16, 0.16);
+    ctx.restore();
+    ctx.save();
+    applySleeveTransform('right');
+    castShadow(rightSleevePath, 26, 10, 18, 0.18);
+    ctx.restore();
+  }
   castShadow(torsoPath, 30, 8, 18, 0.18);
   castShadow(hemPath, 20, 4, 12, 0.18);
 
+  if (!sleeveless) {
   // --- 2. Left Sleeve (rotated knit grain flowing down the arm!) ---
   ctx.save();
+  applySleeveTransform('left');
   leftSleevePath(ctx);
   ctx.clip();
   ctx.fillStyle = mixHex(baseYarn, SHADOW_INK, 0.15);
@@ -812,6 +879,7 @@ function drawSweater(
 
   // --- 3. Right Sleeve (mirrored natural downward arm drape!) ---
   ctx.save();
+  applySleeveTransform('right');
   rightSleevePath(ctx);
   ctx.clip();
   ctx.fillStyle = mixHex(baseYarn, SHADOW_INK, 0.18);
@@ -870,8 +938,15 @@ function drawSweater(
     ctx.restore();
     ctx.restore();
   };
+  ctx.save();
+  applySleeveTransform('left');
   drawCuff(leftCuffPath, 78, 398, 0.41, 1);
+  ctx.restore();
+  ctx.save();
+  applySleeveTransform('right');
   drawCuff(rightCuffPath, 562, 398, -0.41, -1);
+  ctx.restore();
+  }
 
   // --- 5. Torso Body (with cylindrical horizontal wrap & natural cloth folds!) ---
   ctx.save();
@@ -932,7 +1007,11 @@ function drawSweater(
   ctx.restore();
 
   // --- 6. Construction-Specific Hand-Sewn Seam Welts (Drop / Raglan / Set-in / Yoke) ---
-  if (construction === 'raglan') {
+  if (sleeveless) {
+    // Finished sleeveless armhole bindings along the torso edges
+    drawSeamWelt(ctx, 199, 122, 196, 166, 199, 212, baseYarn, 2.6);
+    drawSeamWelt(ctx, 441, 122, 444, 166, 441, 212, baseYarn, 2.6);
+  } else if (construction === 'raglan') {
     // Crisp diagonal raglan decrease lines sweeping from collar corners straight down to underarms
     drawSeamWelt(ctx, 256, 118, 224, 166, 198, 214, baseYarn, 2.8);
     drawSeamWelt(ctx, 384, 118, 416, 166, 442, 214, baseYarn, 2.8);
@@ -990,13 +1069,15 @@ function drawSweater(
 
   // --- 8. Double-Folded Ribbed Crewneck Collar + Back-Neck Cavity + Woven Tag ---
   // Outer thick tubular collar ring
+  const collarOuterRx = clampNum(neckHalfPx + 8, 46, 90);
+  const collarInnerRx = clampNum(neckHalfPx * 0.82, 28, 76);
   const outerCollarPath = (c: CanvasRenderingContext2D) => {
     c.beginPath();
-    c.ellipse(320, 108, 72, 34, 0, 0, Math.PI * 2);
+    c.ellipse(320, torsoTop + 10, collarOuterRx, 34, 0, 0, Math.PI * 2);
   };
   const innerNeckPath = (c: CanvasRenderingContext2D) => {
     c.beginPath();
-    c.ellipse(320, 106, 54, 22, 0, 0, Math.PI * 2);
+    c.ellipse(320, torsoTop + 8, collarInnerRx, 22, 0, 0, Math.PI * 2);
   };
 
   // Collar drop shadow onto upper chest
@@ -1013,7 +1094,7 @@ function drawSweater(
   ctx.save();
   outerCollarPath(ctx);
   ctx.clip();
-  ctx.fillStyle = mixHex(trimColor, SHADOW_INK, 0.14);
+  ctx.fillStyle = mixHex(neckColor, SHADOW_INK, 0.14);
   ctx.fillRect(240, 66, 160, 88);
 
   const collarSegments = 36;
@@ -1022,10 +1103,10 @@ function drawSweater(
     const a0 = (i / collarSegments) * Math.PI * 2;
     const a1 = ((i + 1) / collarSegments) * Math.PI * 2;
     const amid = (a0 + a1) * 0.5;
-    const rx = 63;
+    const rx = Math.max(42, collarOuterRx - 9);
     const ry = 28;
     const px = 320 + Math.cos(amid) * rx;
-    const py = 108 + Math.sin(amid) * ry;
+    const py = torsoTop + 10 + Math.sin(amid) * ry;
     const rot = Math.atan2(Math.sin(amid) / (ry * ry), Math.cos(amid) / (rx * rx)) + Math.PI / 2;
     ctx.save();
     ctx.translate(px, py);
@@ -1100,20 +1181,80 @@ function drawSweater(
   ctx.stroke();
   ctx.restore();
 
+  if (isCardigan) {
+    const bandBottomY = hemTopY + 2;
+    const placketWidthCm = clampNum(cardiganButtons?.placketWidthCm ?? 3, 1, 12);
+    const placketLengthCm = clampNum(cardiganButtons?.placketLengthCm ?? refHeight * 0.85, 6, refHeight);
+    const bandWidth = clampNum((placketWidthCm / refWidth) * 244, 8, 36);
+    const pxPerCm = torsoH / refHeight;
+    const maxBandH = Math.max(40, bandBottomY - torsoTop - 6);
+    const bandH = clampNum(placketLengthCm * pxPerCm, 40, maxBandH);
+    const bandY = bandBottomY - bandH;
+    const bandX = 320 - bandWidth / 2;
+    ctx.save();
+    ctx.fillStyle = mixHex(hemColor, SHADOW_INK, 0.06);
+    ctx.fillRect(bandX, bandY, bandWidth, bandH);
+    ctx.strokeStyle = rgba(SHADOW_INK, 0.28);
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(bandX + 0.5, bandY + 0.5, bandWidth - 1, bandH - 1);
+
+    const fallbackCount = Math.max(3, Math.min(7, Math.round(bandH / 54)));
+    const btnCount = cardiganButtons ? cardiganButtons.buttonCount : fallbackCount;
+    const gapCm = cardiganButtons?.buttonGapCm ?? (placketLengthCm - 5) / Math.max(1, fallbackCount - 1);
+    const startCm = cardiganButtons?.buttonStartCm ?? 3;
+    const holeSizeCm = cardiganButtons?.buttonholeSizeCm ?? 1.8;
+    const btnRadius = clampNum((holeSizeCm / refWidth) * 244 * 0.32, 2, 5);
+    for (let i = 0; i < btnCount; i++) {
+      const fromBottom = startCm + i * gapCm;
+      const by = clampNum(bandBottomY - fromBottom * pxPerCm, bandY + 6, bandBottomY - 6);
+      ctx.beginPath();
+      ctx.arc(320, by, btnRadius, 0, Math.PI * 2);
+      ctx.fillStyle = mixHex(hemColor, SHADOW_INK, 0.42);
+      ctx.fill();
+      ctx.strokeStyle = rgba('#fff8ea', 0.35);
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
+    }
+    // Open cardigan front shadow gap
+    ctx.strokeStyle = rgba(SHADOW_INK, 0.42);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(320, bandY + 4);
+    ctx.lineTo(320, bandY + bandH - 4);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // --- 9. Subtle outer wool fuzz halo around the garment silhouette ---
-  strokeEdgeFuzz(
-    ctx,
-    [
-      [256, 98], [218, 110], [198, 118], [160, 134], [122, 180], [82, 260], [50, 360],
-      [44, 396], [68, 418], [104, 418], [140, 316], [196, 212], [195, 320], [202, 442],
-      [212, 488], [320, 498], [428, 488], [438, 442], [445, 320], [444, 212], [500, 316],
-      [536, 418], [572, 418], [596, 396], [590, 360], [558, 260], [518, 180], [480, 134],
-      [442, 118], [422, 110], [384, 98],
-    ],
-    baseYarn,
-    style,
-    1.0,
-  );
+  const sleeveFuzz = (x: number, y: number, side: 'left' | 'right'): [number, number] => {
+    const pivotX = side === 'left' ? 202 : 438;
+    return [
+      pivotX + (x - pivotX) * sleeveWidthRatio,
+      118 + (y - 118) * sleeveLenRatio,
+    ];
+  };
+  const fuzzPoints: Array<[number, number]> = sleeveless
+    ? [
+        [neckLeftX, torsoTop], [(neckLeftX + leftTopX) / 2, torsoTop + 12], [leftTopX, shoulderY],
+        [195, 170], [199, 212], [leftWaistX - 3, 320], [leftBottomX + 2, 442],
+        [leftBottomX + 12, 488], [320, 498], [rightBottomX - 12, 488], [rightBottomX - 2, 442],
+        [rightWaistX + 3, 320], [441, 212], [445, 170], [rightTopX, shoulderY],
+        [(neckRightX + rightTopX) / 2, torsoTop + 12], [neckRightX, torsoTop],
+      ]
+    : [
+        [neckLeftX, torsoTop], [(neckLeftX + leftTopX) / 2, torsoTop + 12], [leftTopX, shoulderY],
+        sleeveFuzz(160, 134, 'left'), sleeveFuzz(122, 180, 'left'), sleeveFuzz(82, 260, 'left'),
+        sleeveFuzz(50, 360, 'left'), sleeveFuzz(44, 396, 'left'), sleeveFuzz(68, 418, 'left'),
+        sleeveFuzz(104, 418, 'left'), sleeveFuzz(140, 316, 'left'),
+        [196, 212], [leftWaistX - 3, 320], [leftBottomX + 2, 442],
+        [leftBottomX + 12, 488], [320, 498], [rightBottomX - 12, 488], [rightBottomX - 2, 442],
+        [rightWaistX + 3, 320], [444, 212],
+        sleeveFuzz(500, 316, 'right'), sleeveFuzz(536, 418, 'right'), sleeveFuzz(572, 418, 'right'),
+        sleeveFuzz(596, 396, 'right'), sleeveFuzz(590, 360, 'right'), sleeveFuzz(558, 260, 'right'),
+        sleeveFuzz(518, 180, 'right'), sleeveFuzz(480, 134, 'right'),
+        [rightTopX, shoulderY], [(neckRightX + rightTopX) / 2, torsoTop + 12], [neckRightX, torsoTop],
+      ];
+  strokeEdgeFuzz(ctx, fuzzPoints, baseYarn, style, 1.0);
 }
 
 /**
@@ -2058,13 +2199,21 @@ export function renderGarmentDataUrl(
     baseYarn?: string;
     yarnStyle?: YarnStyle;
     placement?: KnitPlacement;
-    construction?: SweaterConstruction;
+    construction?: SweaterConstruction | CardiganConstruction;
+    sleeveStyle?: GarmentSleeveStyle;
+    measurements?: ResolvedGarmentMeasurements;
+    cardiganButtons?: ResolvedCardiganButtons | null;
+    sleeveSize?: { lengthCm: number; widthCm: number };
+    wrapX?: boolean;
     beanieConstruction?: BeanieConstruction;
     mittenConstruction?: MittenConstruction;
     mittenOptions?: StoredMittenOptions;
     ribType?: RibType;
     ribRows?: number;
+    cuffRibRows?: number;
+    neckRibRows?: number;
     brimColor?: string | null;
+    partColors?: GarmentPartColors;
     showPom?: boolean | null;
     borShiftCols?: number;
     viewSide?: 'front' | 'back';
@@ -2092,14 +2241,39 @@ export function renderGarmentDataUrl(
   ctx.scale(dpr, dpr);
   drawStudioBackdrop(ctx, neutral);
 
-  if (garment === 'sweater') {
-    drawSweater(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.construction, opts.ribType, opts.ribRows, opts.viewSide, opts.brimColor, opts.borShiftCols);
+  const trimColor = opts.partColors?.hem || opts.brimColor || null;
+  if (garment === 'sweater' || garment === 'cardigan') {
+    drawSweater(
+      ctx,
+      doc,
+      baseYarn,
+      yarnStyle,
+      placement,
+      quality,
+      opts.construction,
+      opts.ribType,
+      opts.ribRows,
+      opts.viewSide,
+      trimColor,
+      opts.borShiftCols,
+      opts.partColors,
+      opts.cuffRibRows,
+      opts.neckRibRows,
+      garment === 'cardigan',
+      opts.sleeveStyle === 'sleeveless',
+      opts.measurements,
+      opts.cardiganButtons,
+      opts.sleeveSize,
+      opts.wrapX,
+      opts.widthCm,
+      opts.heightCm,
+    );
   } else if (garment === 'mittens') {
-    drawMittens(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.ribType, opts.ribRows, opts.viewSide, opts.mittenConstruction, opts.brimColor, opts.borShiftCols, opts.mittenOptions, opts.widthCm, opts.heightCm);
+    drawMittens(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.ribType, opts.ribRows, opts.viewSide, opts.mittenConstruction, opts.partColors?.cuff || trimColor, opts.borShiftCols, opts.mittenOptions, opts.widthCm, opts.heightCm);
   } else if (garment === 'free') {
-    drawFreePanel(ctx, doc, baseYarn, yarnStyle, quality, opts.ribType, opts.ribRows, opts.widthCm, opts.heightCm, opts.brimColor);
+    drawFreePanel(ctx, doc, baseYarn, yarnStyle, quality, opts.ribType, opts.ribRows, opts.widthCm, opts.heightCm, trimColor);
   } else {
-    drawBeanie(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.ribType, opts.ribRows, opts.viewSide, opts.beanieConstruction, opts.brimColor, opts.showPom, opts.borShiftCols);
+    drawBeanie(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.ribType, opts.ribRows, opts.viewSide, opts.beanieConstruction, trimColor, opts.showPom, opts.borShiftCols);
   }
 
   applyCameraGrade(ctx);

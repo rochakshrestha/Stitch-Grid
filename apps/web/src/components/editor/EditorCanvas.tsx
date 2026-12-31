@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { flattenLayers, gridColLabel, gridRowLabel, resolveChartLayers, type ChartOp, type ChartRecord } from '@stitchgrid/core';
 import { cn, contrastText, linePoints } from '@/lib/utils';
 import { GRID_CONTRAST_STYLES, numberIndexesForMode, type EditorViewOptions } from '@/lib/editor-view';
 import { clampMoveOffset, isCellsSelection, parseKey, selectionBounds, type CellsSelectionMode, type RectSelection, type Selection, type WandMode } from '@/lib/selection';
+import { PointerOwnership, coalescedPointerSamples } from '@/lib/tablet-input';
 
 export type { Selection } from '@/lib/selection';
 
@@ -94,6 +95,19 @@ interface EditorCanvasProps {
   symmetry?: SymmetryMode;
   /** Optional right-click context menu handler with pointer position and 1-based cell (if inside grid). */
   onContextMenu?: (info: { clientX: number; clientY: number; cell: Cell | null }) => void;
+  /** Whether touch/finger input may ink directly. When false, touch pans instead (pen-first tablets). */
+  allowTouchInk?: boolean;
+  /** Fires on pen input so the parent can suppress palm touches around pen use. Argument is whether the pen owns a drag. */
+  onPenEvent?: (active: boolean) => void;
+}
+
+export interface EditorCanvasHandle {
+  /** Commit any in-flight stroke/shape/selection drag before an external action (undo, redo, export). */
+  flushActiveStroke: () => void;
+  /** Discard any in-flight gesture and release pointer capture. */
+  cancelActiveStroke: () => void;
+  /** True while a pointer owns an uncommitted stroke/shape/selection gesture. */
+  hasActiveStroke: () => boolean;
 }
 
 const BG = '#fbfaf7';
@@ -111,8 +125,8 @@ function insideSel(cell: Cell, sel: RectSelection): boolean {
   return cell.row >= sel.row1 && cell.row <= sel.row2 && cell.col >= sel.col1 && cell.col <= sel.col2;
 }
 
-export function EditorCanvas(props: EditorCanvasProps) {
-  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive = false, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry = NO_SYMMETRY, onContextMenu } = props;
+export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(function EditorCanvas(props, ref) {
+  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive = false, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry = NO_SYMMETRY, onContextMenu, allowTouchInk = false, onPenEvent } = props;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hover, setHover] = useState<Cell | null>(null);
   const strokeRef = useRef<StrokeState | null>(null);
@@ -124,8 +138,46 @@ export function EditorCanvas(props: EditorCanvasProps) {
   const rowDragRef = useRef<{ anchor: number; last: number } | null>(null);
   const hoverRef = useRef<Cell | null>(null);
   const rafRef = useRef<number | null>(null);
-  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu });
-  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu };
+  const ownershipRef = useRef(new PointerOwnership());
+  const flushRef = useRef<() => void>(() => {});
+  /** Cached canvas box; refreshed on pointerdown, resize/scroll, and doc/zoom changes. Avoids layout reads in move handlers. */
+  const rectRef = useRef<DOMRect | null>(null);
+  /** Offscreen committed-cells layer (background + doc fills + symbols); live stroke/overlays blit it. */
+  const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const baseDepsRef = useRef<{ doc: ChartRecord; cellSize: number; showSymbols: boolean; cssW: number; cssH: number; dpr: number } | null>(null);
+  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent });
+  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent };
+
+  const refreshRect = useCallback(() => {
+    rectRef.current = canvasRef.current?.getBoundingClientRect() ?? null;
+    return rectRef.current;
+  }, []);
+
+  const getRect = useCallback(() => {
+    if (rectRef.current) return rectRef.current;
+    rectRef.current = canvasRef.current?.getBoundingClientRect() ?? null;
+    return rectRef.current;
+  }, []);
+
+  const emitPen = useCallback((active: boolean) => {
+    propsRef.current.onPenEvent?.(active);
+  }, []);
+
+  useEffect(() => {
+    rectRef.current = null;
+  }, [doc, cellSize]);
+
+  useEffect(() => {
+    const invalidate = () => {
+      rectRef.current = null;
+    };
+    window.addEventListener('scroll', invalidate, true);
+    window.addEventListener('resize', invalidate);
+    return () => {
+      window.removeEventListener('scroll', invalidate, true);
+      window.removeEventListener('resize', invalidate);
+    };
+  }, []);
 
   useEffect(
     () => () => {
@@ -134,6 +186,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
         rafRef.current = null;
       }
       propsRef.current.onLiveStroke?.(null);
+      if (propsRef.current.onPenEvent) propsRef.current.onPenEvent(false);
     },
     [],
   );
@@ -147,22 +200,23 @@ export function EditorCanvas(props: EditorCanvasProps) {
   }, []);
 
   /** Convert viewport client coordinates to a 1-based cell. Outside the grid → null (or clamped when requested). */
-  const cellFromClientPoint = useCallback((clientX: number, clientY: number, clamp = false): Cell | null => {
-    const canvas = canvasRef.current;
-    if (!canvas) return null;
-    const { doc: d } = propsRef.current;
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return null;
-    let x = ((clientX - rect.left) / rect.width) * d.width;
-    let y = ((clientY - rect.top) / rect.height) * d.height;
-    if (clamp) {
-      x = Math.min(Math.max(x, 0), d.width - 0.0001);
-      y = Math.min(Math.max(y, 0), d.height - 0.0001);
-    } else if (x < 0 || y < 0 || x >= d.width || y >= d.height) {
-      return null;
-    }
-    return { row: Math.floor(y) + 1, col: Math.floor(x) + 1 };
-  }, []);
+  const cellFromClientPoint = useCallback(
+    (clientX: number, clientY: number, clamp = false): Cell | null => {
+      const { doc: d } = propsRef.current;
+      const rect = getRect();
+      if (!rect || rect.width === 0 || rect.height === 0) return null;
+      let x = ((clientX - rect.left) / rect.width) * d.width;
+      let y = ((clientY - rect.top) / rect.height) * d.height;
+      if (clamp) {
+        x = Math.min(Math.max(x, 0), d.width - 0.0001);
+        y = Math.min(Math.max(y, 0), d.height - 0.0001);
+      } else if (x < 0 || y < 0 || x >= d.width || y >= d.height) {
+        return null;
+      }
+      return { row: Math.floor(y) + 1, col: Math.floor(x) + 1 };
+    },
+    [getRect],
+  );
 
   /** Convert a pointer event to a 1-based cell. Outside the grid → null (or clamped when requested). */
   const cellFromEvent = useCallback(
@@ -171,16 +225,76 @@ export function EditorCanvas(props: EditorCanvasProps) {
   );
 
   /** Like cellFromEvent, but keeps counting cells past the grid edges (negative / oversized indices). */
-  const cellFromEventUnbounded = useCallback((e: React.PointerEvent<HTMLCanvasElement>): Cell | null => {
-    const canvas = canvasRef.current;
-    if (!canvas) return null;
-    const { doc: d } = propsRef.current;
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width === 0 || rect.height === 0) return null;
-    const x = ((e.clientX - rect.left) / rect.width) * d.width;
-    const y = ((e.clientY - rect.top) / rect.height) * d.height;
-    return { row: Math.floor(y) + 1, col: Math.floor(x) + 1 };
-  }, []);
+  const cellFromEventUnbounded = useCallback(
+    (e: React.PointerEvent<HTMLCanvasElement>): Cell | null => {
+      const { doc: d } = propsRef.current;
+      const rect = getRect();
+      if (!rect || rect.width === 0 || rect.height === 0) return null;
+      const x = ((e.clientX - rect.left) / rect.width) * d.width;
+      const y = ((e.clientY - rect.top) / rect.height) * d.height;
+      return { row: Math.floor(y) + 1, col: Math.floor(x) + 1 };
+    },
+    [getRect],
+  );
+
+  /** Paint the committed document (background, filled cells, symbols) to an offscreen layer. */
+  const ensureBaseLayer = useCallback(
+    (d: ChartRecord, cs: number, cssW: number, cssH: number, dpr: number, symbols: boolean) => {
+      const deps = baseDepsRef.current;
+      if (
+        !deps ||
+        deps.doc !== d ||
+        deps.cellSize !== cs ||
+        deps.showSymbols !== symbols ||
+        deps.cssW !== cssW ||
+        deps.cssH !== cssH ||
+        deps.dpr !== dpr
+      ) {
+        let base = baseCanvasRef.current;
+        if (!base) {
+          base = document.createElement('canvas');
+          baseCanvasRef.current = base;
+        }
+        const bw = Math.max(1, Math.round(cssW * dpr));
+        const bh = Math.max(1, Math.round(cssH * dpr));
+        if (base.width !== bw || base.height !== bh) {
+          base.width = bw;
+          base.height = bh;
+        }
+        const bctx = base.getContext('2d');
+        if (!bctx) return null;
+        bctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        bctx.clearRect(0, 0, cssW, cssH);
+        bctx.fillStyle = BG;
+        bctx.fillRect(0, 0, cssW, cssH);
+        for (let r = 0; r < d.height; r++) {
+          for (let c = 0; c < d.width; c++) {
+            const idx = d.cells[r]?.[c] ?? -1;
+            if (idx < 0 || idx >= d.palette.length) continue;
+            bctx.fillStyle = d.palette[idx]!.hex;
+            bctx.fillRect(c * cs, r * cs, cs, cs);
+          }
+        }
+        if (symbols && cs >= 12) {
+          bctx.textAlign = 'center';
+          bctx.textBaseline = 'middle';
+          bctx.font = `700 ${Math.max(8, Math.floor(cs * 0.5))}px "DM Sans Variable", "DM Sans", system-ui, sans-serif`;
+          for (let r = 0; r < d.height; r++) {
+            for (let c = 0; c < d.width; c++) {
+              const idx = d.cells[r]?.[c] ?? -1;
+              if (idx < 0 || idx >= d.palette.length) continue;
+              const color = d.palette[idx]!;
+              bctx.fillStyle = contrastText(color.hex);
+              bctx.fillText(color.symbol, c * cs + cs / 2, r * cs + cs / 2 + 1);
+            }
+          }
+        }
+        baseDepsRef.current = { doc: d, cellSize: cs, showSymbols: symbols, cssW, cssH, dpr };
+      }
+      return baseCanvasRef.current;
+    },
+    [],
+  );
 
   const redraw = useCallback(() => {
     const canvas = canvasRef.current;
@@ -200,14 +314,10 @@ export function EditorCanvas(props: EditorCanvasProps) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, cssW, cssH);
-    ctx.fillStyle = BG;
-    ctx.fillRect(0, 0, cssW, cssH);
 
     const colorById = new Map(d.palette.map((c) => [c.id, c] as const));
-    const selectedColor = colorById.get(p.colorId);
-
-    // Stroke / shape previews
+    const symbols = p.showSymbols && cs >= 12;
+    const symbolFont = `700 ${Math.max(8, Math.floor(cs * 0.5))}px "DM Sans Variable", "DM Sans", system-ui, sans-serif`;
     const stroke = strokeRef.current;
     const strokeMap = stroke?.cells;
     const shape = draftRef.current;
@@ -228,7 +338,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
       }
     }
 
-    // Move preview: shift the active layer's cells and flatten all layers so lower layers show through.
+    // Move preview shifts the active layer's cells and flattens all layers so lower layers show through.
     const moveOff = moveOffsetRef.current;
     const moveActive = Boolean(moveRef.current && moveOff && (moveOff.dRow !== 0 || moveOff.dCol !== 0));
     let movePreviewCells: number[][] | null = null;
@@ -287,95 +397,120 @@ export function EditorCanvas(props: EditorCanvasProps) {
       }
     }
 
-    // 1) Cell fills (base + live previews)
-    for (let r = 0; r < d.height; r++) {
-      for (let c = 0; c < d.width; c++) {
-        const key = `${r},${c}`;
-        const x = c * cs;
-        const y = r * cs;
-        let cid: string | null;
-        let fromPaste = false;
-        if (strokeMap && strokeMap.has(key)) {
-          cid = strokeMap.get(key)!.colorId;
-        } else if (shapeSet.has(key)) {
-          cid = p.colorId;
-        } else if (pasteMap && pasteMap.has(key)) {
-          cid = pasteMap.get(key) ?? null;
-          fromPaste = true;
-        } else {
-          const idx = (movePreviewCells ?? d.cells)[r]?.[c] ?? -1;
-          cid = idx >= 0 && idx < d.palette.length ? d.palette[idx]!.id : null;
-        }
-        if (!cid) continue;
-        const color = colorById.get(cid);
-        if (!color) continue;
-        if (fromPaste) ctx.globalAlpha = 0.82;
-        ctx.fillStyle = color.hex;
-        ctx.fillRect(x, y, cs, cs);
-        if (fromPaste) ctx.globalAlpha = 1;
-      }
-    }
-
-    // 2) Grid lines — single cells, every 5th, every 10th with increasing contrast
-    if (p.view.showGrid) {
-      const gridStyle = GRID_CONTRAST_STYLES[p.view.gridContrast] ?? GRID_CONTRAST_STYLES.standard;
-      const scale = Math.max(0.7, Math.min(1.5, cs / 24));
-      const minorWidth = Math.max(0.35, gridStyle.minorWidth * scale);
-      const midWidth = Math.max(0.45, gridStyle.midWidth * scale);
-      const majorWidth = Math.max(0.6, gridStyle.majorWidth * scale);
-      const drawVertical = (i: number, kind: 'minor' | 'mid' | 'major') => {
-        const opacity = kind === 'major' ? gridStyle.majorOpacity : kind === 'mid' ? gridStyle.midOpacity : gridStyle.minorOpacity;
-        ctx.strokeStyle = `rgba(29,43,47,${opacity.toFixed(3)})`;
-        ctx.lineWidth = kind === 'major' ? majorWidth : kind === 'mid' ? midWidth : minorWidth;
-        ctx.beginPath();
-        ctx.moveTo(i * cs, 0);
-        ctx.lineTo(i * cs, cssH);
-        ctx.stroke();
-      };
-      const drawHorizontal = (i: number, kind: 'minor' | 'mid' | 'major') => {
-        const opacity = kind === 'major' ? gridStyle.majorOpacity : kind === 'mid' ? gridStyle.midOpacity : gridStyle.minorOpacity;
-        ctx.strokeStyle = `rgba(29,43,47,${opacity.toFixed(3)})`;
-        ctx.lineWidth = kind === 'major' ? majorWidth : kind === 'mid' ? midWidth : minorWidth;
-        ctx.beginPath();
-        ctx.moveTo(0, i * cs);
-        ctx.lineTo(cssW, i * cs);
-        ctx.stroke();
-      };
-      if (cs >= 12) {
-        for (let i = 1; i < d.width; i++) drawVertical(i, i % 10 === 0 ? 'major' : i % 5 === 0 ? 'mid' : 'minor');
-        for (let i = 1; i < d.height; i++) drawHorizontal(i, i % 10 === 0 ? 'major' : i % 5 === 0 ? 'mid' : 'minor');
-      } else if (cs >= 2) {
-        for (let i = 5; i < d.width; i += 5) drawVertical(i, i % 10 === 0 ? 'major' : 'mid');
-        for (let i = 5; i < d.height; i += 5) drawHorizontal(i, i % 10 === 0 ? 'major' : 'mid');
-      }
-    }
-    ctx.strokeStyle = 'rgba(29,43,47,0.6)';
-    ctx.lineWidth = cs < 2 ? 1 : 1.5;
-    ctx.strokeRect(0.5, 0.5, Math.max(0, cssW - 1), Math.max(0, cssH - 1));
-
-    // 3) Symbols
-    if (p.showSymbols && cs >= 12) {
+    const drawSymbol = (rx: number, ry: number, color: { hex: string; symbol: string }) => {
+      if (!symbols) return;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = `700 ${Math.max(8, Math.floor(cs * 0.5))}px "DM Sans Variable", "DM Sans", system-ui, sans-serif`;
-      for (let r = 0; r < d.height; r++) {
-        for (let c = 0; c < d.width; c++) {
-          const key = `${r},${c}`;
-          let cid: string | null;
-          if (strokeMap && strokeMap.has(key)) cid = strokeMap.get(key)!.colorId;
-          else if (shapeSet.has(key)) cid = p.colorId;
-          else if (pasteMap && pasteMap.has(key)) cid = pasteMap.get(key) ?? null;
-          else {
-            const idx = (movePreviewCells ?? d.cells)[r]?.[c] ?? -1;
-            cid = idx >= 0 && idx < d.palette.length ? d.palette[idx]!.id : null;
-          }
-          if (!cid) continue;
-          const color = colorById.get(cid);
-          if (!color) continue;
-          ctx.fillStyle = contrastText(color.hex);
-          ctx.fillText(color.symbol, c * cs + cs / 2, r * cs + cs / 2 + 1);
+      ctx.font = symbolFont;
+      ctx.fillStyle = contrastText(color.hex);
+      ctx.fillText(color.symbol, rx + cs / 2, ry + cs / 2 + 1);
+    };
+
+    /** Fill an overridden cell (opaque background first so base content never shows through). */
+    const paintOverlayCell = (rx: number, ry: number, cid: string | null, alpha = 1) => {
+      ctx.fillStyle = BG;
+      ctx.fillRect(rx, ry, cs, cs);
+      if (!cid) return;
+      const color = colorById.get(cid);
+      if (!color) return;
+      ctx.fillStyle = color.hex;
+      if (alpha !== 1) ctx.globalAlpha = alpha;
+      ctx.fillRect(rx, ry, cs, cs);
+      ctx.globalAlpha = 1;
+      drawSymbol(rx, ry, color);
+    };
+
+    const drawGridAndBorder = () => {
+      // Grid lines — single cells, every 5th, every 10th with increasing contrast
+      if (p.view.showGrid) {
+        const gridStyle = GRID_CONTRAST_STYLES[p.view.gridContrast] ?? GRID_CONTRAST_STYLES.standard;
+        const scale = Math.max(0.7, Math.min(1.5, cs / 24));
+        const minorWidth = Math.max(0.35, gridStyle.minorWidth * scale);
+        const midWidth = Math.max(0.45, gridStyle.midWidth * scale);
+        const majorWidth = Math.max(0.6, gridStyle.majorWidth * scale);
+        const drawVertical = (i: number, kind: 'minor' | 'mid' | 'major') => {
+          const opacity = kind === 'major' ? gridStyle.majorOpacity : kind === 'mid' ? gridStyle.midOpacity : gridStyle.minorOpacity;
+          ctx.strokeStyle = `rgba(29,43,47,${opacity.toFixed(3)})`;
+          ctx.lineWidth = kind === 'major' ? majorWidth : kind === 'mid' ? midWidth : minorWidth;
+          ctx.beginPath();
+          ctx.moveTo(i * cs, 0);
+          ctx.lineTo(i * cs, cssH);
+          ctx.stroke();
+        };
+        const drawHorizontal = (i: number, kind: 'minor' | 'mid' | 'major') => {
+          const opacity = kind === 'major' ? gridStyle.majorOpacity : kind === 'mid' ? gridStyle.midOpacity : gridStyle.minorOpacity;
+          ctx.strokeStyle = `rgba(29,43,47,${opacity.toFixed(3)})`;
+          ctx.lineWidth = kind === 'major' ? majorWidth : kind === 'mid' ? midWidth : minorWidth;
+          ctx.beginPath();
+          ctx.moveTo(0, i * cs);
+          ctx.lineTo(cssW, i * cs);
+          ctx.stroke();
+        };
+        if (cs >= 12) {
+          for (let i = 1; i < d.width; i++) drawVertical(i, i % 10 === 0 ? 'major' : i % 5 === 0 ? 'mid' : 'minor');
+          for (let i = 1; i < d.height; i++) drawHorizontal(i, i % 10 === 0 ? 'major' : i % 5 === 0 ? 'mid' : 'minor');
+        } else if (cs >= 2) {
+          for (let i = 5; i < d.width; i += 5) drawVertical(i, i % 10 === 0 ? 'major' : 'mid');
+          for (let i = 5; i < d.height; i += 5) drawHorizontal(i, i % 10 === 0 ? 'major' : 'mid');
         }
       }
+      ctx.strokeStyle = 'rgba(29,43,47,0.6)';
+      ctx.lineWidth = cs < 2 ? 1 : 1.5;
+      ctx.strokeRect(0.5, 0.5, Math.max(0, cssW - 1), Math.max(0, cssH - 1));
+    };
+
+    if (moveActive) {
+      // Rare selection-move path needs lower layers flattened; repaint the cell field in full.
+      const cells = movePreviewCells ?? d.cells;
+      ctx.fillStyle = BG;
+      ctx.fillRect(0, 0, cssW, cssH);
+      for (let r = 0; r < d.height; r++) {
+        for (let c = 0; c < d.width; c++) {
+          const idx = cells[r]?.[c] ?? -1;
+          if (idx < 0 || idx >= d.palette.length) continue;
+          ctx.fillStyle = d.palette[idx]!.hex;
+          ctx.fillRect(c * cs, r * cs, cs, cs);
+        }
+      }
+      drawGridAndBorder();
+      if (symbols) {
+        for (let r = 0; r < d.height; r++) {
+          for (let c = 0; c < d.width; c++) {
+            const idx = cells[r]?.[c] ?? -1;
+            if (idx < 0 || idx >= d.palette.length) continue;
+            drawSymbol(c * cs, r * cs, d.palette[idx]!);
+          }
+        }
+      }
+    } else {
+      // Fast path: blit the cached committed layer, then draw only previews and overlays on top.
+      const base = ensureBaseLayer(d, cs, cssW, cssH, dpr, p.showSymbols);
+      if (base) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(base, 0, 0);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      } else {
+        ctx.fillStyle = BG;
+        ctx.fillRect(0, 0, cssW, cssH);
+      }
+      if (pasteMap) {
+        for (const [key, cid] of pasteMap) {
+          const [r, c] = key.split(',').map(Number) as [number, number];
+          paintOverlayCell(c * cs, r * cs, cid, 0.82);
+        }
+      }
+      if (shapeSet.size > 0) {
+        for (const key of shapeSet) {
+          const [r, c] = key.split(',').map(Number) as [number, number];
+          paintOverlayCell(c * cs, r * cs, p.colorId);
+        }
+      }
+      if (strokeMap) {
+        for (const cell of strokeMap.values()) {
+          paintOverlayCell((cell.col - 1) * cs, (cell.row - 1) * cs, cell.colorId);
+        }
+      }
+      drawGridAndBorder();
     }
 
     const drawSelBox = (sel: RectSelection, dim: boolean, strokeColor = '#e0603c') => {
@@ -434,7 +569,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
       ctx.restore();
     };
 
-    // 4) Selection overlay (marquee draft, dragging move, or committed selection)
+    // Selection overlay (marquee draft, dragging move, or committed selection)
     if (!paste) {
       if (selDraftRef.current) {
         drawSelBox(normalizeSel(selDraftRef.current.anchor, selDraftRef.current.current), true);
@@ -455,7 +590,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
       }
     }
 
-    // 5) Paste target outline
+    // Paste target outline
     if (paste && hv) {
       const r1 = Math.max(1, hv.row);
       const c1 = Math.max(1, hv.col);
@@ -464,8 +599,9 @@ export function EditorCanvas(props: EditorCanvasProps) {
       if (r1 <= r2 && c1 <= c2) drawSelBox({ row1: r1, col1: c1, row2: r2, col2: c2 }, false, '#22736c');
     }
 
-    // 5.5) Subtle row & column crosshair guide
-    if (hv && p.view.showCrosshair && !paste && !moveActive) {
+    // Subtle row & column crosshair guide
+    const suppressHover = Boolean(strokeRef.current || draftRef.current);
+    if (hv && p.view.showCrosshair && !paste && !moveActive && !suppressHover) {
       ctx.save();
       ctx.fillStyle = 'rgba(34, 115, 108, 0.08)';
       ctx.fillRect(0, (hv.row - 1) * cs, cssW, cs);
@@ -473,7 +609,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
       ctx.restore();
     }
 
-    // 5.6) Mirror symmetry center axes
+    // Mirror symmetry center axes
     if (p.symmetry.horizontal || p.symmetry.vertical) {
       ctx.save();
       ctx.strokeStyle = 'rgba(34, 115, 108, 0.78)';
@@ -496,8 +632,8 @@ export function EditorCanvas(props: EditorCanvasProps) {
       ctx.restore();
     }
 
-    // 6) Hover highlight for drawing tools (+ mirrored ghost outlines when symmetry is active)
-    if (hv && !paste && p.tool !== 'select' && !shape) {
+    // Hover highlight for drawing tools (+ mirrored ghost outlines when symmetry is active)
+    if (hv && !paste && p.tool !== 'select' && !shape && !suppressHover) {
       const x = (hv.col - 1) * cs;
       const y = (hv.row - 1) * cs;
       ctx.strokeStyle = '#e0603c';
@@ -525,8 +661,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
         ctx.restore();
       }
     }
-    void selectedColor;
-  }, []);
+  }, [ensureBaseLayer]);
 
   const scheduleRedraw = useCallback(() => {
     if (rafRef.current !== null) return;
@@ -601,172 +736,19 @@ export function EditorCanvas(props: EditorCanvasProps) {
     propsRef.current.onLiveStroke?.(null);
   };
 
-  // Drop any partially drawn stroke / draft / selection drag when a two-finger gesture begins.
-  useEffect(() => {
-    if (!gestureActive) return;
-    clearTransient();
-    if (hoverRef.current) setHoverCell(null);
-    redraw();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gestureActive, redraw]);
-
-  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.button !== 0 || propsRef.current.gestureActive) return;
-    const cell = cellFromEvent(e, false);
-    if (!cell) return;
-    const p = propsRef.current;
-
-    // Paste placement mode takes priority
-    if (p.paste) {
-      p.onPasteAt(cell.row, cell.col);
-      return;
-    }
-    // Magic wand: select all stitches of the clicked color / similar shades / connected shape.
-    // Shift adds to the current pixel-set selection; Alt subtracts from it.
-    if (p.tool === 'wand') {
-      p.onColorWand(cell.row, cell.col, { add: e.shiftKey, subtract: e.altKey });
-      return;
-    }
-    // With a pixel-set selected, Shift/Alt clicks keep acting like the wand (add / subtract).
-    if ((e.shiftKey || e.altKey) && p.tool === 'select' && p.selection && isCellsSelection(p.selection)) {
-      p.onColorWand(cell.row, cell.col, { add: e.shiftKey, subtract: e.altKey });
-      return;
-    }
-    // Alt-click picks a color from any tool
-    if (e.altKey || p.tool === 'eyedrop') {
-      const idx = p.doc.cells[cell.row - 1]![cell.col - 1]!;
-      if (idx >= 0) p.onPickColor(idx);
-      return;
-    }
-    if (p.tool === 'fill') {
-      if (!p.colorId) return;
-      const targets = mirroredCells(cell.row, cell.col, p.doc.width, p.doc.height, p.symmetry);
-      const ops: ChartOp[] = [];
-      for (const t of targets) {
-        const curIdx = p.doc.cells[t.row - 1]![t.col - 1]!;
-        if (curIdx >= 0 && p.doc.palette[curIdx]?.id === p.colorId) continue;
-        ops.push({ type: 'fill', row: t.row, col: t.col, color: p.colorId });
-      }
-      if (ops.length > 0) p.onOps(ops, ops.length > 1 ? 'Mirrored fill' : 'Fill');
-      return;
-    }
-    if (p.tool === 'draw' || p.tool === 'erase') {
-      if (p.tool === 'draw' && !p.colorId) return;
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        /* ignore */
-      }
-      strokeRef.current = { colorId: p.tool === 'erase' ? null : p.colorId, cells: new Map(), last: cell };
-      addStrokeCell(cell);
-      if (e.pointerType !== 'touch') setHoverCell(cell);
-      scheduleRedraw();
-      return;
-    }
-    if (p.tool === 'line' || p.tool === 'rect') {
-      if (!p.colorId) return;
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        /* ignore */
-      }
-      draftRef.current = { tool: p.tool, start: cell, end: cell };
-      emitDraftPreview(draftRef.current);
-      scheduleRedraw();
-      return;
-    }
-    if (p.tool === 'select') {
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        /* ignore */
-      }
-      const sel = p.selection;
-      const inside = sel ? (isCellsSelection(sel) ? sel.cells.includes(`${cell.row},${cell.col}`) : insideSel(cell, sel)) : false;
-      if (sel && inside) {
-        // Drag to move the selected section (rectangle) or the selected cells
-        moveRef.current = { start: cell, sel: isCellsSelection(sel) ? { ...sel, cells: [...sel.cells] } : { ...sel } };
-        moveOffsetRef.current = { dRow: 0, dCol: 0 };
-      } else {
-        // Start a new marquee selection
-        selDraftRef.current = { anchor: cell, current: cell };
-      }
-      scheduleRedraw();
-    }
-  };
-
-  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (propsRef.current.gestureActive) return;
-    const isTouch = e.pointerType === 'touch';
-    const isDragging = Boolean(strokeRef.current || draftRef.current || moveRef.current || selDraftRef.current);
-
-    if (strokeRef.current) {
-      const stroke = strokeRef.current;
-      const native = e.nativeEvent;
-      const samples = typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : [native];
-      let dirty = false;
-      let latestRaw: Cell | null = null;
-      for (const ev of samples.length > 0 ? samples : [native]) {
-        const raw = cellFromClientPoint(ev.clientX, ev.clientY, false);
-        latestRaw = raw;
-        const clamped = raw ?? cellFromClientPoint(ev.clientX, ev.clientY, true);
-        if (!clamped) continue;
-        if (stroke.last.row !== clamped.row || stroke.last.col !== clamped.col) {
-          const pts = linePoints(stroke.last.row, stroke.last.col, clamped.row, clamped.col);
-          for (let i = 1; i < pts.length; i++) addStrokeCell({ row: pts[i]![0], col: pts[i]![1] });
-          stroke.last = clamped;
-          dirty = true;
-        }
-      }
-      if (!isTouch) setHoverCell(latestRaw);
-      if (dirty) scheduleRedraw();
-      return;
-    }
-
-    const raw = cellFromEvent(e, false);
-    if (!isTouch || !isDragging) setHoverCell(raw);
-    const clamped = raw ?? cellFromEvent(e, true);
-
-    if (draftRef.current && clamped) {
-      const dr = draftRef.current;
-      if (dr.end.row !== clamped.row || dr.end.col !== clamped.col) {
-        dr.end = clamped;
-        emitDraftPreview(dr);
-        scheduleRedraw();
-      }
-      return;
-    }
-    if (moveRef.current) {
-      // Let the dragged selection travel past the grid edges; cells outside stay alive in the
-      // preview and reappear if the pointer comes back inside.
-      const m = moveRef.current;
-      const ext = cellFromEventUnbounded(e);
-      if (!ext) return;
-      const dRow = ext.row - m.start.row;
-      const dCol = ext.col - m.start.col;
-      const prev = moveOffsetRef.current;
-      if (!prev || prev.dRow !== dRow || prev.dCol !== dCol) {
-        moveOffsetRef.current = { dRow, dCol };
-        scheduleRedraw();
-      }
-      return;
-    }
-    if (selDraftRef.current && clamped) {
-      const sd = selDraftRef.current;
-      if (sd.current.row !== clamped.row || sd.current.col !== clamped.col) {
-        selDraftRef.current = { anchor: sd.anchor, current: clamped };
-        scheduleRedraw();
-      }
-    }
-  };
-
-  const finishPointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const releaseCapture = (pointerId: number | null) => {
+    const canvas = canvasRef.current;
+    if (!canvas || pointerId === null) return;
     try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+      if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
     } catch {
       /* ignore */
     }
-    const isTouch = e.pointerType === 'touch';
+  };
+
+  /** Commit the current transient gesture (if any) into the document/history. */
+  const finalizeActive = (activePointerType: string | null, finalCell: Cell | null) => {
+    const isTouch = activePointerType === 'touch';
     const stroke = strokeRef.current;
     if (stroke) {
       strokeRef.current = null;
@@ -779,7 +761,7 @@ export function EditorCanvas(props: EditorCanvasProps) {
     }
     const dr = draftRef.current;
     if (dr) {
-      const end = cellFromEvent(e, true) ?? dr.end;
+      const end = finalCell ?? dr.end;
       draftRef.current = null;
       propsRef.current.onLiveStroke?.(null);
       if (isTouch) setHoverCell(null);
@@ -826,9 +808,9 @@ export function EditorCanvas(props: EditorCanvasProps) {
     }
     const sd = selDraftRef.current;
     if (sd) {
-      const finalCell = cellFromEvent(e, true) ?? sd.current;
+      const finalSelCell = finalCell ?? sd.current;
       selDraftRef.current = null;
-      const sel = normalizeSel(sd.anchor, finalCell);
+      const sel = normalizeSel(sd.anchor, finalSelCell);
       if (isTouch) setHoverCell(null);
       redraw();
       propsRef.current.onSelectionChange(sel);
@@ -837,9 +819,269 @@ export function EditorCanvas(props: EditorCanvasProps) {
     if (isTouch) setHoverCell(null);
   };
 
+  const hasAnyTransient = () =>
+    Boolean(strokeRef.current || draftRef.current || moveRef.current || selDraftRef.current || ownershipRef.current.hasActive);
+
+  const flushActiveStroke = () => {
+    const own = ownershipRef.current;
+    if (!hasAnyTransient()) return;
+    const activeType = own.activePointerType;
+    const activeId = own.activePointerId;
+    own.cancel();
+    releaseCapture(activeId);
+    if (activeType === 'pen') emitPen(false);
+    finalizeActive(activeType, null);
+  };
+  flushRef.current = flushActiveStroke;
+
+  const cancelActiveStroke = () => {
+    const own = ownershipRef.current;
+    const activeType = own.activePointerType;
+    const activeId = own.activePointerId;
+    own.cancel();
+    releaseCapture(activeId);
+    if (activeType === 'pen') emitPen(false);
+    clearTransient();
+    if (hoverRef.current) setHoverCell(null);
+    redraw();
+  };
+
+  useImperativeHandle(ref, () => ({
+    flushActiveStroke,
+    cancelActiveStroke,
+    hasActiveStroke: hasAnyTransient,
+  }));
+
+  // Commit a live stroke when the tab/app goes to the background (iOS dismisses pointers instead of firing pointerup).
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') flushRef.current();
+    };
+    const onPageHide = () => flushRef.current();
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, []);
+
+  // Drop any partially drawn stroke / draft / selection drag when a two-finger gesture begins.
+  useEffect(() => {
+    if (!gestureActive) return;
+    const own = ownershipRef.current;
+    if (own.activePointerType === 'pen') emitPen(false);
+    own.cancel();
+    clearTransient();
+    if (hoverRef.current) setHoverCell(null);
+    redraw();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gestureActive, redraw]);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.button !== 0 || propsRef.current.gestureActive) return;
+    const now = performance.now();
+    const own = ownershipRef.current;
+    own.observe(e, now);
+    if (e.pointerType === 'pen') emitPen(own.activePointerType === 'pen');
+    refreshRect();
+    const cell = cellFromEvent(e, false);
+    if (!cell) return;
+    const p = propsRef.current;
+    const begun = own.begin(e, { now, allowTouchInk: p.allowTouchInk });
+    if (!begun) return;
+    if (begun === 'replaced') clearTransient();
+    if (e.pointerType === 'pen') emitPen(true);
+
+    // Paste placement mode takes priority
+    if (p.paste) {
+      p.onPasteAt(cell.row, cell.col);
+      return;
+    }
+    // Magic wand: select all stitches of the clicked color / similar shades / connected shape.
+    // Shift adds to the current pixel-set selection; Alt subtracts from it.
+    if (p.tool === 'wand') {
+      p.onColorWand(cell.row, cell.col, { add: e.shiftKey, subtract: e.altKey });
+      return;
+    }
+    // With a pixel-set selected, Shift/Alt clicks keep acting like the wand (add / subtract).
+    if ((e.shiftKey || e.altKey) && p.tool === 'select' && p.selection && isCellsSelection(p.selection)) {
+      p.onColorWand(cell.row, cell.col, { add: e.shiftKey, subtract: e.altKey });
+      return;
+    }
+    // Alt-click picks a color from any tool
+    if (e.altKey || p.tool === 'eyedrop') {
+      const idx = p.doc.cells[cell.row - 1]![cell.col - 1]!;
+      if (idx >= 0) p.onPickColor(idx);
+      return;
+    }
+    if (p.tool === 'fill') {
+      if (!p.colorId) return;
+      const targets = mirroredCells(cell.row, cell.col, p.doc.width, p.doc.height, p.symmetry);
+      const ops: ChartOp[] = [];
+      for (const t of targets) {
+        const curIdx = p.doc.cells[t.row - 1]![t.col - 1]!;
+        if (curIdx >= 0 && p.doc.palette[curIdx]?.id === p.colorId) continue;
+        ops.push({ type: 'fill', row: t.row, col: t.col, color: p.colorId });
+      }
+      if (ops.length > 0) p.onOps(ops, ops.length > 1 ? 'Mirrored fill' : 'Fill');
+      return;
+    }
+    if (p.tool === 'draw' || p.tool === 'erase') {
+      if (p.tool === 'draw' && !p.colorId) return;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      strokeRef.current = { colorId: p.tool === 'erase' ? null : p.colorId, cells: new Map(), last: cell };
+      addStrokeCell(cell);
+      scheduleRedraw();
+      return;
+    }
+    if (p.tool === 'line' || p.tool === 'rect') {
+      if (!p.colorId) return;
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      draftRef.current = { tool: p.tool, start: cell, end: cell };
+      emitDraftPreview(draftRef.current);
+      scheduleRedraw();
+      return;
+    }
+    if (p.tool === 'select') {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      const sel = p.selection;
+      const inside = sel ? (isCellsSelection(sel) ? sel.cells.includes(`${cell.row},${cell.col}`) : insideSel(cell, sel)) : false;
+      if (sel && inside) {
+        // Drag to move the selected section (rectangle) or the selected cells
+        moveRef.current = { start: cell, sel: isCellsSelection(sel) ? { ...sel, cells: [...sel.cells] } : { ...sel } };
+        moveOffsetRef.current = { dRow: 0, dCol: 0 };
+      } else {
+        // Start a new marquee selection
+        selDraftRef.current = { anchor: cell, current: cell };
+      }
+      scheduleRedraw();
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const p = propsRef.current;
+    const own = ownershipRef.current;
+    const now = performance.now();
+    if (e.pointerType === 'pen') {
+      own.observe(e, now);
+      emitPen(own.activePointerType === 'pen');
+    }
+    if (p.gestureActive) return;
+    // While a gesture is owned, ignore moves from every other pointer (palm, second finger, stray pen).
+    if (own.hasActive && !own.owns(e)) return;
+
+    const isTouch = e.pointerType === 'touch';
+    const isDragging = Boolean(strokeRef.current || draftRef.current || moveRef.current || selDraftRef.current);
+
+    if (strokeRef.current) {
+      const stroke = strokeRef.current;
+      const native = e.nativeEvent;
+      const samples = coalescedPointerSamples(
+        native,
+        typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents : undefined,
+      );
+      let dirty = false;
+      for (const ev of samples) {
+        const raw = cellFromClientPoint(ev.clientX, ev.clientY, false);
+        const clamped = raw ?? cellFromClientPoint(ev.clientX, ev.clientY, true);
+        if (!clamped) continue;
+        if (stroke.last.row !== clamped.row || stroke.last.col !== clamped.col) {
+          const pts = linePoints(stroke.last.row, stroke.last.col, clamped.row, clamped.col);
+          for (let i = 1; i < pts.length; i++) addStrokeCell({ row: pts[i]![0], col: pts[i]![1] });
+          stroke.last = clamped;
+          dirty = true;
+        }
+      }
+      if (dirty) scheduleRedraw();
+      return;
+    }
+
+    const raw = cellFromEvent(e, false);
+    if (!isTouch && !isDragging) setHoverCell(raw);
+    const clamped = raw ?? cellFromEvent(e, true);
+
+    if (draftRef.current && clamped) {
+      const dr = draftRef.current;
+      if (dr.end.row !== clamped.row || dr.end.col !== clamped.col) {
+        dr.end = clamped;
+        emitDraftPreview(dr);
+        scheduleRedraw();
+      }
+      return;
+    }
+    if (moveRef.current) {
+      // Let the dragged selection travel past the grid edges; cells outside stay alive in the
+      // preview and reappear if the pointer comes back inside.
+      const m = moveRef.current;
+      const ext = cellFromEventUnbounded(e);
+      if (!ext) return;
+      const dRow = ext.row - m.start.row;
+      const dCol = ext.col - m.start.col;
+      const prev = moveOffsetRef.current;
+      if (!prev || prev.dRow !== dRow || prev.dCol !== dCol) {
+        moveOffsetRef.current = { dRow, dCol };
+        scheduleRedraw();
+      }
+      return;
+    }
+    if (selDraftRef.current && clamped) {
+      const sd = selDraftRef.current;
+      if (sd.current.row !== clamped.row || sd.current.col !== clamped.col) {
+        selDraftRef.current = { anchor: sd.anchor, current: clamped };
+        scheduleRedraw();
+      }
+    }
+  };
+
+  const finishPointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const own = ownershipRef.current;
+    const activeType = own.activePointerType;
+    if (own.hasActive) {
+      if (!own.owns(e)) return; // palm/finger lifted mid-pen stroke: never commit or release the owner
+      own.end(e);
+      if (activeType === 'pen') emitPen(false);
+      releaseCapture(e.pointerId);
+      finalizeActive(activeType, cellFromEvent(e, true));
+      return;
+    }
+    releaseCapture(e.pointerId);
+    if (e.pointerType === 'touch') setHoverCell(null);
+  };
+
   const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const own = ownershipRef.current;
+    if (own.hasActive) {
+      if (!own.owns(e)) return;
+      const activeType = own.activePointerType;
+      own.cancel();
+      if (activeType === 'pen') emitPen(false);
+    }
     clearTransient();
     if (e.pointerType === 'touch') setHoverCell(null);
+    redraw();
+  };
+
+  const handleLostPointerCapture = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const own = ownershipRef.current;
+    if (!own.hasActive || !own.owns(e)) return;
+    const activeType = own.activePointerType;
+    own.cancel();
+    if (activeType === 'pen') emitPen(false);
+    clearTransient();
+    if (hoverRef.current) setHoverCell(null);
     redraw();
   };
 
@@ -900,6 +1142,12 @@ export function EditorCanvas(props: EditorCanvasProps) {
 
   const startAxisDrag = (kind: 'col' | 'row', e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
+    const own = ownershipRef.current;
+    const now = performance.now();
+    own.observe(e, now);
+    if (e.pointerType === 'pen') emitPen(own.activePointerType === 'pen');
+    if (!own.begin(e, { now, allowTouchInk: propsRef.current.allowTouchInk })) return;
+    if (e.pointerType === 'pen') emitPen(true);
     e.preventDefault();
     e.stopPropagation();
     try {
@@ -926,6 +1174,11 @@ export function EditorCanvas(props: EditorCanvasProps) {
   };
 
   const endAxisDrag = (kind: 'col' | 'row', e: React.PointerEvent<HTMLDivElement>) => {
+    const own = ownershipRef.current;
+    if (own.hasActive && !own.owns(e)) return;
+    const wasPen = own.activePointerType === 'pen';
+    own.end(e);
+    if (wasPen) emitPen(false);
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
@@ -1028,12 +1281,13 @@ export function EditorCanvas(props: EditorCanvasProps) {
         <canvas
           ref={canvasRef}
           data-editor-canvas
-          className="block touch-none rounded-xl select-none"
+          className="block touch-none rounded-xl select-none [-webkit-touch-callout:none]"
           style={{ cursor }}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={finishPointer}
           onPointerCancel={handlePointerCancel}
+          onLostPointerCapture={handleLostPointerCapture}
           onPointerLeave={() => {
             if (!strokeRef.current && !draftRef.current && !moveRef.current && !selDraftRef.current) setHoverCell(null);
           }}
@@ -1051,4 +1305,4 @@ export function EditorCanvas(props: EditorCanvasProps) {
       {cornerButton('br', false)}
     </div>
   );
-}
+});

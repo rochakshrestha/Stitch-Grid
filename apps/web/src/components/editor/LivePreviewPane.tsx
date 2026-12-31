@@ -5,7 +5,7 @@ import { cn } from '@/lib/utils';
 import { useKnitPreviewOptions } from '@/lib/knitOptions';
 import { KNIT_PLACEMENT_OPTIONS, YARN_STYLE_LABELS, YARN_SWATCHES, type YarnStyle } from '@/lib/knitTile';
 import { KnitwearStage } from './KnitwearStage';
-import type { Garment } from './KnitwearSvg';
+import { GARMENT_OPTIONS, type Garment } from './KnitwearSvg';
 
 interface LivePreviewPaneProps {
   doc: ChartRecord;
@@ -44,19 +44,19 @@ export function LivePreviewPane({ doc, garment, onGarmentChange, onExpand, onHid
       </div>
 
       <div className="border-b border-line bg-cream/60 px-3 py-2">
-        <div className="flex rounded-lg bg-paper p-0.5" role="group" aria-label="Preview garment">
-          {(['sweater', 'beanie'] as const).map((g) => (
+        <div className="grid grid-cols-2 gap-0.5 rounded-lg bg-paper p-0.5" role="group" aria-label="Preview garment">
+          {GARMENT_OPTIONS.map(({ id: g, label }) => (
             <button
               key={g}
               type="button"
               onClick={() => onGarmentChange(g)}
               aria-pressed={garment === g}
               className={cn(
-                'flex-1 touch-manipulation rounded-md px-2 py-1.5 text-[11px] font-semibold capitalize transition active:scale-[0.98] cursor-pointer xl:py-1',
+                'touch-manipulation rounded-md px-2 py-1.5 text-[11px] font-semibold transition active:scale-[0.98] cursor-pointer xl:py-1',
                 garment === g ? 'bg-ink text-cream shadow-[0_1.5px_0_#0a1517]' : 'text-ink-soft hover:text-ink',
               )}
             >
-              {g}
+              {label}
             </button>
           ))}
         </div>

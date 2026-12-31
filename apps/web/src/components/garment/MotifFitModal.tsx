@@ -22,6 +22,7 @@ interface MotifFitModalProps {
 function garmentDisplayName(mode: StudioGarmentMode): string {
   if (mode === 'beanie') return 'Beanie';
   if (mode === 'sweater') return 'Sweater';
+  if (mode === 'cardigan') return 'Cardigan';
   if (mode === 'mittens') return 'Mittens';
   return 'Free size';
 }

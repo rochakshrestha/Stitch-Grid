@@ -1,19 +1,22 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
   Info,
   Maximize2,
+  Minus,
+  Plus,
   Sparkles,
 } from 'lucide-react';
-import type { ChartRecord, GarmentLayoutState } from '@stitchgrid/core';
+import { resolveCardiganButtons, resolveGarmentMeasurements, resolveSleeveSize, type ChartRecord, type GarmentLayoutState } from '@stitchgrid/core';
 import { KnitwearStage } from '@/components/editor/KnitwearStage';
 import { GarmentLivePreviewModal } from '@/components/garment/GarmentLivePreviewModal';
 import { GarmentAiFitPanel } from '@/components/garment/GarmentAiFitPanel';
 import { getTubeDimensions, isBackViewShift, normalizeBorShift } from '@/components/garment/WrapTubeDiagram';
 import { SmoothCollapse } from '@/components/SmoothCollapse';
 import {
+  CARDIGAN_CONSTRUCTION_OPTIONS,
   SWEATER_CONSTRUCTION_OPTIONS,
   type ComposedGarmentResult,
   type GarmentWarning,
@@ -161,7 +164,7 @@ export function GarmentRightRail({
   beaniePom = null,
   width = 320,
 }: GarmentRightRailProps) {
-  const [openPreview, setOpenPreview] = useState(false);
+  const [openPreview, setOpenPreview] = useState(true);
   const [openAiFit, setOpenAiFit] = useState(false);
   const [openChecks, setOpenChecks] = useState(false);
   const [openYarn, setOpenYarn] = useState(false);
@@ -172,13 +175,25 @@ export function GarmentRightRail({
   const activeLayout = previewLayout ?? layout;
   const debouncedDoc = useDebouncedValue(displayComposed.doc, 180);
   const debouncedRibRows = useDebouncedValue(activeLayout.rib.rows, 180);
+  const debouncedCuffRibRows = useDebouncedValue(activeLayout.rib.cuffRows, 180);
+  const debouncedNeckRibRows = useDebouncedValue(activeLayout.rib.neckRows, 180);
   const debouncedRibType = useDebouncedValue(activeLayout.rib.type, 180);
   const debouncedBaseYarn = useDebouncedValue(activeLayout.baseYarnHex, 180);
+  const debouncedPartColors = useDebouncedValue(activeLayout.partColors, 180);
   const debouncedBrimColor = useDebouncedValue(brimColor, 180);
   const debouncedMittenOptions = useDebouncedValue(mittenOptions, 180);
   const debouncedWidthCm = useDebouncedValue(displayComposed.grid.actualWidthCm, 180);
   const debouncedHeightCm = useDebouncedValue(displayComposed.grid.actualHeightCm, 180);
   const debouncedBorShiftCols = useDebouncedValue(activeLayout.wrapX ? activeLayout.borShiftCols : 0, 180);
+  const resolvedMeasurements = useMemo(() => resolveGarmentMeasurements(activeLayout), [activeLayout]);
+  const resolvedCardiganButtons = useMemo(
+    () => (activeLayout.garment === 'cardigan' ? resolveCardiganButtons(activeLayout) : null),
+    [activeLayout],
+  );
+  const resolvedSleeveSize = useMemo(() => resolveSleeveSize(activeLayout), [activeLayout]);
+  const debouncedMeasurements = useDebouncedValue(resolvedMeasurements, 180);
+  const debouncedCardiganButtons = useDebouncedValue(resolvedCardiganButtons, 180);
+  const debouncedSleeveSize = useDebouncedValue(resolvedSleeveSize, 180);
 
   const { warnings, grid, maxFloat } = composed;
   const warnCount = warnings.filter((w) => w.severity === 'warn').length;
@@ -188,9 +203,14 @@ export function GarmentRightRail({
   const isBackFocused = layout.wrapX && isBackViewShift(normShift, fullCols);
 
   const previewMeta = (() => {
+    const sleeveTag = (garmentMode === 'sweater' || garmentMode === 'cardigan') && layout.sleeveStyle === 'sleeveless'
+      ? ' · Sleeveless'
+      : '';
     const base =
       garmentMode === 'sweater'
-        ? `Sweater · ${SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop'}`
+        ? `Sweater · ${SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop'}${sleeveTag}`
+        : garmentMode === 'cardigan'
+          ? `Cardigan · ${CARDIGAN_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.cardigan.construction)?.shortLabel ?? 'Button'}${sleeveTag}`
         : garmentMode === 'beanie'
           ? `Beanie · ${BEANIE_CONSTRUCTION_OPTIONS.find((o) => o.id === beanieConstruction)?.shortLabel ?? 'Cuffed'}`
           : garmentMode === 'mittens'
@@ -239,13 +259,21 @@ export function GarmentRightRail({
               quality="live"
               baseYarn={debouncedBaseYarn}
               placement="exact"
-              construction={activeLayout.sweater.construction}
+              construction={garmentMode === 'cardigan' ? activeLayout.cardigan.construction : activeLayout.sweater.construction}
+              sleeveStyle={activeLayout.sleeveStyle}
+              measurements={debouncedMeasurements}
+              cardiganButtons={debouncedCardiganButtons}
+              sleeveSize={debouncedSleeveSize}
+              wrapX={activeLayout.wrapX}
               beanieConstruction={beanieConstruction}
               mittenConstruction={mittenConstruction}
               mittenOptions={debouncedMittenOptions}
               ribType={debouncedRibType}
               ribRows={debouncedRibRows}
+              cuffRibRows={debouncedCuffRibRows}
+              neckRibRows={debouncedNeckRibRows}
               brimColor={debouncedBrimColor}
+              partColors={debouncedPartColors}
               showPom={beaniePom}
               borShiftCols={debouncedBorShiftCols}
               viewSide={isBackFocused ? 'back' : 'front'}
@@ -385,6 +413,40 @@ export function GarmentRightRail({
               <div>
                 <div className="text-[#667085]">Colors</div>
                 <div className="font-semibold text-[#161e24]">{composed.doc.palette.length}</div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-[#e4e7ec] bg-white px-2.5 py-2">
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-[#161e24]">Float warning</div>
+                <div className="text-[10px] leading-snug text-[#667085]">
+                  Flag colorwork floats longer than this in checks and printed instructions.
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-0.5 rounded-md border border-[#dce1e8] bg-white p-0.5">
+                <button
+                  type="button"
+                  onClick={() => onPatchLayout({ floatThreshold: Math.max(3, layout.floatThreshold - 1) })}
+                  disabled={layout.floatThreshold <= 3}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded text-[#667085] transition hover:bg-[#f2f4f7] hover:text-[#161e24] disabled:cursor-not-allowed disabled:opacity-35"
+                  aria-label="Decrease float warning threshold"
+                  title="Decrease float warning threshold"
+                >
+                  <Minus className="h-3 w-3" />
+                </button>
+                <span className="w-10 text-center text-[11px] font-semibold text-[#161e24] tabular-nums">
+                  {layout.floatThreshold} st
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onPatchLayout({ floatThreshold: Math.min(15, layout.floatThreshold + 1) })}
+                  disabled={layout.floatThreshold >= 15}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded text-[#667085] transition hover:bg-[#f2f4f7] hover:text-[#161e24] disabled:cursor-not-allowed disabled:opacity-35"
+                  aria-label="Increase float warning threshold"
+                  title="Increase float warning threshold"
+                >
+                  <Plus className="h-3 w-3" />
+                </button>
               </div>
             </div>
 

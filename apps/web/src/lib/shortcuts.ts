@@ -120,7 +120,7 @@ export const garmentShortcutGroups: ShortcutGroup[] = [
   {
     title: 'Garment & panels',
     items: [
-      { label: 'Switch to Beanie / Sweater / Mittens / Free', keys: ['1', '2', '3', '4'] },
+      { label: 'Switch to Beanie / Sweater / Cardigan / Mittens / Free', keys: ['1', '2', '3', '4', '5'] },
       { label: 'Toggle setup & motifs panel', keys: ['M'] },
       { label: 'Toggle preview & checks panel', keys: ['P'] },
       { label: 'Show this shortcuts panel', keys: ['?', 'Mod+/'] },

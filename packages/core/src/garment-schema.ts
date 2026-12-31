@@ -14,11 +14,14 @@ export type GarmentValidationResult =
   | { ok: true; state: GarmentLayoutState; warnings: string[] }
   | { ok: false; errors: SchemaValidationIssue[] };
 
-const VALID_GARMENTS = ['beanie', 'sweater', 'mittens', 'free'] as const;
+const VALID_GARMENTS = ['beanie', 'sweater', 'cardigan', 'mittens', 'free'] as const;
 const VALID_YARN_STYLES = ['merino', 'chunky', 'mohair'] as const;
 const VALID_ZONES = ['custom', 'center', 'yoke', 'hem', 'band', 'pocket'] as const;
 const VALID_RIBS = ['1x1', '2x2', '3x2'] as const;
 const VALID_CONSTRUCTIONS = ['drop', 'raglan', 'set-in', 'yoke'] as const;
+const VALID_CARDIGAN_CONSTRUCTIONS = ['drop', 'v-neck', 'raglan', 'yoke'] as const;
+const VALID_SLEEVE_STYLES = ['sleeves', 'sleeveless'] as const;
+const VALID_PANELS = ['body', 'sleeves'] as const;
 const HEX_RE = /^#[0-9a-f]{6}$/i;
 
 /**
@@ -87,7 +90,9 @@ export const GARMENT_LAYOUT_JSON_SCHEMA = {
       description: 'Bottom ribbing brim/hem specification.',
       properties: {
         type: { type: 'string', enum: [...VALID_RIBS], default: '2x2' },
-        rows: { type: 'integer', minimum: 0, maximum: 60, default: 10 },
+        rows: { type: 'integer', minimum: 0, maximum: 60, default: 10, description: 'Primary/bottom rib rows (hem, brim, cuff or custom rib).' },
+        cuffRows: { type: 'integer', minimum: 0, maximum: 60, default: 0, description: 'Sweater/cardigan cuff rib rows.' },
+        neckRows: { type: 'integer', minimum: 0, maximum: 60, default: 0, description: 'Sweater/cardigan neckband rib rows.' },
       },
     },
     beanie: {
@@ -106,6 +111,68 @@ export const GARMENT_LAYOUT_JSON_SCHEMA = {
         showSeamGuides: { type: 'boolean', default: true },
         neckWidthRatio: { type: 'number', minimum: 0.15, maximum: 0.6, default: 0.34 },
         armholeDropRatio: { type: 'number', minimum: 0.15, maximum: 0.55, default: 0.34 },
+      },
+    },
+    cardigan: {
+      type: 'object',
+      description: 'Cardigan shaping guide options.',
+      properties: {
+        construction: { type: 'string', enum: [...VALID_CARDIGAN_CONSTRUCTIONS], default: 'drop' },
+        showSeamGuides: { type: 'boolean', default: true },
+        neckWidthRatio: { type: 'number', minimum: 0.15, maximum: 0.6, default: 0.34 },
+        armholeDropRatio: { type: 'number', minimum: 0.15, maximum: 0.55, default: 0.34 },
+      },
+    },
+    sleeveStyle: {
+      type: 'string',
+      enum: [...VALID_SLEEVE_STYLES],
+      default: 'sleeves',
+      description: 'Sweater/cardigan sleeve option. "sleeveless" hides the sleeve canvas and omits sleeve instructions.',
+    },
+    sleeveSize: {
+      type: 'object',
+      description: 'Optional sweater/cardigan flat sleeve panel dimensions in cm. null derives from targetSize.',
+      properties: {
+        lengthCm: { type: ['number', 'null'], minimum: 5, maximum: 200, default: null },
+        widthCm: { type: ['number', 'null'], minimum: 5, maximum: 200, default: null },
+      },
+    },
+    measurements: {
+      type: 'object',
+      description: 'Optional sweater/cardigan fine measurements in cm. null derives auto defaults from body, gauge, rib and construction.',
+      properties: {
+        waistCm: { type: ['number', 'null'], minimum: 0, maximum: 200, default: null },
+        bottomWidthCm: { type: ['number', 'null'], minimum: 0, maximum: 200, default: null },
+        shoulderFullWidthCm: { type: ['number', 'null'], minimum: 0, maximum: 200, default: null },
+        shoulderSeamCm: { type: ['number', 'null'], minimum: 0, maximum: 200, default: null },
+        cuffWidthCm: { type: ['number', 'null'], minimum: 0, maximum: 200, default: null },
+        cuffHeightCm: { type: ['number', 'null'], minimum: 0, maximum: 200, default: null },
+        armholeCm: { type: ['number', 'null'], minimum: 0, maximum: 200, default: null },
+        neckSizeCm: { type: ['number', 'null'], minimum: 0, maximum: 200, default: null },
+        frontDropCm: { type: ['number', 'null'], minimum: 0, maximum: 200, default: null },
+        backDropCm: { type: ['number', 'null'], minimum: 0, maximum: 200, default: null },
+        shoulderDropCm: { type: ['number', 'null'], minimum: 0, maximum: 200, default: null },
+        centerBackLengthCm: { type: ['number', 'null'], minimum: 0, maximum: 200, default: null },
+      },
+    },
+    cardiganButtons: {
+      type: 'object',
+      description: 'Optional cardigan button & placket settings in cm. null derives auto defaults.',
+      properties: {
+        buttonholeSizeCm: { type: ['number', 'null'], minimum: 0, maximum: 200, default: null },
+        buttonGapCm: { type: ['number', 'null'], minimum: 0, maximum: 200, default: null },
+        buttonStartCm: { type: ['number', 'null'], minimum: 0, maximum: 200, default: null },
+        placketWidthCm: { type: ['number', 'null'], minimum: 0, maximum: 200, default: null },
+        placketLengthCm: { type: ['number', 'null'], minimum: 0, maximum: 200, default: null },
+      },
+    },
+    partColors: {
+      type: 'object',
+      description: 'Separate trim/rib colors. Set any part to null to match base yarn.',
+      properties: {
+        hem: { type: ['string', 'null'], pattern: '^#[0-9a-fA-F]{6}$', default: null },
+        cuff: { type: ['string', 'null'], pattern: '^#[0-9a-fA-F]{6}$', default: null },
+        neck: { type: ['string', 'null'], pattern: '^#[0-9a-fA-F]{6}$', default: null },
       },
     },
     floatThreshold: {
@@ -191,6 +258,12 @@ export const GARMENT_LAYOUT_JSON_SCHEMA = {
             description: 'Non-destructive per-motif color overrides: source lowercase #rrggbb -> target #rrggbb or "transparent".',
             additionalProperties: { type: 'string' },
           },
+          panel: {
+            type: 'string',
+            enum: [...VALID_PANELS],
+            default: 'body',
+            description: 'Sweater/cardigan canvas panel this motif belongs to.',
+          },
         },
       },
     },
@@ -209,9 +282,34 @@ export const GARMENT_LAYOUT_EXAMPLES: Record<'beanie' | 'sweater' | 'mittens', G
     gauge: { ...DEFAULT_GARMENT_GAUGE },
     targetSize: { widthCm: 54, heightCm: 22 },
     gridOverrides: { cols: 108, rows: 57 },
-    rib: { type: '2x2', rows: 10 },
+    rib: { type: '2x2', rows: 10, cuffRows: 0, neckRows: 0 },
     beanie: { crownWedges: 8, showCrownZone: true },
     sweater: { construction: 'drop', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
+    cardigan: { construction: 'drop', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
+    sleeveStyle: 'sleeves',
+    sleeveSize: { lengthCm: null, widthCm: null },
+    measurements: {
+      waistCm: null,
+      bottomWidthCm: null,
+      shoulderFullWidthCm: null,
+      shoulderSeamCm: null,
+      cuffWidthCm: null,
+      cuffHeightCm: null,
+      armholeCm: null,
+      neckSizeCm: null,
+      frontDropCm: null,
+      backDropCm: null,
+      shoulderDropCm: null,
+      centerBackLengthCm: null,
+    },
+    cardiganButtons: {
+      buttonholeSizeCm: null,
+      buttonGapCm: null,
+      buttonStartCm: null,
+      placketWidthCm: null,
+      placketLengthCm: null,
+    },
+    partColors: { hem: null, cuff: null, neck: null },
     floatThreshold: 5,
     wrapX: true,
     borShiftCols: 0,
@@ -247,9 +345,34 @@ export const GARMENT_LAYOUT_EXAMPLES: Record<'beanie' | 'sweater' | 'mittens', G
     gauge: { swatchWidthCm: 10, swatchHeightCm: 10, stitches: 22, rows: 28, yarn: 'DK wool' },
     targetSize: { widthCm: 52, heightCm: 62 },
     gridOverrides: { cols: null, rows: null },
-    rib: { type: '1x1', rows: 12 },
+    rib: { type: '1x1', rows: 12, cuffRows: 10, neckRows: 4 },
     beanie: { crownWedges: 8, showCrownZone: true },
     sweater: { construction: 'yoke', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
+    cardigan: { construction: 'v-neck', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
+    sleeveStyle: 'sleeves',
+    sleeveSize: { lengthCm: null, widthCm: null },
+    measurements: {
+      waistCm: null,
+      bottomWidthCm: null,
+      shoulderFullWidthCm: null,
+      shoulderSeamCm: null,
+      cuffWidthCm: null,
+      cuffHeightCm: null,
+      armholeCm: null,
+      neckSizeCm: null,
+      frontDropCm: null,
+      backDropCm: null,
+      shoulderDropCm: null,
+      centerBackLengthCm: null,
+    },
+    cardiganButtons: {
+      buttonholeSizeCm: null,
+      buttonGapCm: null,
+      buttonStartCm: null,
+      placketWidthCm: null,
+      placketLengthCm: null,
+    },
+    partColors: { hem: '#28364b', cuff: '#f1e7d6', neck: '#f1e7d6' },
     floatThreshold: 5,
     wrapX: false,
     borShiftCols: 0,
@@ -285,9 +408,34 @@ export const GARMENT_LAYOUT_EXAMPLES: Record<'beanie' | 'sweater' | 'mittens', G
     gauge: { swatchWidthCm: 10, swatchHeightCm: 10, stitches: 24, rows: 30, yarn: 'Sport wool' },
     targetSize: { widthCm: 21, heightCm: 21 },
     gridOverrides: { cols: null, rows: null },
-    rib: { type: '1x1', rows: 8 },
+    rib: { type: '1x1', rows: 8, cuffRows: 8, neckRows: 0 },
     beanie: { crownWedges: 8, showCrownZone: true },
     sweater: { construction: 'drop', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
+    cardigan: { construction: 'drop', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
+    sleeveStyle: 'sleeves',
+    sleeveSize: { lengthCm: null, widthCm: null },
+    measurements: {
+      waistCm: null,
+      bottomWidthCm: null,
+      shoulderFullWidthCm: null,
+      shoulderSeamCm: null,
+      cuffWidthCm: null,
+      cuffHeightCm: null,
+      armholeCm: null,
+      neckSizeCm: null,
+      frontDropCm: null,
+      backDropCm: null,
+      shoulderDropCm: null,
+      centerBackLengthCm: null,
+    },
+    cardiganButtons: {
+      buttonholeSizeCm: null,
+      buttonGapCm: null,
+      buttonStartCm: null,
+      placketWidthCm: null,
+      placketLengthCm: null,
+    },
+    partColors: { hem: null, cuff: null, neck: null },
     floatThreshold: 5,
     wrapX: true,
     borShiftCols: 0,
@@ -309,6 +457,12 @@ const KNOWN_TOP_KEYS = new Set([
   'rib',
   'beanie',
   'sweater',
+  'cardigan',
+  'sleeveStyle',
+  'sleeveSize',
+  'measurements',
+  'cardiganButtons',
+  'partColors',
   'floatThreshold',
   'wrapX',
   'borShiftCols',
@@ -353,7 +507,7 @@ export function validateGarmentLayoutStrict(input: unknown): GarmentValidationRe
       field: 'garment',
       message: `Invalid garment type "${String(raw.garment)}".`,
       allowed: [...VALID_GARMENTS],
-      hint: 'Use one of: beanie, sweater, mittens, free.',
+      hint: 'Use one of: beanie, sweater, cardigan, mittens, free.',
     });
   }
 
@@ -422,6 +576,14 @@ export function validateGarmentLayoutStrict(input: unknown): GarmentValidationRe
       if (rib.rows !== undefined && (typeof rib.rows !== 'number' || !Number.isInteger(rib.rows) || rib.rows < 0 || rib.rows > 60)) {
         errors.push({ field: 'rib.rows', message: 'rib.rows must be an integer between 0 and 60.' });
       }
+      for (const partKey of ['cuffRows', 'neckRows'] as const) {
+        if (
+          rib[partKey] !== undefined &&
+          (typeof rib[partKey] !== 'number' || !Number.isInteger(rib[partKey]) || rib[partKey] < 0 || rib[partKey] > 60)
+        ) {
+          errors.push({ field: `rib.${partKey}`, message: `rib.${partKey} must be an integer between 0 and 60.` });
+        }
+      }
     }
   }
 
@@ -455,6 +617,110 @@ export function validateGarmentLayoutStrict(input: unknown): GarmentValidationRe
       (typeof s.armholeDropRatio !== 'number' || !Number.isFinite(s.armholeDropRatio) || s.armholeDropRatio < 0.15 || s.armholeDropRatio > 0.55)
     ) {
       errors.push({ field: 'sweater.armholeDropRatio', message: 'sweater.armholeDropRatio must be between 0.15 and 0.55.' });
+    }
+  }
+
+  if (raw.cardigan !== undefined && raw.cardigan && typeof raw.cardigan === 'object' && !Array.isArray(raw.cardigan)) {
+    const c = raw.cardigan as Record<string, unknown>;
+    if (c.construction !== undefined && !(VALID_CARDIGAN_CONSTRUCTIONS as readonly string[]).includes(String(c.construction))) {
+      errors.push({
+        field: 'cardigan.construction',
+        message: `Invalid cardigan construction "${String(c.construction)}".`,
+        allowed: [...VALID_CARDIGAN_CONSTRUCTIONS],
+      });
+    }
+    if (
+      c.neckWidthRatio !== undefined &&
+      (typeof c.neckWidthRatio !== 'number' || !Number.isFinite(c.neckWidthRatio) || c.neckWidthRatio < 0.15 || c.neckWidthRatio > 0.6)
+    ) {
+      errors.push({ field: 'cardigan.neckWidthRatio', message: 'cardigan.neckWidthRatio must be between 0.15 and 0.6.' });
+    }
+    if (
+      c.armholeDropRatio !== undefined &&
+      (typeof c.armholeDropRatio !== 'number' || !Number.isFinite(c.armholeDropRatio) || c.armholeDropRatio < 0.15 || c.armholeDropRatio > 0.55)
+    ) {
+      errors.push({ field: 'cardigan.armholeDropRatio', message: 'cardigan.armholeDropRatio must be between 0.15 and 0.55.' });
+    }
+  }
+
+  if (raw.sleeveStyle !== undefined && !(VALID_SLEEVE_STYLES as readonly string[]).includes(String(raw.sleeveStyle))) {
+    errors.push({
+      field: 'sleeveStyle',
+      message: `Invalid sleeve style "${String(raw.sleeveStyle)}".`,
+      allowed: [...VALID_SLEEVE_STYLES],
+    });
+  }
+
+  if (raw.sleeveSize !== undefined) {
+    if (!raw.sleeveSize || typeof raw.sleeveSize !== 'object' || Array.isArray(raw.sleeveSize)) {
+      errors.push({ field: 'sleeveSize', message: 'sleeveSize must be an object { lengthCm, widthCm }.' });
+    } else {
+      const ss = raw.sleeveSize as Record<string, unknown>;
+      for (const k of ['lengthCm', 'widthCm'] as const) {
+        const v = ss[k];
+        if (v === undefined || v === null) continue;
+        if (typeof v !== 'number' || !Number.isFinite(v) || v < 5 || v > 200) {
+          errors.push({ field: `sleeveSize.${k}`, message: `sleeveSize.${k} must be null or a number between 5 and 200 cm.` });
+        }
+      }
+    }
+  }
+
+  if (raw.measurements !== undefined) {
+    if (!raw.measurements || typeof raw.measurements !== 'object' || Array.isArray(raw.measurements)) {
+      errors.push({ field: 'measurements', message: 'measurements must be an object of cm values or null.' });
+    } else {
+      const m = raw.measurements as Record<string, unknown>;
+      const keys = [
+        'waistCm',
+        'bottomWidthCm',
+        'shoulderFullWidthCm',
+        'shoulderSeamCm',
+        'cuffWidthCm',
+        'cuffHeightCm',
+        'armholeCm',
+        'neckSizeCm',
+        'frontDropCm',
+        'backDropCm',
+        'shoulderDropCm',
+        'centerBackLengthCm',
+      ];
+      for (const k of keys) {
+        if (m[k] === undefined || m[k] === null) continue;
+        if (typeof m[k] !== 'number' || !Number.isFinite(m[k] as number) || (m[k] as number) < 0 || (m[k] as number) > 200) {
+          errors.push({ field: `measurements.${k}`, message: `measurements.${k} must be null or a number between 0 and 200 cm.` });
+        }
+      }
+    }
+  }
+
+  if (raw.cardiganButtons !== undefined) {
+    if (!raw.cardiganButtons || typeof raw.cardiganButtons !== 'object' || Array.isArray(raw.cardiganButtons)) {
+      errors.push({ field: 'cardiganButtons', message: 'cardiganButtons must be an object of cm values or null.' });
+    } else {
+      const c = raw.cardiganButtons as Record<string, unknown>;
+      const keys = ['buttonholeSizeCm', 'buttonGapCm', 'buttonStartCm', 'placketWidthCm', 'placketLengthCm'];
+      for (const k of keys) {
+        if (c[k] === undefined || c[k] === null) continue;
+        if (typeof c[k] !== 'number' || !Number.isFinite(c[k] as number) || (c[k] as number) < 0 || (c[k] as number) > 200) {
+          errors.push({ field: `cardiganButtons.${k}`, message: `cardiganButtons.${k} must be null or a number between 0 and 200 cm.` });
+        }
+      }
+    }
+  }
+
+  if (raw.partColors !== undefined) {
+    if (!raw.partColors || typeof raw.partColors !== 'object' || Array.isArray(raw.partColors)) {
+      errors.push({ field: 'partColors', message: 'partColors must be an object { hem, cuff, neck }.' });
+    } else {
+      const pc = raw.partColors as Record<string, unknown>;
+      for (const key of ['hem', 'cuff', 'neck'] as const) {
+        const v = pc[key];
+        if (v === undefined || v === null) continue;
+        if (typeof v !== 'string' || !HEX_RE.test(v.trim())) {
+          errors.push({ field: `partColors.${key}`, message: `partColors.${key} must be a 6-digit hex color or null.` });
+        }
+      }
     }
   }
 
@@ -524,6 +790,13 @@ export function validateGarmentLayoutStrict(input: unknown): GarmentValidationRe
         }
         if (m.gapCols !== undefined && (typeof m.gapCols !== 'number' || !Number.isInteger(m.gapCols) || m.gapCols < 0 || m.gapCols > 100)) {
           errors.push({ field: `motifs[${i}].gapCols`, message: 'gapCols must be an integer 0..100.' });
+        }
+        if (m.panel !== undefined && !(VALID_PANELS as readonly string[]).includes(String(m.panel))) {
+          errors.push({
+            field: `motifs[${i}].panel`,
+            message: `Invalid panel "${String(m.panel)}".`,
+            allowed: [...VALID_PANELS],
+          });
         }
         if (m.colorMap !== undefined && m.colorMap && typeof m.colorMap === 'object' && !Array.isArray(m.colorMap)) {
           for (const [k, v] of Object.entries(m.colorMap as Record<string, unknown>)) {

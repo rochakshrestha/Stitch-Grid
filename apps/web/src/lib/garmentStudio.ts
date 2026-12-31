@@ -9,6 +9,8 @@ import {
   nearestMultiple,
   planPanelGrid,
   ribStitchMultiple,
+  resolveSleeveSize,
+  resolveSweaterSeamMetrics,
   scaleMotifCells,
   type ChartRecord,
   type GarmentLayoutState,
@@ -17,6 +19,9 @@ import {
   type GarmentStripeBand,
   type GarmentType,
   type MotifPlacementInput,
+  type CardiganConstruction,
+  type GarmentPartColors,
+  type GarmentSleeveStyle,
   type PaletteColor,
   type SweaterConstruction,
 } from '@stitchgrid/core';
@@ -58,8 +63,95 @@ export const SWEATER_SIZE_PRESETS: GarmentSizePreset[] = [
   { id: 'xxl', label: 'XXL', widthCm: 64, heightCm: 69, note: 'Front/back panel' },
 ];
 
+export const CARDIGAN_CONSTRUCTION_OPTIONS: Array<{
+  id: CardiganConstruction;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  { id: 'drop', label: 'Open button-front (drop shoulder)', shortLabel: 'Button', description: 'Open front with button band & dropped shoulders' },
+  { id: 'v-neck', label: 'V-neck cardigan', shortLabel: 'V-neck', description: 'Deep open V-neck front with gentle armhole shaping' },
+  { id: 'raglan', label: 'Raglan cardigan', shortLabel: 'Raglan', description: 'Diagonal raglan decrease lines from underarm to neck' },
+  { id: 'yoke', label: 'Circular yoke cardigan', shortLabel: 'Yoke', description: 'Banded yoke decreases across open cardigan front' },
+];
+
+export const SLEEVE_STYLE_OPTIONS: Array<{
+  id: GarmentSleeveStyle;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  {
+    id: 'sleeves',
+    label: 'With sleeves',
+    shortLabel: 'Sleeves',
+    description: 'Adds separate sleeve panels, cuff ribbing, and sleeve size controls',
+  },
+  {
+    id: 'sleeveless',
+    label: 'Sleeveless',
+    shortLabel: 'Sleeveless',
+    description: 'Vest / tank body with finished armholes and no sleeve panels',
+  },
+];
+
+export function isTailoredTopGarment(garment: string): boolean {
+  return garment === 'sweater' || garment === 'cardigan';
+}
+
+export function isSleevelessTop(layout: Pick<GarmentLayoutState, 'garment' | 'sleeveStyle'>): boolean {
+  return isTailoredTopGarment(layout.garment) && layout.sleeveStyle === 'sleeveless';
+}
+
+export function hasTopSleeves(layout: Pick<GarmentLayoutState, 'garment' | 'sleeveStyle'>): boolean {
+  return isTailoredTopGarment(layout.garment) && layout.sleeveStyle !== 'sleeveless';
+}
+
+/** Derived sleeve panel size for sweater/cardigan (flat sleeve piece, worked twice).
+ *  The canvas is laid out horizontally like a real sleeve: length from cuff to armhole across
+ *  the width axis, and sleeve width/circumference along the height axis. */
+export function getSleeveTargetSize(layout: GarmentLayoutState): { widthCm: number; heightCm: number } {
+  const { lengthCm, widthCm } = resolveSleeveSize(layout);
+  return { widthCm: lengthCm, heightCm: widthCm };
+}
+
+/** Resolved flat sleeve dimensions + planned stitch/row counts for the Size panel readout. */
+export function getSleevePanelInfo(layout: GarmentLayoutState): {
+  lengthCm: number;
+  widthCm: number;
+  cols: number;
+  rows: number;
+  actualLengthCm: number;
+  actualWidthCm: number;
+} {
+  const { lengthCm, widthCm } = resolveSleeveSize(layout);
+  const metrics = gaugeMetrics(layout.gauge);
+  try {
+    const plan = planPanelGrid({ widthCm: lengthCm, heightCm: widthCm }, layout.gauge);
+    return {
+      lengthCm,
+      widthCm,
+      cols: plan.cols,
+      rows: plan.rows,
+      actualLengthCm: plan.actualWidthCm,
+      actualWidthCm: plan.actualHeightCm,
+    };
+  } catch {
+    const cols = Math.max(8, Math.min(200, Math.round(lengthCm * metrics.stitchesPerCm)));
+    const rows = Math.max(8, Math.min(200, Math.round(widthCm * metrics.rowsPerCm)));
+    return {
+      lengthCm,
+      widthCm,
+      cols,
+      rows,
+      actualLengthCm: Math.round(cols * metrics.stitchWidthCm * 100) / 100,
+      actualWidthCm: Math.round(rows * metrics.rowHeightCm * 100) / 100,
+    };
+  }
+}
+
 export interface SweaterSeamGuide {
-  construction: SweaterConstruction;
+  construction: SweaterConstruction | CardiganConstruction;
   neckLeftCol: number;
   neckRightCol: number;
   neckDepthRows: number;
@@ -349,37 +441,10 @@ export function resolveGarmentGrid(layout: GarmentLayoutState): ResolvedGarmentG
       ? crownDecreaseSchedule(cols, layout.beanie.crownWedges)
       : { decreaseRounds: 0, totalRounds: 0 };
 
-  const sweaterGuides: SweaterSeamGuide | null =
-    layout.garment === 'sweater'
-      ? (() => {
-          const construction = layout.sweater.construction ?? 'drop';
-          const armholeBottomRow = Math.max(5, Math.round(rows * layout.sweater.armholeDropRatio));
-          const yokeBottomRow = Math.max(6, Math.round(rows * Math.min(0.45, Math.max(0.24, layout.sweater.armholeDropRatio))));
-          const yokeDecreaseRows = [
-            Math.max(1, Math.round(yokeBottomRow * 0.25)),
-            Math.max(2, Math.round(yokeBottomRow * 0.52)),
-            Math.max(3, Math.round(yokeBottomRow * 0.78)),
-          ].filter((v, idx, arr) => v < yokeBottomRow && arr.indexOf(v) === idx);
-          const armholeInsetCols =
-            construction === 'raglan'
-              ? Math.max(2, Math.round(cols * 0.06))
-              : construction === 'set-in'
-                ? Math.max(3, Math.round(cols * 0.11))
-                : Math.max(2, Math.round(cols * 0.07));
-          return {
-            construction,
-            neckLeftCol: Math.round((cols * (1 - layout.sweater.neckWidthRatio)) / 2),
-            neckRightCol: Math.round((cols * (1 + layout.sweater.neckWidthRatio)) / 2) - 1,
-            neckDepthRows: Math.max(2, Math.round(rows * 0.11)),
-            armholeInsetCols,
-            armholeBottomRow,
-            yokeBottomRow,
-            yokeDecreaseRows,
-            shoulderSlopeRows: Math.max(2, Math.round(rows * 0.05)),
-            armholeCurveCols: armholeInsetCols,
-          };
-        })()
-      : null;
+  const isTop = isTailoredTopGarment(layout.garment);
+  const sweaterGuides: SweaterSeamGuide | null = isTop
+    ? resolveSweaterSeamMetrics(layout, cols, rows)
+    : null;
 
   return {
     cols,
@@ -509,7 +574,7 @@ export function computePresetZone(
     };
   }
   if (zone === 'pocket') {
-    if (layout.garment === 'sweater') {
+    if (isTailoredTopGarment(layout.garment)) {
       return {
         col: Math.round(grid.cols * 0.66 - motif.widthStitches / 2),
         row: Math.round(grid.rows * 0.28 - motif.heightRounds / 2),
@@ -789,7 +854,7 @@ export function composeGarmentStudio(
                 crownCells.push([targetR, cIn]);
               }
               // Sweater neckline / armhole / raglan / set-in / yoke shaping overlap check
-              if (layout.garment === 'sweater' && grid.sweaterGuides) {
+              if ((layout.garment === 'sweater' || layout.garment === 'cardigan') && grid.sweaterGuides) {
                 const zone = isCellInSweaterShapingZone(targetR, cIn, cols, grid.sweaterGuides);
                 if (zone) {
                   seamCells.push([targetR, cIn]);
@@ -954,7 +1019,7 @@ export function composeGarmentStudio(
     } else if (zones.has('yoke')) {
       title = `“${sc.label}” sits in yoke decrease band (${sc.count} st)`;
       detail = 'Colorwork spanning circular yoke decrease rounds can distort unless spaced between decrease rounds.';
-    } else if (zones.has('armhole') && layout.sweater.construction === 'set-in') {
+    } else if (zones.has('armhole') && (layout.garment === 'cardigan' ? layout.cardigan : layout.sweater).construction === 'set-in') {
       title = `“${sc.label}” crosses set-in armhole curve (${sc.count} st)`;
       detail = 'Stitches extend past the curved set-in armhole shaping.';
     } else if (zones.has('shoulder')) {
@@ -1135,6 +1200,11 @@ export function collectGarmentColors(
     if (/^#[0-9a-f]{6}$/.test(h)) seen.add(h);
   };
   add(layout.baseYarnHex);
+  if (layout.partColors) {
+    add(layout.partColors.hem ?? undefined);
+    add(layout.partColors.cuff ?? undefined);
+    add(layout.partColors.neck ?? undefined);
+  }
   for (const s of layout.stripes ?? []) {
     add(s.hex);
   }
@@ -1203,9 +1273,19 @@ export function swapGarmentColor(
     return changed ? { ...m, colorMap: nextMap } : m;
   });
 
+  const prevPartColors: GarmentPartColors = layout.partColors ?? { hem: null, cuff: null, neck: null };
+  const remapPart = (hex: string | null): string | null =>
+    hex && hex.toLowerCase() === from ? to : hex;
+  const nextPartColors: GarmentPartColors = {
+    hem: remapPart(prevPartColors.hem),
+    cuff: remapPart(prevPartColors.cuff),
+    neck: remapPart(prevPartColors.neck),
+  };
+
   return {
     ...layout,
     baseYarnHex: nextBaseYarnHex,
+    partColors: nextPartColors,
     stripes: nextStripes,
     motifs: nextMotifs,
   };

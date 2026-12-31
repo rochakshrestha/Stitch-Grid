@@ -1519,7 +1519,7 @@ export function createMcpServer(client?: McpApiClient): McpServer {
       description: 'Create a standalone Garment Studio project (beanie, sweater, mittens or free panel) from defaults, from an existing chart id, or from a validated state object.',
       inputSchema: {
         title: z.string().optional(),
-        garment: z.enum(['beanie', 'sweater', 'mittens', 'free']).optional(),
+        garment: z.enum(['beanie', 'sweater', 'cardigan', 'mittens', 'free']).optional(),
         from_chart_id: z.string().optional().describe('Optional source chart id to seed gauge/layout'),
         state: z.record(z.string(), z.unknown()).optional().describe('Optional GarmentLayoutState (see get_garment_schema)'),
         strict: z.boolean().optional().describe('Default true: reject invalid fields with machine-readable errors'),
@@ -1626,7 +1626,7 @@ export function createMcpServer(client?: McpApiClient): McpServer {
         'Run the deterministic garment fit solver (pure math, zero LLM calls, reproducible with seed). Computes motif slots, aspect-preserving scales, repeat counts, and rib-multiple snapping. Optionally saves the result as a new garment when save=true.',
       inputSchema: {
         title: z.string().optional(),
-        garment: z.enum(['beanie', 'sweater', 'mittens', 'free']).optional(),
+        garment: z.enum(['beanie', 'sweater', 'cardigan', 'mittens', 'free']).optional(),
         size: z.union([z.string(), z.object({ widthCm: z.number(), heightCm: z.number() })]).optional(),
         gauge: GAUGE_SCHEMA.optional(),
         strategy: z.enum(['auto', 'center', 'yoke', 'hem', 'band', 'pocket']).optional(),

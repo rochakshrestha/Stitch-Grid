@@ -2376,7 +2376,7 @@ export function createApi(opts: ApiOptions = {}) {
             db,
             {
               title: body.title,
-              garment: body.garment as 'beanie' | 'sweater' | 'mittens' | 'free' | undefined,
+              garment: body.garment as 'beanie' | 'sweater' | 'cardigan' | 'mittens' | 'free' | undefined,
               state: body.state,
               fromChartId: body.fromChartId,
               strict: body.strict === true || parseBool(query.strict, false),
@@ -2396,7 +2396,7 @@ export function createApi(opts: ApiOptions = {}) {
         }),
         body: t.Object({
           title: t.Optional(t.String({ maxLength: 100 })),
-          garment: t.Optional(t.Union([t.Literal('beanie'), t.Literal('sweater'), t.Literal('mittens'), t.Literal('free')])),
+          garment: t.Optional(t.Union([t.Literal('beanie'), t.Literal('sweater'), t.Literal('cardigan'), t.Literal('mittens'), t.Literal('free')])),
           state: t.Optional(t.Any()),
           fromChartId: t.Optional(t.String()),
           strict: t.Optional(t.Boolean()),
@@ -2732,7 +2732,7 @@ export function createApi(opts: ApiOptions = {}) {
       {
         body: t.Object({
           title: t.Optional(t.String()),
-          garment: t.Optional(t.Union([t.Literal('beanie'), t.Literal('sweater'), t.Literal('mittens'), t.Literal('free')])),
+          garment: t.Optional(t.Union([t.Literal('beanie'), t.Literal('sweater'), t.Literal('cardigan'), t.Literal('mittens'), t.Literal('free')])),
           size: t.Optional(t.Any({ description: 'Preset id (e.g. "adult-m", "m") or { widthCm, heightCm }' })),
           gauge: t.Optional(t.Any()),
           layout: t.Optional(t.Any()),
@@ -2740,6 +2740,11 @@ export function createApi(opts: ApiOptions = {}) {
           rib: t.Optional(t.Any()),
           beanie: t.Optional(t.Any()),
           sweater: t.Optional(t.Any()),
+          cardigan: t.Optional(t.Any()),
+          sleeveStyle: t.Optional(t.Union([t.Literal('sleeves'), t.Literal('sleeveless')])),
+          sleeveSize: t.Optional(t.Any()),
+          measurements: t.Optional(t.Any()),
+          cardiganButtons: t.Optional(t.Any()),
           baseYarnHex: t.Optional(t.String()),
           floatThreshold: t.Optional(t.Integer({ minimum: 3, maximum: 15 })),
           wrapX: t.Optional(t.Boolean()),
@@ -3924,9 +3929,13 @@ export function createApi(opts: ApiOptions = {}) {
     const html = () =>
       new Response(Bun.file(indexFile), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' } });
     app.get('/', () => html());
+    app.get('/features', () => html());
+    app.get('/profile', () => html());
     app.get('/garment-fit', () => html());
     app.get('/beanie-design', () => html());
     app.get('/charts/:id', () => html());
+    app.get('/garment/:id', () => html());
+    app.get('/garments/:id', () => html());
     app.get('/make/:id', () => html());
     app.get('/projects/:id', () => html());
     app.get('/favicon.svg', () => new Response(Bun.file(join(webDist, 'favicon.svg')), {

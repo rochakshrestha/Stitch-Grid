@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
+import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -15,32 +16,50 @@ import {
   EyeOff,
   FlipHorizontal2,
   FlipVertical2,
+  LayoutGrid,
   Lock,
   Minus,
+  Move,
+  Palette,
   Pencil,
   Plus,
   RotateCcw,
+  Scaling,
+  Settings2,
+  SlidersHorizontal,
   Trash2,
+  Type,
   Unlock,
   X,
 } from 'lucide-react';
 import {
+  EMPTY_CARDIGAN_BUTTONS,
+  EMPTY_GARMENT_MEASUREMENTS,
   RIB_OPTIONS,
   motifHeightForWidth,
+  resolveCardiganButtons,
+  resolveGarmentMeasurements,
+  type CardiganButtonSettings,
   type ChartRecord,
   type ChartSummary,
   type GarmentLayoutState,
+  type GarmentMeasurements,
   type GarmentMotifItem,
   type GarmentPresetZone,
+  type CardiganConstruction,
+  type GarmentSleeveStyle,
   type GarmentStripeBand,
   type RibType,
   type SweaterConstruction,
 } from '@stitchgrid/core';
 import {
   BEANIE_SIZE_PRESETS,
+  CARDIGAN_CONSTRUCTION_OPTIONS,
+  SLEEVE_STYLE_OPTIONS,
   SWEATER_CONSTRUCTION_OPTIONS,
   SWEATER_SIZE_PRESETS,
   computePresetZone,
+  getSleevePanelInfo,
   makeStripeId,
   type ResolvedGarmentGrid,
 } from '@/lib/garmentStudio';
@@ -119,6 +138,7 @@ interface GarmentLeftRailProps {
   onChangeNeedleSizeMm?: (next: number | null) => void;
   dimBack?: boolean;
   onToggleDimBack?: () => void;
+  activePanel?: 'body' | 'sleeves';
   width?: number;
 }
 
@@ -192,6 +212,48 @@ function AccordionHeading({
         />
       </span>
     </button>
+  );
+}
+
+function SubSection({
+  title,
+  meta,
+  open,
+  onToggle,
+  children,
+}: {
+  title: string;
+  meta?: string;
+  open: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="overflow-hidden rounded-lg border border-[#d6e4e1] bg-white">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className={cn(
+          'flex w-full items-center justify-between gap-2 px-2.5 py-2 text-left transition-colors',
+          open ? 'bg-[#f0f7f6]' : 'bg-white hover:bg-[#f7faf9]',
+        )}
+      >
+        <span className="flex min-w-0 items-baseline gap-2">
+          <span className="text-[11px] font-semibold text-[#161e24] whitespace-nowrap">{title}</span>
+          {meta && (
+            <span className="truncate text-[10px] font-medium text-[#667085] tabular-nums">{meta}</span>
+          )}
+        </span>
+        <ChevronDown
+          className={cn(
+            'h-3 w-3 shrink-0 transition-transform duration-200',
+            open ? 'rotate-180 text-[#22736c]' : 'text-[#98a2b3]',
+          )}
+        />
+      </button>
+      {open && <div className="space-y-2 border-t border-[#e8eeed] px-2.5 pb-2.5 pt-2">{children}</div>}
+    </div>
   );
 }
 
@@ -290,6 +352,7 @@ function NumberInput({
 function modeLabel(mode: StudioGarmentMode): string {
   if (mode === 'beanie') return 'Beanie';
   if (mode === 'sweater') return 'Sweater';
+  if (mode === 'cardigan') return 'Cardigan';
   if (mode === 'mittens') return 'Mittens';
   return 'Free';
 }
@@ -344,23 +407,30 @@ export function GarmentLeftRail({
   onChangeNeedleSizeMm,
   dimBack = true,
   onToggleDimBack,
+  activePanel = 'body',
   width = 344,
 }: GarmentLeftRailProps) {
   const queryClient = useQueryClient();
 
   // All accordions start closed on open (whether opened directly or from Chart Maker)
+  const [openShape, setOpenShape] = useState(false);
   const [openSize, setOpenSize] = useState(false);
-  const [openDetails, setOpenDetails] = useState(false);
+  const [openRib, setOpenRib] = useState(false);
   const [openGauge, setOpenGauge] = useState(false);
   const [openPresets, setOpenPresets] = useState(false);
   const [openMotifs, setOpenMotifs] = useState(false);
+  const [expandedMotifId, setExpandedMotifId] = useState<string | null>(null);
   const [openStripes, setOpenStripes] = useState(false);
+  const [openSleeveSize, setOpenSleeveSize] = useState(false);
+  const [openMeasurements, setOpenMeasurements] = useState(false);
+  const [openCardiganButtons, setOpenCardiganButtons] = useState(false);
 
   const toggleGauge = () => setOpenGauge((v) => { const n = !v; savePanelPrefs({ leftGauge: n }); return n; });
+  const toggleShape = () => setOpenShape((v) => { const n = !v; savePanelPrefs({ leftShape: n }); return n; });
   const toggleSize = () => setOpenSize((v) => { const n = !v; savePanelPrefs({ leftSize: n }); return n; });
-  const toggleDetails = () => setOpenDetails((v) => { const n = !v; savePanelPrefs({ leftDetails: n }); return n; });
+  const toggleRib = () => setOpenRib((v) => { const n = !v; savePanelPrefs({ leftRib: n }); return n; });
   const togglePresets = () => setOpenPresets((v) => { const n = !v; savePanelPrefs({ leftPresets: n }); return n; });
-  const toggleMotifs = () => setOpenMotifs((v) => { const n = !v; savePanelPrefs({ leftMotifs: n }); return n; });
+  const toggleMotifs = () => setOpenMotifs((v) => { const n = !v; if (n) setExpandedMotifId(null); savePanelPrefs({ leftMotifs: n }); return n; });
   const toggleStripes = () => setOpenStripes((v) => { const n = !v; savePanelPrefs({ leftStripes: n }); return n; });
 
   // Background & stripes local form state (1-based row numbers counted from bottom cast-on edge)
@@ -459,7 +529,7 @@ export function GarmentLeftRail({
   const sizePresets =
     garmentMode === 'beanie'
       ? BEANIE_SIZE_PRESETS
-      : garmentMode === 'sweater'
+      : garmentMode === 'sweater' || garmentMode === 'cardigan'
         ? SWEATER_SIZE_PRESETS
         : garmentMode === 'mittens'
           ? MITTEN_SIZE_PRESETS
@@ -598,15 +668,78 @@ export function GarmentLeftRail({
   const normBorShift = normalizeBorShift(layout.borShiftCols, fullCols);
   const wrapPresets = getWrapPresetShifts(fullCols);
 
-  const sizeMetaBase =
-    garmentMode === 'sweater'
-      ? `Sweater · ${SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop'} · ${fullWidthCm}×${grid.actualHeightCm} cm`
-      : garmentMode === 'beanie'
-        ? `Beanie · ${BEANIE_CONSTRUCTION_OPTIONS.find((o) => o.id === beanieConstruction)?.shortLabel ?? 'Cuffed'} · ${fullWidthCm}×${grid.actualHeightCm} cm`
-        : garmentMode === 'mittens'
-          ? `Mittens · ${MITTEN_CONSTRUCTION_OPTIONS.find((o) => o.id === mittenConstruction)?.shortLabel ?? 'Open'} · ${fullWidthCm}×${grid.actualHeightCm} cm`
-          : `${modeLabel(garmentMode)} · ${fullWidthCm}×${grid.actualHeightCm} cm`;
-  const sizeMeta = layout.wrapX ? `${sizeMetaBase} · Round` : sizeMetaBase;
+  const isTailoredTop = garmentMode === 'sweater' || garmentMode === 'cardigan';
+  const hasTopSleeves = isTailoredTop && layout.sleeveStyle !== 'sleeveless';
+  const sleevePanelInfo = hasTopSleeves ? getSleevePanelInfo(layout) : null;
+  const sleeveSizeState = layout.sleeveSize ?? { lengthCm: null, widthCm: null };
+  const hasCustomSleeveSize = sleeveSizeState.lengthCm !== null || sleeveSizeState.widthCm !== null;
+  const measurementState: GarmentMeasurements = { ...EMPTY_GARMENT_MEASUREMENTS, ...(layout.measurements ?? {}) };
+  const resolvedMeasurements = isTailoredTop ? resolveGarmentMeasurements(layout) : null;
+  const hasCustomMeasurements = Object.values(measurementState).some((v) => v !== null);
+  const buttonState: CardiganButtonSettings = { ...EMPTY_CARDIGAN_BUTTONS, ...(layout.cardiganButtons ?? {}) };
+  const resolvedButtons = garmentMode === 'cardigan' ? resolveCardiganButtons(layout) : null;
+  const hasCustomButtons = Object.values(buttonState).some((v) => v !== null);
+  const measurementFields: Array<{ key: keyof GarmentMeasurements; label: string; sleeveOnly?: boolean }> = [
+    { key: 'waistCm', label: 'Waist width' },
+    { key: 'bottomWidthCm', label: 'Bottom width' },
+    { key: 'shoulderFullWidthCm', label: 'Shoulder full width' },
+    { key: 'shoulderSeamCm', label: 'Shoulder seam' },
+    { key: 'cuffWidthCm', label: 'Cuff width', sleeveOnly: true },
+    { key: 'cuffHeightCm', label: 'Cuff height', sleeveOnly: true },
+    { key: 'armholeCm', label: 'Armhole' },
+    { key: 'neckSizeCm', label: 'Neck size' },
+    { key: 'frontDropCm', label: 'Front drop' },
+    { key: 'backDropCm', label: 'Back drop' },
+    { key: 'shoulderDropCm', label: 'Shoulder drop' },
+    { key: 'centerBackLengthCm', label: 'Center back length' },
+  ];
+  const cardiganButtonFields: Array<{ key: keyof CardiganButtonSettings; label: string }> = [
+    { key: 'buttonholeSizeCm', label: 'Buttonhole size' },
+    { key: 'buttonGapCm', label: 'Button gap' },
+    { key: 'buttonStartCm', label: 'First button from hem' },
+    { key: 'placketWidthCm', label: 'Placket width' },
+    { key: 'placketLengthCm', label: 'Placket length' },
+  ];
+  const patchMeasurement = (key: keyof GarmentMeasurements, value: number) => {
+    const rounded = Math.round(value * 10) / 10;
+    const patch: Partial<GarmentLayoutState> = {
+      measurements: { ...measurementState, [key]: rounded },
+    };
+    if (key === 'bottomWidthCm') {
+      patch.targetSize = {
+        ...layout.targetSize,
+        widthCm: Math.max(5, Math.min(200, layout.wrapX ? rounded * 2 : rounded)),
+      };
+      patch.gridOverrides = { ...layout.gridOverrides, cols: null };
+    } else if (key === 'centerBackLengthCm') {
+      patch.targetSize = { ...layout.targetSize, heightCm: Math.max(5, Math.min(200, rounded)) };
+      patch.gridOverrides = { ...layout.gridOverrides, rows: null };
+    } else if (key === 'cuffHeightCm') {
+      const rh = grid.rowHeightCm > 0 ? grid.rowHeightCm : 0.4;
+      patch.rib = { ...layout.rib, cuffRows: Math.max(0, Math.min(40, Math.round(rounded / rh))) };
+    }
+    onPatchLayout(patch);
+  };
+  const patchCardiganButton = (key: keyof CardiganButtonSettings, value: number) => {
+    onPatchLayout({
+      cardiganButtons: { ...buttonState, [key]: Math.round(value * 10) / 10 },
+    });
+  };
+  const shapeMetaBase = isTailoredTop
+    ? `${modeLabel(garmentMode)} · ${
+        garmentMode === 'sweater'
+          ? (SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop')
+          : (CARDIGAN_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.cardigan.construction)?.shortLabel ?? 'Button')
+      }${hasTopSleeves ? '' : ' · Sleeveless'}`
+    : garmentMode === 'beanie'
+      ? `Beanie · ${BEANIE_CONSTRUCTION_OPTIONS.find((o) => o.id === beanieConstruction)?.shortLabel ?? 'Cuffed'}`
+      : garmentMode === 'mittens'
+        ? `Mittens · ${MITTEN_CONSTRUCTION_OPTIONS.find((o) => o.id === mittenConstruction)?.shortLabel ?? 'Open'}`
+        : modeLabel(garmentMode);
+  const shapeMeta = `${shapeMetaBase} · ${layout.wrapX ? 'In the round' : 'Flat panel'}`;
+  const sizeMeta = `${fullWidthCm}×${grid.actualHeightCm} cm${
+    sleevePanelInfo ? ` · sleeve ${sleevePanelInfo.lengthCm}×${sleevePanelInfo.widthCm} cm` : ''
+  }`;
 
   const isOutOfSyncWithGauge =
     hasGridOverride && (grid.cols !== grid.plannedCols || grid.rows !== grid.plannedRows);
@@ -629,15 +762,17 @@ export function GarmentLeftRail({
   const trimLabel =
     garmentMode === 'beanie'
       ? 'Brim'
-      : garmentMode === 'sweater'
-        ? 'Hem & cuff'
+      : garmentMode === 'sweater' || garmentMode === 'cardigan'
+        ? hasTopSleeves
+          ? 'Hem, cuff & neck'
+          : 'Hem & neck'
         : garmentMode === 'mittens'
           ? 'Cuff & trim'
           : 'Bottom rib';
   const trimShortLabel =
     garmentMode === 'beanie'
       ? 'Brim'
-      : garmentMode === 'sweater'
+      : garmentMode === 'sweater' || garmentMode === 'cardigan'
         ? 'Hem'
         : garmentMode === 'mittens'
           ? 'Cuff'
@@ -651,16 +786,24 @@ export function GarmentLeftRail({
   const effectiveBeaniePom =
     beaniePom !== null ? beaniePom : beanieConstruction === 'cuffed' || beanieConstruction === 'stockinette';
   const ribDetailsMeta =
-    layout.rib.rows > 0
-      ? `${layout.rib.type.replace('x', '×')} · ${layout.rib.rows} rnd${trimHeightCm > 0 ? ` · ~${trimHeightCm} cm` : ''}`
-      : 'No rib';
+    garmentMode === 'sweater' || garmentMode === 'cardigan'
+      ? `${layout.rib.type.replace('x', '×')} · hem ${layout.rib.rows}${hasTopSleeves ? ` · cuff ${layout.rib.cuffRows}` : ''} · neck ${layout.rib.neckRows}`
+      : layout.rib.rows > 0
+        ? `${layout.rib.type.replace('x', '×')} · ${layout.rib.rows} rnd${trimHeightCm > 0 ? ` · ~${trimHeightCm} cm` : ''}`
+        : 'No rib';
+  const partColorsState = layout.partColors ?? { hem: null, cuff: null, neck: null };
+  const customPartCount = [
+    partColorsState.hem,
+    hasTopSleeves || !isTailoredTop ? partColorsState.cuff : null,
+    partColorsState.neck,
+  ].filter(Boolean).length;
+  const hasAnyCustomTrim = customPartCount > 0 || hasCustomBrimColor;
   const stripesMeta = [
     stripes.length === 0 ? 'Solid' : `${stripes.length} band${stripes.length === 1 ? '' : 's'}`,
-    hasCustomBrimColor ? `${trimShortLabel} contrast` : null,
+    customPartCount > 0 ? `${customPartCount} trim color${customPartCount === 1 ? '' : 's'}` : hasCustomBrimColor ? `${trimShortLabel} contrast` : null,
   ]
     .filter(Boolean)
     .join(' · ');
-
   void garmentColors;
   void onSwapGarmentColor;
   const activeBaseYarn = useMemo(
@@ -738,6 +881,29 @@ export function GarmentLeftRail({
       stripes: stripes.map((s) => (s.id === id ? { ...s, ...patch } : s)),
     });
   };
+
+  const patchPartColor = (part: 'hem' | 'cuff' | 'neck', hex: string | null) => {
+    const current = layout.partColors ?? { hem: null, cuff: null, neck: null };
+    const next = hex ? hex.toLowerCase() : null;
+    onPatchLayout({ partColors: { ...current, [part]: next } });
+    if (part === 'hem' && onChangeBrimColor) onChangeBrimColor(next);
+    if (part === 'cuff' && onChangeBrimColor && (garmentMode === 'beanie' || garmentMode === 'mittens')) {
+      onChangeBrimColor(next);
+    }
+  };
+
+  const ribColorLayers =
+    garmentMode === 'sweater' || garmentMode === 'cardigan'
+      ? ([
+          { part: 'neck' as const, label: 'Neck', rows: layout.rib.neckRows },
+          ...(hasTopSleeves ? [{ part: 'cuff' as const, label: 'Cuff', rows: layout.rib.cuffRows }] : []),
+          { part: 'hem' as const, label: 'Hem', rows: layout.rib.rows },
+        ])
+      : garmentMode === 'beanie'
+        ? [{ part: 'hem' as const, label: 'Brim', rows: layout.rib.rows }]
+        : garmentMode === 'mittens'
+          ? [{ part: 'cuff' as const, label: 'Cuff', rows: layout.rib.rows }]
+          : [{ part: 'hem' as const, label: 'Bottom rib', rows: layout.rib.rows }];
 
   const handleDeleteStripe = (id: string) => {
     onPatchLayout({ stripes: stripes.filter((s) => s.id !== id) });
@@ -1152,16 +1318,206 @@ export function GarmentLeftRail({
         </SmoothCollapse>
       </section>
 
-      {/* 2. Garment & Size */}
-      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors duration-200', openSize ? 'border-l-[#22736c]' : 'border-l-transparent')}>
+      {/* 2. Shape — flat/in-the-round, construction & shaping guides */}
+      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors duration-200', openShape ? 'border-l-[#22736c]' : 'border-l-transparent')}>
         <AccordionHeading
-          title="Garment & size"
-          open={openSize}
-          onToggle={toggleSize}
-          meta={sizeMeta}
+          title="Shape"
+          open={openShape}
+          onToggle={toggleShape}
+          meta={shapeMeta}
         />
-        <SmoothCollapse open={openSize}>
+        <SmoothCollapse open={openShape}>
           <div className="space-y-3 bg-[#f3f9f8] px-4 pb-4 pt-2">
+            {/* Sweater Construction selector */}
+            {garmentMode === 'sweater' && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10.5px] font-medium text-[#667085]">
+                  <span>Construction</span>
+                  <span className="truncate pl-2 font-semibold text-[#161e24]">
+                    {SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.label ?? 'Drop shoulder'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-1" role="group" aria-label="Sweater construction">
+                  {SWEATER_CONSTRUCTION_OPTIONS.map((opt) => {
+                    const active = (layout.sweater.construction ?? 'drop') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          onPatchLayout({
+                            sweater: { ...layout.sweater, construction: opt.id as SweaterConstruction },
+                            wrapX: opt.id === 'yoke' ? true : layout.wrapX,
+                          })
+                        }
+                        title={opt.description}
+                        aria-pressed={active}
+                        className={cn(
+                          'rounded-md border px-1 py-1.5 text-[10.5px] font-semibold transition whitespace-nowrap',
+                          active
+                            ? 'border-[#22736c] bg-[#22736c] text-white'
+                            : 'border-[#dce1e8] bg-white text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
+                        )}
+                      >
+                        {opt.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+                {layout.sweater.construction === 'yoke' && (
+                  <p className="text-[10px] leading-snug text-[#667085]">
+                    Circular yoke automatically switches to <span className="font-semibold text-[#1b5c56]">In the round</span>.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Cardigan Construction selector */}
+            {garmentMode === 'cardigan' && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10.5px] font-medium text-[#667085]">
+                  <span>Cardigan construction</span>
+                  <span className="truncate pl-2 font-semibold text-[#161e24]">
+                    {CARDIGAN_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.cardigan.construction)?.label ?? 'Open button-front'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-1" role="group" aria-label="Cardigan construction">
+                  {CARDIGAN_CONSTRUCTION_OPTIONS.map((opt) => {
+                    const active = (layout.cardigan.construction ?? 'drop') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          onPatchLayout({
+                            cardigan: { ...layout.cardigan, construction: opt.id as CardiganConstruction },
+                            wrapX: opt.id === 'yoke' ? true : layout.wrapX,
+                          })
+                        }
+                        title={opt.description}
+                        aria-pressed={active}
+                        className={cn(
+                          'rounded-md border px-1 py-1.5 text-[10.5px] font-semibold transition whitespace-nowrap',
+                          active
+                            ? 'border-[#22736c] bg-[#22736c] text-white'
+                            : 'border-[#dce1e8] bg-white text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
+                        )}
+                      >
+                        {opt.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Sweater/Cardigan sleeve option */}
+            {isTailoredTop && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10.5px] font-medium text-[#667085]">
+                  <span>Sleeve option</span>
+                  <span className="truncate pl-2 font-semibold text-[#161e24]">
+                    {SLEEVE_STYLE_OPTIONS.find((o) => o.id === layout.sleeveStyle)?.label ?? 'With sleeves'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1" role="group" aria-label="Sleeve option">
+                  {SLEEVE_STYLE_OPTIONS.map((opt) => {
+                    const active = (layout.sleeveStyle ?? 'sleeves') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onPatchLayout({ sleeveStyle: opt.id as GarmentSleeveStyle })}
+                        title={opt.description}
+                        aria-pressed={active}
+                        className={cn(
+                          'rounded-md border px-1 py-1.5 text-[10.5px] font-semibold transition whitespace-nowrap',
+                          active
+                            ? 'border-[#22736c] bg-[#22736c] text-white'
+                            : 'border-[#dce1e8] bg-white text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
+                        )}
+                      >
+                        {opt.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+                {layout.sleeveStyle === 'sleeveless' && (
+                  <p className="text-[10px] leading-snug text-[#667085]">
+                    Sleeveless hides the sleeve canvas, cuff ribbing, and sleeve size. Saved sleeve motifs return when you switch back to sleeves.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Beanie Construction selector */}
+            {garmentMode === 'beanie' && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10.5px] font-medium text-[#667085]">
+                  <span>Construction</span>
+                  <span className="truncate pl-2 font-semibold text-[#161e24]">
+                    {BEANIE_CONSTRUCTION_OPTIONS.find((o) => o.id === beanieConstruction)?.label ?? 'Folded cuff'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-1" role="group" aria-label="Beanie construction">
+                  {BEANIE_CONSTRUCTION_OPTIONS.map((opt) => {
+                    const active = beanieConstruction === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onChangeBeanieConstruction?.(opt.id)}
+                        title={opt.description}
+                        aria-pressed={active}
+                        className={cn(
+                          'rounded-md border px-1 py-1.5 text-[10.5px] font-semibold transition whitespace-nowrap',
+                          active
+                            ? 'border-[#22736c] bg-[#22736c] text-white'
+                            : 'border-[#dce1e8] bg-white text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
+                        )}
+                      >
+                        {opt.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Mittens Construction selector */}
+            {garmentMode === 'mittens' && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10.5px] font-medium text-[#667085]">
+                  <span>Construction</span>
+                  <span className="truncate pl-2 font-semibold text-[#161e24]">
+                    {MITTEN_CONSTRUCTION_OPTIONS.find((o) => o.id === mittenConstruction)?.label ?? 'Fingerless'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-1" role="group" aria-label="Mitten construction">
+                  {MITTEN_CONSTRUCTION_OPTIONS.map((opt) => {
+                    const active = mittenConstruction === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onChangeMittenConstruction?.(opt.id)}
+                        title={opt.description}
+                        aria-pressed={active}
+                        className={cn(
+                          'rounded-md border px-1 py-1.5 text-[10.5px] font-semibold transition whitespace-nowrap',
+                          active
+                            ? 'border-[#22736c] bg-[#22736c] text-white'
+                            : 'border-[#dce1e8] bg-white text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
+                        )}
+                      >
+                        {opt.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Flat panel vs In the round toggle + interactive tube visualizer */}
             <div className="space-y-2 rounded-lg border border-[#d6e4e1] bg-white px-2.5 py-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -1312,384 +1668,9 @@ export function GarmentLeftRail({
               )}
             </div>
 
-            {/* Size presets for structured garments */}
-            {sizePresets.length > 0 && (
-              <div className="flex flex-wrap gap-1">
-                {sizePresets.map((p) => {
-                  const active = layout.targetSize.widthCm === p.widthCm && layout.targetSize.heightCm === p.heightCm;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() =>
-                        onPatchLayout({
-                          targetSize: { widthCm: p.widthCm, heightCm: p.heightCm },
-                          gridOverrides: { cols: null, rows: null },
-                        })
-                      }
-                      className={cn(
-                        'rounded-md border px-2 py-1 text-[11px] font-semibold transition whitespace-nowrap',
-                        active
-                          ? 'border-[#161e24] bg-[#161e24] text-white'
-                          : 'border-[#dce1e8] bg-white text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
-                      )}
-                      title={p.note}
-                    >
-                      {p.label}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {garmentMode === 'free' && (
-              <p className="text-[11px] leading-relaxed text-[#667085]">
-                Set your custom finished boundary below (cm) or exact stitch &amp; row limits.
-              </p>
-            )}
-
-            {/* Sweater Construction selector */}
-            {garmentMode === 'sweater' && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[10.5px] font-medium text-[#667085]">
-                  <span>Construction</span>
-                  <span className="truncate pl-2 font-semibold text-[#161e24]">
-                    {SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.label ?? 'Drop shoulder'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-4 gap-1" role="group" aria-label="Sweater construction">
-                  {SWEATER_CONSTRUCTION_OPTIONS.map((opt) => {
-                    const active = (layout.sweater.construction ?? 'drop') === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() =>
-                          onPatchLayout({
-                            sweater: { ...layout.sweater, construction: opt.id as SweaterConstruction },
-                            wrapX: opt.id === 'yoke' ? true : layout.wrapX,
-                          })
-                        }
-                        title={opt.description}
-                        aria-pressed={active}
-                        className={cn(
-                          'rounded-md border px-1 py-1.5 text-[10.5px] font-semibold transition whitespace-nowrap',
-                          active
-                            ? 'border-[#22736c] bg-[#22736c] text-white'
-                            : 'border-[#dce1e8] bg-white text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
-                        )}
-                      >
-                        {opt.shortLabel}
-                      </button>
-                    );
-                  })}
-                </div>
-                {layout.sweater.construction === 'yoke' && (
-                  <p className="text-[10px] leading-snug text-[#667085]">
-                    Circular yoke automatically switches to <span className="font-semibold text-[#1b5c56]">In the round</span>.
-                  </p>
-                )}
-              </div>
-            )}
-
-            {/* Beanie Construction selector */}
-            {garmentMode === 'beanie' && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[10.5px] font-medium text-[#667085]">
-                  <span>Construction</span>
-                  <span className="truncate pl-2 font-semibold text-[#161e24]">
-                    {BEANIE_CONSTRUCTION_OPTIONS.find((o) => o.id === beanieConstruction)?.label ?? 'Folded cuff'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-4 gap-1" role="group" aria-label="Beanie construction">
-                  {BEANIE_CONSTRUCTION_OPTIONS.map((opt) => {
-                    const active = beanieConstruction === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => onChangeBeanieConstruction?.(opt.id)}
-                        title={opt.description}
-                        aria-pressed={active}
-                        className={cn(
-                          'rounded-md border px-1 py-1.5 text-[10.5px] font-semibold transition whitespace-nowrap',
-                          active
-                            ? 'border-[#22736c] bg-[#22736c] text-white'
-                            : 'border-[#dce1e8] bg-white text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
-                        )}
-                      >
-                        {opt.shortLabel}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Mittens Construction selector */}
-            {garmentMode === 'mittens' && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-[10.5px] font-medium text-[#667085]">
-                  <span>Construction</span>
-                  <span className="truncate pl-2 font-semibold text-[#161e24]">
-                    {MITTEN_CONSTRUCTION_OPTIONS.find((o) => o.id === mittenConstruction)?.label ?? 'Fingerless'}
-                  </span>
-                </div>
-                <div className="grid grid-cols-4 gap-1" role="group" aria-label="Mitten construction">
-                  {MITTEN_CONSTRUCTION_OPTIONS.map((opt) => {
-                    const active = mittenConstruction === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => onChangeMittenConstruction?.(opt.id)}
-                        title={opt.description}
-                        aria-pressed={active}
-                        className={cn(
-                          'rounded-md border px-1 py-1.5 text-[10.5px] font-semibold transition whitespace-nowrap',
-                          active
-                            ? 'border-[#22736c] bg-[#22736c] text-white'
-                            : 'border-[#dce1e8] bg-white text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
-                        )}
-                      >
-                        {opt.shortLabel}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* Paired physical size (cm) ↔ grid stitch/row controls */}
-            <div className="space-y-1.5">
-              <div className="grid grid-cols-2 gap-2">
-                {/* Width / Circumference ↔ Stitches (columns) — always shows full chart width unambiguously */}
-                <div className="space-y-1.5">
-                  <NumberInput
-                    label={layout.wrapX ? `${widthLabel} (round)` : widthLabel}
-                    value={fullWidthCm}
-                    min={5}
-                    max={200}
-                    step={0.5}
-                    suffix="cm"
-                    onChange={(v) =>
-                      onPatchLayout({
-                        targetSize: { ...layout.targetSize, widthCm: v },
-                        gridOverrides: { ...layout.gridOverrides, cols: null },
-                      })
-                    }
-                  />
-                  {garmentMode === 'free' ? (
-                    <NumberInput
-                      label={layout.wrapX ? 'Round stitches' : 'Boundary st'}
-                      value={fullCols}
-                      min={8}
-                      max={200}
-                      suffix="st"
-                      onChange={(v) =>
-                        onPatchLayout({
-                          gridOverrides: {
-                            ...layout.gridOverrides,
-                            cols: Math.max(8, Math.min(200, Math.round(v))),
-                          },
-                        })
-                      }
-                    />
-                  ) : (
-                    <div className="flex items-center justify-between rounded-lg border border-[#dce1e8] bg-white px-1.5 py-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onPatchLayout({
-                            gridOverrides: {
-                              ...layout.gridOverrides,
-                              cols: Math.max(8, fullCols - 1),
-                            },
-                          })
-                        }
-                        className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
-                        title="Remove 1 stitch"
-                        aria-label="Remove column"
-                      >
-                        <Minus className="h-3 w-3" />
-                      </button>
-                      <span className="text-[11px] font-semibold text-[#161e24] tabular-nums">
-                        {fullCols} st
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onPatchLayout({
-                            gridOverrides: {
-                              ...layout.gridOverrides,
-                              cols: Math.min(200, fullCols + 1),
-                            },
-                          })
-                        }
-                        className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
-                        title="Add 1 stitch"
-                        aria-label="Add column"
-                      >
-                        <Plus className="h-3 w-3" />
-                      </button>
-                    </div>
-                  )}
-                  {layout.wrapX && (
-                    <div className="px-0.5 text-[10px] font-medium text-[#1b5c56] tabular-nums">
-                      ≈ ½ flat front: {wrappedWidthCm} cm · {wrappedCols} st
-                    </div>
-                  )}
-                </div>
-
-                {/* Height / Length ↔ Rows / Rounds */}
-                <div className="space-y-1.5">
-                  <NumberInput
-                    label={heightLabel}
-                    value={grid.actualHeightCm}
-                    min={5}
-                    max={200}
-                    step={0.5}
-                    suffix="cm"
-                    onChange={(v) =>
-                      onPatchLayout({
-                        targetSize: { ...layout.targetSize, heightCm: v },
-                        gridOverrides: { ...layout.gridOverrides, rows: null },
-                      })
-                    }
-                  />
-                  {garmentMode === 'free' ? (
-                    <NumberInput
-                      label="Boundary rows"
-                      value={grid.rows}
-                      min={8}
-                      max={200}
-                      suffix="r"
-                      onChange={(v) =>
-                        onPatchLayout({
-                          gridOverrides: {
-                            ...layout.gridOverrides,
-                            rows: Math.max(8, Math.min(200, Math.round(v))),
-                          },
-                        })
-                      }
-                    />
-                  ) : (
-                    <div className="flex items-center justify-between rounded-lg border border-[#dce1e8] bg-white px-1.5 py-1">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onPatchLayout({ gridOverrides: { ...layout.gridOverrides, rows: Math.max(8, grid.rows - 1) } })
-                        }
-                        className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
-                        aria-label="Remove 1 row"
-                      >
-                        <Minus className="h-3 w-3" />
-                      </button>
-                      <span className="text-[11px] font-semibold text-[#161e24] tabular-nums">{grid.rows} r</span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onPatchLayout({ gridOverrides: { ...layout.gridOverrides, rows: Math.min(200, grid.rows + 1) } })
-                        }
-                        className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
-                        aria-label="Add 1 row"
-                      >
-                        <Plus className="h-3 w-3" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between text-[10.5px] text-[#667085] tabular-nums">
-                <span>
-                  Editing cm updates stitches; editing stitches updates cm.
-                </span>
-              </div>
-
-              {hasGridOverride && (
-                <div className="flex items-start justify-between gap-2 rounded-lg border border-[#f0d3a8] bg-[#fff8ec] px-2.5 py-2 text-[10.5px] leading-snug text-[#7c3f0c]">
-                  <div className="flex min-w-0 items-start gap-1.5">
-                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-[#b45309]" />
-                    <span className="tabular-nums">
-                      {isOutOfSyncWithGauge ? (
-                        <>
-                          <strong className="font-semibold text-[#161e24]">Out of sync with gauge.</strong>{' '}
-                          Gauge calculates {grid.plannedCols}×{grid.plannedRows} st for this target size.
-                        </>
-                      ) : (
-                        <>
-                          <strong className="font-semibold text-[#161e24]">Grid count locked.</strong>{' '}
-                          Changing gauge will update cm size instead.
-                        </>
-                      )}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onPatchLayout({ gridOverrides: { cols: null, rows: null } })}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#e3b97a] bg-white px-2 py-1 text-[10px] font-semibold text-[#7c3f0c] transition hover:border-[#b45309] hover:text-[#161e24] whitespace-nowrap"
-                  >
-                    <RotateCcw className="h-2.5 w-2.5" /> Sync to gauge
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Consolidated construction-wise ribbing, shaping guides & checks */}
-            <div className="border-t border-[#e4e7ec] pt-2.5">
-              <button
-                type="button"
-                onClick={toggleDetails}
-                className={cn(
-                  'flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[11px] font-semibold transition-colors',
-                  openDetails
-                    ? 'bg-[#e6f2f0] text-[#143733]'
-                    : 'text-[#475467] hover:bg-[#e6f2f0]/50 hover:text-[#161e24]',
-                )}
-                aria-expanded={openDetails}
-              >
-                <span className="flex min-w-0 items-baseline gap-1.5">
-                  <span className="whitespace-nowrap">Rib, guides &amp; checks</span>
-                  <span className="truncate text-[10px] font-medium text-[#8c95a3] tabular-nums">{ribDetailsMeta}</span>
-                </span>
-                <ChevronDown
-                  className={cn(
-                    'h-3.5 w-3.5 shrink-0 transition-transform duration-220 ease-[cubic-bezier(0.22,1,0.36,1)]',
-                    openDetails && 'rotate-180 text-[#22736c]',
-                  )}
-                />
-              </button>
-              <SmoothCollapse open={openDetails}>
-                <div className="mt-2.5 space-y-2.5">
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="block">
-                      <span className="mb-1 block text-[10.5px] font-medium text-[#667085]">Ribbing</span>
-                      <select
-                        value={layout.rib.type}
-                        onChange={(e) => onPatchLayout({ rib: { ...layout.rib, type: e.target.value as RibType } })}
-                        className={cn(INPUT_CLASS, 'px-2')}
-                      >
-                        {RIB_OPTIONS.map((r) => (
-                          <option key={r.type} value={r.type}>
-                            {r.label} (×{r.multiple})
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <NumberInput
-                      label={`${trimShortLabel} size`}
-                      value={layout.rib.rows}
-                      min={0}
-                      max={40}
-                      suffix="rnd"
-                      onChange={(v) =>
-                        onPatchLayout({ rib: { ...layout.rib, rows: Math.max(0, Math.min(40, Math.round(v))) } })
-                      }
-                    />
-                  </div>
-
-                  {/* Construction-specific shaping controls */}
+            {/* Construction-specific shaping controls */}
+            {(garmentMode === 'beanie' || garmentMode === 'mittens') && (
+              <div className="space-y-2.5 border-t border-[#e4e7ec] pt-2.5">
                   {garmentMode === 'beanie' && (
                     <div className="space-y-2 rounded-lg border border-[#e4e7ec] bg-white p-2.5">
                       <div className="grid grid-cols-2 gap-2">
@@ -1734,35 +1715,6 @@ export function GarmentLeftRail({
                               ? 'Relaxed taller crown paired with a light single ribbed edge.'
                               : 'Single unfolded ribbed brim with classic rounded dome.'}
                       </p>
-                    </div>
-                  )}
-
-                  {garmentMode === 'sweater' && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#e4e7ec] bg-white px-2.5 py-2 text-[11px] text-[#475467]">
-                      {layout.sweater.construction === 'yoke' ? (
-                        <span className="text-[10.5px] text-[#667085]">Seamless circular yoke — knit in the round.</span>
-                      ) : (
-                        <>
-                          <label className="flex cursor-pointer items-center gap-1.5 font-medium text-[#161e24]">
-                            <input
-                              type="checkbox"
-                              checked={layout.sweater.showSeamGuides}
-                              onChange={(e) =>
-                                onPatchLayout({ sweater: { ...layout.sweater, showSeamGuides: e.target.checked } })
-                              }
-                              className="accent-[#22736c]"
-                            />
-                            Seam guides
-                          </label>
-                          <span className="text-[10.5px] text-[#667085]">
-                            {layout.sweater.construction === 'raglan'
-                              ? 'Diagonal decreases'
-                              : layout.sweater.construction === 'set-in'
-                                ? 'Curved armholes'
-                                : 'Dropped shoulders'}
-                          </span>
-                        </>
-                      )}
                     </div>
                   )}
 
@@ -2136,24 +2088,485 @@ export function GarmentLeftRail({
                     </div>
                   )}
 
-                  <div className="grid grid-cols-2 gap-2">
-                    <NumberInput
-                      label="Float warn >"
-                      value={layout.floatThreshold}
-                      min={3}
-                      max={15}
-                      suffix="st"
-                      onChange={(v) => onPatchLayout({ floatThreshold: Math.round(v) })}
-                    />
-                  </div>
-                </div>
-              </SmoothCollapse>
-            </div>
+              </div>
+            )}
           </div>
         </SmoothCollapse>
       </section>
 
-      {/* 3. Motifs — with inline Adjust editor directly inside the selected motif row */}
+      {/* 3. Size — size presets, physical cm & stitch/row counts */}
+      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors duration-200', openSize ? 'border-l-[#22736c]' : 'border-l-transparent')}>
+        <AccordionHeading
+          title="Size"
+          open={openSize}
+          onToggle={toggleSize}
+          meta={sizeMeta}
+        />
+        <SmoothCollapse open={openSize}>
+          <div className="space-y-3 bg-[#f3f9f8] px-4 pb-4 pt-2">
+            {/* Size presets for structured garments */}
+            {sizePresets.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {sizePresets.map((p) => {
+                  const active = layout.targetSize.widthCm === p.widthCm && layout.targetSize.heightCm === p.heightCm;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() =>
+                        onPatchLayout({
+                          targetSize: { widthCm: p.widthCm, heightCm: p.heightCm },
+                          gridOverrides: { cols: null, rows: null },
+                          ...(isTailoredTop
+                            ? {
+                                sleeveSize: { lengthCm: null, widthCm: null },
+                                measurements: { ...EMPTY_GARMENT_MEASUREMENTS },
+                                cardiganButtons: { ...EMPTY_CARDIGAN_BUTTONS },
+                              }
+                            : {}),
+                        })
+                      }
+                      className={cn(
+                        'rounded-md border px-2 py-1 text-[11px] font-semibold transition whitespace-nowrap',
+                        active
+                          ? 'border-[#161e24] bg-[#161e24] text-white'
+                          : 'border-[#dce1e8] bg-white text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
+                      )}
+                      title={p.note}
+                    >
+                      {p.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {garmentMode === 'free' && (
+              <p className="text-[11px] leading-relaxed text-[#667085]">
+                Set your custom finished boundary below (cm) or exact stitch &amp; row limits.
+              </p>
+            )}
+
+            {/* Paired physical size (cm) ↔ grid stitch/row controls */}
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-2 gap-2">
+                {/* Width / Circumference ↔ Stitches (columns) — always shows full chart width unambiguously */}
+                <div className="space-y-1.5">
+                  <NumberInput
+                    label={layout.wrapX ? `${widthLabel} (round)` : widthLabel}
+                    value={fullWidthCm}
+                    min={5}
+                    max={200}
+                    step={0.5}
+                    suffix="cm"
+                    onChange={(v) =>
+                      onPatchLayout({
+                        targetSize: { ...layout.targetSize, widthCm: v },
+                        gridOverrides: { ...layout.gridOverrides, cols: null },
+                      })
+                    }
+                  />
+                  {garmentMode === 'free' ? (
+                    <NumberInput
+                      label={layout.wrapX ? 'Round stitches' : 'Boundary st'}
+                      value={fullCols}
+                      min={8}
+                      max={200}
+                      suffix="st"
+                      onChange={(v) =>
+                        onPatchLayout({
+                          gridOverrides: {
+                            ...layout.gridOverrides,
+                            cols: Math.max(8, Math.min(200, Math.round(v))),
+                          },
+                        })
+                      }
+                    />
+                  ) : (
+                    <div className="flex items-center justify-between rounded-lg border border-[#dce1e8] bg-white px-1.5 py-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onPatchLayout({
+                            gridOverrides: {
+                              ...layout.gridOverrides,
+                              cols: Math.max(8, fullCols - 1),
+                            },
+                          })
+                        }
+                        className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
+                        title="Remove 1 stitch"
+                        aria-label="Remove column"
+                      >
+                        <Minus className="h-3 w-3" />
+                      </button>
+                      <span className="text-[11px] font-semibold text-[#161e24] tabular-nums">
+                        {fullCols} st
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onPatchLayout({
+                            gridOverrides: {
+                              ...layout.gridOverrides,
+                              cols: Math.min(200, fullCols + 1),
+                            },
+                          })
+                        }
+                        className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
+                        title="Add 1 stitch"
+                        aria-label="Add column"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
+                  {layout.wrapX && (
+                    <div className="px-0.5 text-[10px] font-medium text-[#1b5c56] tabular-nums">
+                      ≈ ½ flat front: {wrappedWidthCm} cm · {wrappedCols} st
+                    </div>
+                  )}
+                </div>
+
+                {/* Height / Length ↔ Rows / Rounds */}
+                <div className="space-y-1.5">
+                  <NumberInput
+                    label={heightLabel}
+                    value={grid.actualHeightCm}
+                    min={5}
+                    max={200}
+                    step={0.5}
+                    suffix="cm"
+                    onChange={(v) =>
+                      onPatchLayout({
+                        targetSize: { ...layout.targetSize, heightCm: v },
+                        gridOverrides: { ...layout.gridOverrides, rows: null },
+                      })
+                    }
+                  />
+                  {garmentMode === 'free' ? (
+                    <NumberInput
+                      label="Boundary rows"
+                      value={grid.rows}
+                      min={8}
+                      max={200}
+                      suffix="r"
+                      onChange={(v) =>
+                        onPatchLayout({
+                          gridOverrides: {
+                            ...layout.gridOverrides,
+                            rows: Math.max(8, Math.min(200, Math.round(v))),
+                          },
+                        })
+                      }
+                    />
+                  ) : (
+                    <div className="flex items-center justify-between rounded-lg border border-[#dce1e8] bg-white px-1.5 py-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onPatchLayout({ gridOverrides: { ...layout.gridOverrides, rows: Math.max(8, grid.rows - 1) } })
+                        }
+                        className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
+                        aria-label="Remove 1 row"
+                      >
+                        <Minus className="h-3 w-3" />
+                      </button>
+                      <span className="text-[11px] font-semibold text-[#161e24] tabular-nums">{grid.rows} r</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onPatchLayout({ gridOverrides: { ...layout.gridOverrides, rows: Math.min(200, grid.rows + 1) } })
+                        }
+                        className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
+                        aria-label="Add 1 row"
+                      >
+                        <Plus className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between text-[10.5px] text-[#667085] tabular-nums">
+                <span>
+                  Editing cm updates stitches; editing stitches updates cm.
+                </span>
+              </div>
+
+              {hasGridOverride && (
+                <div className="flex items-start justify-between gap-2 rounded-lg border border-[#f0d3a8] bg-[#fff8ec] px-2.5 py-2 text-[10.5px] leading-snug text-[#7c3f0c]">
+                  <div className="flex min-w-0 items-start gap-1.5">
+                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-[#b45309]" />
+                    <span className="tabular-nums">
+                      {isOutOfSyncWithGauge ? (
+                        <>
+                          <strong className="font-semibold text-[#161e24]">Out of sync with gauge.</strong>{' '}
+                          Gauge calculates {grid.plannedCols}×{grid.plannedRows} st for this target size.
+                        </>
+                      ) : (
+                        <>
+                          <strong className="font-semibold text-[#161e24]">Grid count locked.</strong>{' '}
+                          Changing gauge will update cm size instead.
+                        </>
+                      )}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onPatchLayout({ gridOverrides: { cols: null, rows: null } })}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#e3b97a] bg-white px-2 py-1 text-[10px] font-semibold text-[#7c3f0c] transition hover:border-[#b45309] hover:text-[#161e24] whitespace-nowrap"
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" /> Sync to gauge
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {hasTopSleeves && sleevePanelInfo && (
+              <SubSection
+                title="Sleeve size"
+                meta={`make 2 · ${sleevePanelInfo.lengthCm}×${sleevePanelInfo.widthCm} cm`}
+                open={openSleeveSize}
+                onToggle={() => setOpenSleeveSize((v) => !v)}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 text-[10px] leading-snug text-[#667085]">
+                    Flat sleeve panel, cuff to armhole. Auto-derived from body unless edited.
+                  </div>
+                  {hasCustomSleeveSize && (
+                    <button
+                      type="button"
+                      onClick={() => onPatchLayout({ sleeveSize: { lengthCm: null, widthCm: null } })}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#dce1e8] bg-white px-2 py-1 text-[10px] font-semibold text-[#475467] transition hover:border-[#22736c] hover:text-[#1b5c56] whitespace-nowrap"
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" /> Auto
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <NumberInput
+                    label="Sleeve length"
+                    value={sleevePanelInfo.lengthCm}
+                    min={5}
+                    max={200}
+                    step={0.5}
+                    suffix="cm"
+                    onChange={(v) =>
+                      onPatchLayout({
+                        sleeveSize: {
+                          ...sleeveSizeState,
+                          lengthCm: Math.round(v * 10) / 10,
+                        },
+                      })
+                    }
+                  />
+                  <NumberInput
+                    label="Sleeve width"
+                    value={sleevePanelInfo.widthCm}
+                    min={5}
+                    max={200}
+                    step={0.5}
+                    suffix="cm"
+                    onChange={(v) =>
+                      onPatchLayout({
+                        sleeveSize: {
+                          ...sleeveSizeState,
+                          widthCm: Math.round(v * 10) / 10,
+                        },
+                      })
+                    }
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 text-[10px] text-[#667085] tabular-nums">
+                  <span>
+                    ≈ {sleevePanelInfo.cols} st × {sleevePanelInfo.rows} rows per sleeve
+                  </span>
+                  <span>
+                    {sleevePanelInfo.actualLengthCm}×{sleevePanelInfo.actualWidthCm} cm panel
+                  </span>
+                </div>
+              </SubSection>
+            )}
+
+            {isTailoredTop && resolvedMeasurements && (
+              <SubSection
+                title="Garment measurements"
+                meta={`${resolvedMeasurements.waistCm}×${resolvedMeasurements.centerBackLengthCm} cm`}
+                open={openMeasurements}
+                onToggle={() => setOpenMeasurements((v) => !v)}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 text-[10px] leading-snug text-[#667085]">
+                    Auto-derived from body, construction, sleeve and rib settings. Edit any value to override.
+                  </div>
+                  {hasCustomMeasurements && (
+                    <button
+                      type="button"
+                      onClick={() => onPatchLayout({ measurements: { ...EMPTY_GARMENT_MEASUREMENTS } })}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#dce1e8] bg-white px-2 py-1 text-[10px] font-semibold text-[#475467] transition hover:border-[#22736c] hover:text-[#1b5c56] whitespace-nowrap"
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" /> Auto
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {measurementFields
+                    .filter((field) => !field.sleeveOnly || hasTopSleeves)
+                    .map((field) => (
+                      <NumberInput
+                        key={field.key}
+                        label={field.label}
+                        value={resolvedMeasurements[field.key]}
+                        min={0}
+                        max={200}
+                        step={0.5}
+                        suffix="cm"
+                        onChange={(v) => patchMeasurement(field.key, v)}
+                      />
+                    ))}
+                </div>
+              </SubSection>
+            )}
+
+            {garmentMode === 'cardigan' && resolvedButtons && (
+              <SubSection
+                title="Buttons & placket"
+                meta={`${resolvedButtons.buttonCount} buttons`}
+                open={openCardiganButtons}
+                onToggle={() => setOpenCardiganButtons((v) => !v)}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0 text-[10px] leading-snug text-[#667085]">
+                    Buttonhole size, spacing, start point from bottom hem, and front placket.
+                  </div>
+                  {hasCustomButtons && (
+                    <button
+                      type="button"
+                      onClick={() => onPatchLayout({ cardiganButtons: { ...EMPTY_CARDIGAN_BUTTONS } })}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[#dce1e8] bg-white px-2 py-1 text-[10px] font-semibold text-[#475467] transition hover:border-[#22736c] hover:text-[#1b5c56] whitespace-nowrap"
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" /> Auto
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {cardiganButtonFields.map((field) => (
+                    <NumberInput
+                      key={field.key}
+                      label={field.label}
+                      value={resolvedButtons[field.key]}
+                      min={0}
+                      max={200}
+                      step={0.5}
+                      suffix="cm"
+                      onChange={(v) => patchCardiganButton(field.key, v)}
+                    />
+                  ))}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-[10px] text-[#667085] tabular-nums">
+                  <span>≈ {resolvedButtons.buttonCount} buttons</span>
+                  <span>
+                    placket {resolvedButtons.placketWidthCm} × {resolvedButtons.placketLengthCm} cm · first at{' '}
+                    {resolvedButtons.buttonStartCm} cm
+                  </span>
+                </div>
+              </SubSection>
+            )}
+
+          </div>
+        </SmoothCollapse>
+      </section>
+
+      {/* 4. Rib — dedicated rib sizes per part (bottom/hem, cuff, neck) */}
+      <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors duration-200', openRib ? 'border-l-[#22736c]' : 'border-l-transparent')}>
+        <AccordionHeading
+          title="Rib"
+          open={openRib}
+          onToggle={toggleRib}
+          meta={ribDetailsMeta}
+        />
+        <SmoothCollapse open={openRib}>
+          <div className="space-y-3 bg-[#f3f9f8] px-4 pb-4 pt-2">
+            <label className="block">
+              <span className="mb-1 block text-[10.5px] font-medium text-[#667085]">Ribbing pattern</span>
+              <select
+                value={layout.rib.type}
+                onChange={(e) => onPatchLayout({ rib: { ...layout.rib, type: e.target.value as RibType } })}
+                className={cn(INPUT_CLASS, 'px-2')}
+              >
+                {RIB_OPTIONS.map((r) => (
+                  <option key={r.type} value={r.type}>
+                    {r.label} (multiple of {r.multiple})
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {garmentMode === 'sweater' || garmentMode === 'cardigan' ? (
+              <div className={cn('grid gap-2', hasTopSleeves ? 'grid-cols-3' : 'grid-cols-2')}>
+                <NumberInput
+                  label="Bottom rib"
+                  value={layout.rib.rows}
+                  min={0}
+                  max={40}
+                  suffix="rnd"
+                  onChange={(v) =>
+                    onPatchLayout({ rib: { ...layout.rib, rows: Math.max(0, Math.min(40, Math.round(v))) } })
+                  }
+                />
+                {hasTopSleeves && (
+                  <NumberInput
+                    label="Cuff"
+                    value={layout.rib.cuffRows}
+                    min={0}
+                    max={40}
+                    suffix="rnd"
+                    onChange={(v) =>
+                      onPatchLayout({ rib: { ...layout.rib, cuffRows: Math.max(0, Math.min(40, Math.round(v))) } })
+                    }
+                  />
+                )}
+                <NumberInput
+                  label="Neck"
+                  value={layout.rib.neckRows}
+                  min={0}
+                  max={40}
+                  suffix="rnd"
+                  onChange={(v) =>
+                    onPatchLayout({ rib: { ...layout.rib, neckRows: Math.max(0, Math.min(40, Math.round(v))) } })
+                  }
+                />
+              </div>
+            ) : (
+              <NumberInput
+                label={`${trimShortLabel} size`}
+                value={layout.rib.rows}
+                min={0}
+                max={40}
+                suffix="rnd"
+                onChange={(v) =>
+                  onPatchLayout({ rib: { ...layout.rib, rows: Math.max(0, Math.min(40, Math.round(v))) } })
+                }
+              />
+            )}
+
+            <p className="text-[10.5px] leading-snug text-[#667085]">
+              {garmentMode === 'sweater' || garmentMode === 'cardigan'
+                ? hasTopSleeves
+                  ? 'Set separate rib heights for the bottom hem, both sleeve cuffs and the neckband. Colors for each part live in Colors.'
+                  : 'Sleeveless: set rib heights for the bottom hem and neckband. Colors for each part live in Colors.'
+                : garmentMode === 'beanie'
+                  ? 'Brim size controls the folded/unfolded rib height around the bottom edge.'
+                  : garmentMode === 'mittens'
+                    ? 'Cuff size controls the wrist ribbing; top trim uses the finger/top setting.'
+                    : 'Rows of ribbing added to the bottom edge of your custom panel.'}
+            </p>
+          </div>
+        </SmoothCollapse>
+      </section>
+
+      {/* 5. Motifs — with inline Adjust editor directly inside the selected motif row */}
       <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors duration-200', openMotifs ? 'border-l-[#22736c]' : 'border-l-transparent')}>
         <AccordionHeading
           title="Motifs"
@@ -2183,6 +2596,19 @@ export function GarmentLeftRail({
               </button>
             </div>
 
+            {(garmentMode === 'sweater' || garmentMode === 'cardigan') && (
+              <p className="text-[10px] leading-snug text-[#667085]">
+                New motifs are added to the{' '}
+                <span className="font-semibold text-[#1b5c56]">
+                  {hasTopSleeves && activePanel === 'sleeves' ? 'Sleeves' : 'Body'}
+                </span>{' '}
+                canvas.{' '}
+                {hasTopSleeves
+                  ? 'Switch canvases above the grid to place sleeve motifs.'
+                  : 'Sleeveless mode uses the body canvas only; sleeve motifs stay saved but hidden.'}
+              </p>
+            )}
+
             {layout.motifs.length === 0 ? (
               <p className="py-1 text-[11px] text-[#667085]">No motifs placed yet.</p>
             ) : (
@@ -2190,6 +2616,7 @@ export function GarmentLeftRail({
                 {/* Top-most layer first so ordering matches visual stacking */}
                 {[...layout.motifs].reverse().map((m, revIdx) => {
                   const isSelected = m.id === layout.selectedMotifId;
+                  const isExpanded = expandedMotifId === m.id;
                   const canMoveUp = revIdx > 0;
                   const canMoveDown = revIdx < layout.motifs.length - 1;
                   const src =
@@ -2214,9 +2641,13 @@ export function GarmentLeftRail({
                       <div className={cn('flex items-center gap-2 px-2.5 py-2', isSelected && 'bg-[#f2f8f7]')}>
                         <button
                           type="button"
-                          onClick={() => onSelectMotif(isSelected ? null : m.id)}
+                          onClick={() => {
+                            const next = isExpanded ? null : m.id;
+                            setExpandedMotifId(next);
+                            onSelectMotif(next);
+                          }}
                           className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                          aria-expanded={isSelected}
+                          aria-expanded={isExpanded}
                         >
                           <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-md border border-[#e4e7ec] bg-[#f4f5f7] p-0.5">
                             <img
@@ -2242,6 +2673,11 @@ export function GarmentLeftRail({
                               >
                                 {m.label}
                               </span>
+                              {m.panel === 'sleeves' && (
+                                <span className="shrink-0 rounded bg-[#e6f2f0] px-1 py-0.5 text-[9px] font-semibold text-[#1b5c56]">
+                                  {hasTopSleeves ? 'Sleeve' : 'Sleeve · hidden'}
+                                </span>
+                              )}
                             </div>
                             <div className="truncate text-[10px] text-[#667085] tabular-nums">
                               {src ? (
@@ -2255,100 +2691,104 @@ export function GarmentLeftRail({
                               {m.repeatX > 1 ? ` · ×${m.repeatX}` : ''}
                             </div>
                           </div>
-                          {isSelected ? (
+                          {isExpanded ? (
                             <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#22736c]" aria-hidden="true" />
                           ) : (
                             <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#8c95a3]" aria-hidden="true" />
                           )}
                         </button>
 
-                        <div className="flex shrink-0 items-center">
+                        <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[#e4e7ec] bg-[#fafbfc] p-0.5">
                           <button
                             type="button"
                             onClick={() => onEditMotif(m.id)}
-                            className={cn(ICON_BTN_CLASS, 'h-6 w-6 text-[#22736c] hover:bg-[#e1efed] hover:text-[#1b5c56]')}
+                            className={cn(
+                              ICON_BTN_CLASS,
+                              'h-7 w-7 border border-[#cbe3df] bg-[#e6f2f0] text-[#1b5c56] hover:bg-[#d8ece9] hover:text-[#143733]',
+                            )}
                             title="Quick-edit motif pixels (E)"
                             aria-label={`Quick edit ${m.label}`}
                           >
-                            <Pencil className="h-3 w-3" />
+                            <Pencil className="h-3.5 w-3.5" />
                           </button>
                           {onOpenMotifInChart && (
                             <button
                               type="button"
                               onClick={() => onOpenMotifInChart(m.id)}
-                              className={cn(ICON_BTN_CLASS, 'h-6 w-6 text-[#475467] hover:bg-[#e1efed] hover:text-[#1b5c56]')}
+                              className={cn(ICON_BTN_CLASS, 'h-7 w-7 text-[#475467] hover:bg-[#e1efed] hover:text-[#1b5c56]')}
                               title="Open motif in Chart Editor (⇧E)"
                               aria-label={`Open ${m.label} in Chart Editor`}
                             >
-                              <ExternalLink className="h-3 w-3" />
+                              <ExternalLink className="h-3.5 w-3.5" />
                             </button>
                           )}
                           <button
                             type="button"
                             onClick={() => onUpdateMotif(m.id, { visible: !m.visible })}
-                            className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
+                            className={cn(ICON_BTN_CLASS, 'h-7 w-7')}
                             title={m.visible ? 'Hide motif' : 'Show motif'}
                             aria-label={m.visible ? 'Hide motif' : 'Show motif'}
                           >
-                            {m.visible ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                            {m.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
                           </button>
                           <button
                             type="button"
                             onClick={() => onUpdateMotif(m.id, { locked: !m.locked })}
-                            className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
+                            className={cn(ICON_BTN_CLASS, 'h-7 w-7')}
                             title={m.locked ? 'Unlock motif' : 'Lock motif'}
                             aria-label={m.locked ? 'Unlock motif' : 'Lock motif'}
                           >
-                            {m.locked ? <Lock className="h-3 w-3 text-[#d95334]" /> : <Unlock className="h-3 w-3" />}
+                            {m.locked ? <Lock className="h-3.5 w-3.5 text-[#d95334]" /> : <Unlock className="h-3.5 w-3.5" />}
                           </button>
                           <button
                             type="button"
                             onClick={() => onDeleteMotif(m.id)}
-                            className={cn(ICON_BTN_CLASS, 'h-6 w-6 hover:bg-[#fef3f0] hover:text-[#b43d22]')}
+                            className={cn(ICON_BTN_CLASS, 'h-7 w-7 hover:bg-[#fef3f0] hover:text-[#b43d22]')}
                             title="Delete motif"
                             aria-label={`Delete ${m.label}`}
                           >
-                            <Trash2 className="h-3 w-3" />
+                            <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
                       </div>
 
-                      {/* Inline Adjust Motif Editor — attached directly to the active motif row */}
-                      {isSelected && (
+                      {/* Inline motif settings — expanded on click, never auto-opened */}
+                      {isExpanded && (
                         <div className="space-y-3 border-t border-[#e4e7ec] bg-white px-3 py-3">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="truncate text-[10px] font-semibold uppercase tracking-[0.06em] text-[#22736c]">
-                              Editing · {m.label}
+                            <span className="flex min-w-0 items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[#22736c]">
+                              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">Motif settings · {m.label}</span>
                             </span>
-                            <div className="flex shrink-0 items-center gap-0.5">
+                            <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[#e4e7ec] bg-white p-0.5">
                               <button
                                 type="button"
                                 onClick={() => onReorderMotif(m.id, 'up')}
                                 disabled={!canMoveUp}
-                                className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
+                                className={cn(ICON_BTN_CLASS, 'h-7 w-7')}
                                 title="Bring forward"
                                 aria-label="Bring motif forward"
                               >
-                                <ArrowUp className="h-3 w-3" />
+                                <ArrowUp className="h-3.5 w-3.5" />
                               </button>
                               <button
                                 type="button"
                                 onClick={() => onReorderMotif(m.id, 'down')}
                                 disabled={!canMoveDown}
-                                className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
+                                className={cn(ICON_BTN_CLASS, 'h-7 w-7')}
                                 title="Send backward"
                                 aria-label="Send motif backward"
                               >
-                                <ArrowDown className="h-3 w-3" />
+                                <ArrowDown className="h-3.5 w-3.5" />
                               </button>
                               <button
                                 type="button"
                                 onClick={() => onDuplicateMotif(m.id)}
-                                className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
+                                className={cn(ICON_BTN_CLASS, 'h-7 w-7')}
                                 title="Duplicate motif"
                                 aria-label="Duplicate motif"
                               >
-                                <Copy className="h-3 w-3" />
+                                <Copy className="h-3.5 w-3.5" />
                               </button>
                             </div>
                           </div>
@@ -2356,7 +2796,9 @@ export function GarmentLeftRail({
                           {/* Name + Quick edit / Full chart editor */}
                           <div className="space-y-2">
                             <label className="block">
-                              <span className="mb-1 block text-[10.5px] font-medium text-[#667085]">Name</span>
+                              <span className="mb-1 flex items-center gap-1 text-[10.5px] font-medium text-[#667085]">
+                                <Type className="h-3 w-3" /> Name
+                              </span>
                               <input
                                 type="text"
                                 value={m.label}
@@ -2371,46 +2813,59 @@ export function GarmentLeftRail({
                               <button
                                 type="button"
                                 onClick={() => onEditMotif(m.id)}
-                                className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#dce1e8] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#161e24] transition hover:border-[#22736c] hover:text-[#1b5c56] whitespace-nowrap"
+                                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#dce1e8] bg-white px-2.5 py-2 text-[11px] font-semibold text-[#161e24] transition hover:border-[#22736c] hover:text-[#1b5c56] whitespace-nowrap"
                                 title="Quick-edit motif pixels in a popup (E)"
                               >
-                                <Pencil className="h-3 w-3 text-[#22736c]" /> Quick edit
+                                <Pencil className="h-3.5 w-3.5 text-[#22736c]" /> Quick edit
                               </button>
                               {onOpenMotifInChart && (
                                 <button
                                   type="button"
                                   onClick={() => onOpenMotifInChart(m.id)}
-                                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#22736c]/35 bg-[#e6f2f0] px-2.5 py-1.5 text-[11px] font-semibold text-[#143733] transition hover:border-[#22736c] hover:bg-[#d8ece9] whitespace-nowrap"
+                                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#22736c]/35 bg-[#e6f2f0] px-2.5 py-2 text-[11px] font-semibold text-[#143733] transition hover:border-[#22736c] hover:bg-[#d8ece9] whitespace-nowrap"
                                   title="Jump to full Chart Editor to edit layers, shapes & size (⇧E)"
                                 >
-                                  <ExternalLink className="h-3 w-3 text-[#22736c]" /> Edit in chart
+                                  <ExternalLink className="h-3.5 w-3.5 text-[#22736c]" /> Edit in chart
                                 </button>
                               )}
                             </div>
                           </div>
 
-                          {/* Preset Zones */}
-                          <div className="grid grid-cols-5 gap-1">
-                            {PRESET_ZONES.map((z) => (
-                              <button
-                                key={z.id}
-                                type="button"
-                                disabled={m.locked}
-                                onClick={() => onUpdateMotif(m.id, computePresetZone(m, z.id, layout, grid))}
-                                className={cn(
-                                  'rounded-md border px-1 py-1 text-[10.5px] font-semibold transition whitespace-nowrap disabled:opacity-40',
-                                  m.presetZone === z.id
-                                    ? 'border-[#22736c] bg-[#22736c] text-white'
-                                    : 'border-[#dce1e8] bg-[#f6f7f9] text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
-                                )}
-                              >
-                                {z.label}
-                              </button>
-                            ))}
+                          {/* Placement preset zone */}
+                          <div className="space-y-1.5">
+                            <span className="flex items-center gap-1 text-[10.5px] font-medium text-[#667085]">
+                              <LayoutGrid className="h-3 w-3" /> Placement preset
+                            </span>
+                            <div className="grid grid-cols-5 gap-1">
+                              {PRESET_ZONES.map((z) => (
+                                <button
+                                  key={z.id}
+                                  type="button"
+                                  disabled={m.locked}
+                                  onClick={() => onUpdateMotif(m.id, computePresetZone(m, z.id, layout, grid))}
+                                  className={cn(
+                                    'rounded-md border px-1 py-1.5 text-[10.5px] font-semibold transition whitespace-nowrap disabled:opacity-40',
+                                    m.presetZone === z.id
+                                      ? 'border-[#22736c] bg-[#22736c] text-white shadow-[0_1px_2px_rgba(20,55,51,0.18)]'
+                                      : 'border-[#dce1e8] bg-[#f6f7f9] text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
+                                  )}
+                                >
+                                  {z.label}
+                                </button>
+                              ))}
+                            </div>
                           </div>
 
                           {/* Position & Nudge */}
-                          <div className="space-y-1.5">
+                          <div className="space-y-1.5 border-t border-[#e4e7ec] pt-2.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="flex items-center gap-1 text-[11px] font-semibold text-[#161e24]">
+                                <Move className="h-3 w-3 text-[#22736c]" /> Position
+                              </span>
+                              <span className="text-[10px] font-medium text-[#667085] tabular-nums">
+                                col {m.col + 1} · row {m.row + 1}
+                              </span>
+                            </div>
                             <div className="grid grid-cols-2 gap-2">
                               <NumberInput
                                 label="Left col"
@@ -2505,7 +2960,9 @@ export function GarmentLeftRail({
                           {/* Scale with source comparison & Reset 1:1 */}
                           <div className="space-y-1.5 border-t border-[#e4e7ec] pt-2.5">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-[11px] font-medium text-[#667085]">Scale</span>
+                              <span className="flex items-center gap-1 text-[11px] font-semibold text-[#161e24]">
+                                <Scaling className="h-3 w-3 text-[#22736c]" /> Size &amp; scale
+                              </span>
                               <div className="flex items-center gap-2">
                                 {isScaled && src && (
                                   <button
@@ -2520,7 +2977,7 @@ export function GarmentLeftRail({
                                     }
                                     className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#22736c] hover:underline disabled:opacity-40 whitespace-nowrap"
                                   >
-                                    <RotateCcw className="h-3 w-3" /> Reset 1:1
+                                    <RotateCcw className="h-3.5 w-3.5" /> Reset 1:1
                                   </button>
                                 )}
                                 <button
@@ -2531,7 +2988,7 @@ export function GarmentLeftRail({
                                     m.lockAspect ? 'text-[#22736c]' : 'text-[#667085]',
                                   )}
                                 >
-                                  {m.lockAspect ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+                                  {m.lockAspect ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
                                   {m.lockAspect ? 'Locked' : 'Free'}
                                 </button>
                               </div>
@@ -2625,6 +3082,7 @@ export function GarmentLeftRail({
                                   className="flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1 text-[11px] font-semibold text-[#475467] transition hover:bg-[#f2f4f7] hover:text-[#161e24]"
                                 >
                                   <span className="flex items-center gap-1.5">
+                                    <Settings2 className="h-3.5 w-3.5 text-[#22736c]" />
                                     <span>More options</span>
                                     {moreCount > 0 && !isMoreOpen && (
                                       <span className="text-[10px] font-medium text-[#22736c] tabular-nums">
@@ -2671,7 +3129,9 @@ export function GarmentLeftRail({
                             return (
                               <div className="space-y-1.5 border-t border-[#e4e7ec] pt-2.5">
                                 <div className="flex items-center justify-between gap-2">
-                                  <span className="text-[11px] font-medium text-[#667085]">Colors</span>
+                                  <span className="flex items-center gap-1 text-[11px] font-semibold text-[#161e24]">
+                                    <Palette className="h-3 w-3 text-[#22736c]" /> Colors
+                                  </span>
                                   {hasOverrides && (
                                     <button
                                       type="button"
@@ -2785,7 +3245,7 @@ export function GarmentLeftRail({
         </SmoothCollapse>
       </section>
 
-      {/* 4. Colors — whole-garment color swap, mitten part colors, cuff & row fill bands */}
+      {/* 6. Colors — layers, mitten part colors, cuff & row fill bands */}
       <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors duration-200', openStripes ? 'border-l-[#22736c]' : 'border-l-transparent')}>
         <AccordionHeading
           title="Colors"
@@ -2795,117 +3255,92 @@ export function GarmentLeftRail({
         />
         <SmoothCollapse open={openStripes}>
           <div className="space-y-3.5 bg-[#f3f9f8] px-4 pb-4 pt-2">
-            {/* Base color yarn swatches (sets the garment background color) */}
+            {/* Layers: base color and separate rib/trim colors (matches Hem & Cuff behavior) */}
             <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-[#161e24]">Base color yarn</span>
-                <div className="flex items-center gap-2">
-                  <span className="truncate text-[10.5px] font-medium text-[#667085] tabular-nums">
-                    {activeBaseYarn ? activeBaseYarn.label : layout.baseYarnHex.toUpperCase()}
-                  </span>
-                  {onResetBaseYarns && (
-                    <button
-                      type="button"
-                      onClick={onResetBaseYarns}
-                      className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#22736c] hover:underline whitespace-nowrap"
-                      title="Reset base yarn swatches to defaults"
-                    >
-                      <RotateCcw className="h-2.5 w-2.5" /> Reset
-                    </button>
-                  )}
-                </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#161e24]">Layers</span>
+                <span className="text-[10px] text-[#667085]">Base + rib trims</span>
               </div>
+              <div className="divide-y divide-[#e4e7ec] rounded-lg border border-[#e4e7ec] bg-white">
+                {/* Base color layer */}
+                <div className="flex items-center gap-2 px-2.5 py-2">
+                  <label
+                    className="relative flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded border border-black/15"
+                    title="Pick base color for the body"
+                  >
+                    <input
+                      type="color"
+                      value={layout.baseYarnHex.toLowerCase()}
+                      onChange={(e) => onPatchLayout({ baseYarnHex: e.target.value.toLowerCase() })}
+                      className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                      aria-label="Base color"
+                    />
+                    <span className="h-full w-full" style={{ backgroundColor: layout.baseYarnHex }} />
+                  </label>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11.5px] font-semibold text-[#161e24]">Base color</div>
+                    <div className="text-[10px] text-[#667085] tabular-nums">
+                      {layout.baseYarnHex.toUpperCase()} · body &amp; stockinette
+                    </div>
+                  </div>
+                </div>
 
-              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Base color yarn">
-                {baseYarns.map((swatch) => {
-                  const active = layout.baseYarnHex.toLowerCase() === swatch.hex.toLowerCase();
+                {/* Separate rib / trim layers */}
+                {ribColorLayers.map((layer) => {
+                  const customHex = partColorsState[layer.part];
+                  const effectiveHex = (customHex ?? layout.baseYarnHex).toLowerCase();
+                  const isCustom = Boolean(customHex);
+                  const isBase = layer.part === 'hem' && (garmentMode === 'beanie' || garmentMode === 'free');
                   return (
-                    <div key={swatch.id} className="group relative">
-                      <button
-                        type="button"
-                        onClick={() => onPatchLayout({ baseYarnHex: swatch.hex.toLowerCase() })}
-                        title={`${swatch.label} (${swatch.hex.toUpperCase()})`}
-                        aria-label={`Set base yarn to ${swatch.label}`}
-                        aria-pressed={active}
-                        className={cn(
-                          'h-7 w-7 rounded-md border transition',
-                          active
-                            ? 'scale-105 border-[#22736c] ring-2 ring-[#22736c]/30'
-                            : 'border-black/15 hover:scale-105',
-                        )}
-                        style={{ backgroundColor: swatch.hex }}
-                      />
-                      {onRemoveBaseYarn && baseYarns.length > 1 && (
+                    <div key={layer.part} className="flex items-center gap-2 px-2.5 py-2">
+                      <label
+                        className="relative flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded border border-black/15"
+                        title={
+                          isCustom
+                            ? `${layer.label} color (${effectiveHex.toUpperCase()})`
+                            : `Matches base color — click to pick ${layer.label.toLowerCase()} color`
+                        }
+                      >
+                        <input
+                          type="color"
+                          value={effectiveHex}
+                          onChange={(e) => patchPartColor(layer.part, e.target.value.toLowerCase())}
+                          className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                          aria-label={`${layer.label} color`}
+                        />
+                        <span className="h-full w-full" style={{ backgroundColor: effectiveHex }} />
+                      </label>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-[11.5px] font-semibold text-[#161e24]">{layer.label}</span>
+                          {!isCustom && (
+                            <span className="shrink-0 rounded bg-[#eef0f3] px-1 py-0.5 text-[9px] font-semibold text-[#667085]">
+                              Base
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-[#667085] tabular-nums">
+                          {layer.rows > 0
+                            ? `${layer.rows} rnd · ${layout.rib.type.replace('x', '×')} · ${effectiveHex.toUpperCase()}`
+                            : `No ${isBase ? 'rib' : 'rib rows'} · ${effectiveHex.toUpperCase()}`}
+                        </div>
+                      </div>
+                      {isCustom ? (
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onRemoveBaseYarn(swatch.id);
-                          }}
-                          title={`Remove ${swatch.label}`}
-                          aria-label={`Remove ${swatch.label}`}
-                          className="absolute -top-1.5 -right-1.5 hidden h-4 w-4 items-center justify-center rounded-full border border-[#dce1e8] bg-white text-[#667085] shadow-xs transition hover:border-[#b43d22] hover:bg-[#fef3f0] hover:text-[#b43d22] group-hover:flex"
+                          onClick={() => patchPartColor(layer.part, null)}
+                          className="shrink-0 rounded-md border border-[#dce1e8] bg-white px-2 py-1 text-[10px] font-semibold text-[#475467] hover:border-[#22736c] hover:text-[#1b5c56] whitespace-nowrap"
                         >
-                          <X className="h-2.5 w-2.5" />
+                          Match base
                         </button>
-                      )}
+                      ) : null}
                     </div>
                   );
                 })}
               </div>
-
-              <div className="flex items-center gap-1.5 pt-0.5">
-                <label
-                  className="relative flex h-7 w-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-md border border-[#dce1e8] bg-white"
-                  title="Pick custom base yarn color"
-                >
-                  <input
-                    type="color"
-                    value={layout.baseYarnHex.toLowerCase()}
-                    onChange={(e) => {
-                      const hex = e.target.value.toLowerCase();
-                      setNewYarnHex(hex);
-                      onPatchLayout({ baseYarnHex: hex });
-                    }}
-                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                    aria-label="Custom base yarn color"
-                  />
-                  <span className="h-full w-full" style={{ backgroundColor: layout.baseYarnHex }} />
-                </label>
-                {onAddBaseYarn && (
-                  <>
-                    <input
-                      type="text"
-                      value={newYarnLabel}
-                      onChange={(e) => setNewYarnLabel(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          const label = newYarnLabel.trim() || newYarnHex.toUpperCase();
-                          onAddBaseYarn({ hex: newYarnHex, label });
-                          setNewYarnLabel('');
-                        }
-                      }}
-                      placeholder="Swatch name…"
-                      maxLength={24}
-                      aria-label="New base yarn swatch name"
-                      className="h-7 min-w-0 flex-1 rounded-md border border-[#dce1e8] bg-white px-2 text-[11px] font-medium text-[#161e24] outline-none placeholder:text-[#8c95a3] focus:border-[#22736c]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const label = newYarnLabel.trim() || newYarnHex.toUpperCase();
-                        onAddBaseYarn({ hex: newYarnHex, label });
-                        setNewYarnLabel('');
-                      }}
-                      className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-[#dce1e8] bg-white px-2 text-[11px] font-semibold text-[#161e24] transition hover:border-[#22736c] hover:text-[#1b5c56] whitespace-nowrap"
-                      title="Save current color as a base yarn swatch"
-                    >
-                      <Plus className="h-3 w-3" /> Add
-                    </button>
-                  </>
-                )}
-              </div>
+              <p className="text-[10px] leading-snug text-[#667085]">
+                Pick each color directly, just like a layer. Click Match base to inherit the Base color.
+              </p>
             </div>
 
             {/* Mitten thumb / finger / top trim colors (auto-shown when enabled) */}
@@ -3007,7 +3442,7 @@ export function GarmentLeftRail({
             )}
 
             {/* Add stripe / row fill band */}
-            <div className={cn('space-y-2', (onSwapGarmentColor || (garmentMode === 'mittens' && (effectiveMittenOpts.hasThumb || effectiveTopMode !== 'none'))) && 'border-t border-[#e4e7ec] pt-3')}>
+            <div className="space-y-2 border-t border-[#e4e7ec] pt-3">
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-[11px] font-semibold text-[#161e24]">Row fill / stripe band</span>
                 <span className="text-[10px] text-[#667085] tabular-nums">
@@ -3085,31 +3520,15 @@ export function GarmentLeftRail({
               </div>
             </div>
 
-            {/* Active stripe list (sorted top-to-bottom: higher rows on top, rows 1–4 & auto-synced cuff at bottom) */}
-            {sortedStripes.length === 0 && layout.rib.rows === 0 ? (
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[11px] text-[#667085]">No stripes or {trimShortLabel.toLowerCase()} yet. Fills render underneath motifs.</p>
-                <button
-                  type="button"
-                  onClick={() => onPatchLayout({ rib: { ...layout.rib, rows: 8 } })}
-                  className="shrink-0 rounded-md border border-[#dce1e8] bg-white px-2 py-1 text-[10.5px] font-semibold text-[#22736c] hover:border-[#22736c] whitespace-nowrap"
-                >
-                  + Add {trimShortLabel.toLowerCase()}
-                </button>
-              </div>
+            {/* Stripe / row fill layers (sorted top-to-bottom: higher rows on top) */}
+            {sortedStripes.length === 0 ? (
+              <p className="text-[11px] text-[#667085]">
+                No stripe or row fill layers yet. Fills render underneath motifs.
+              </p>
             ) : (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[10px] font-medium text-[#667085]">
-                  <span>Layers (top rows → bottom cast-on)</span>
-                  {layout.rib.rows === 0 && (
-                    <button
-                      type="button"
-                      onClick={() => onPatchLayout({ rib: { ...layout.rib, rows: 8 } })}
-                      className="font-semibold text-[#22736c] hover:underline"
-                    >
-                      + Add {trimShortLabel.toLowerCase()}
-                    </button>
-                  )}
+                  <span>Stripe / fill layers (top rows → bottom cast-on)</span>
                 </div>
                 <div className="divide-y divide-[#e4e7ec] rounded-lg border border-[#e4e7ec] bg-white">
                   {sortedStripes.map(({ stripe: s, bLow, bHigh, overlapsCuff }) => {
@@ -3153,87 +3572,12 @@ export function GarmentLeftRail({
                         {overlapsCuff && (
                           <div className="mt-1 flex items-center gap-1 text-[10px] font-medium text-[#b45309]">
                             <AlertTriangle className="h-3 w-3 shrink-0" />
-                            <span>Overlaps {trimShortLabel.toLowerCase()} rows 1–{layout.rib.rows}</span>
+                            <span>Overlaps bottom rib rows 1–{layout.rib.rows}</span>
                           </div>
                         )}
                       </div>
                     );
                   })}
-
-                  {/* Auto-shown synced Cuff / Brim / Hem band at the bottom cast-on edge */}
-                  {layout.rib.rows > 0 && (
-                    <div className="bg-[#f6f9f8] px-2.5 py-2">
-                      <div className="flex items-center gap-2">
-                        {onChangeBrimColor ? (
-                          <label
-                            className="relative flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded border border-black/15"
-                            title={
-                              hasCustomBrimColor
-                                ? `${trimLabel} color (${effectiveBrimColor.toUpperCase()})`
-                                : `Matches base yarn — click to pick contrast ${trimShortLabel.toLowerCase()} color`
-                            }
-                          >
-                            <input
-                              type="color"
-                              value={effectiveBrimColor}
-                              onChange={(e) => onChangeBrimColor(e.target.value.toLowerCase())}
-                              className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                              aria-label={`${trimLabel} color`}
-                            />
-                            <span className="h-full w-full" style={{ backgroundColor: effectiveBrimColor }} />
-                          </label>
-                        ) : (
-                          <span
-                            className="h-6 w-6 shrink-0 rounded border border-black/15"
-                            style={{ backgroundColor: effectiveBrimColor }}
-                          />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-[11.5px] font-semibold text-[#143733]">{trimLabel}</span>
-                            <span className="shrink-0 text-[9.5px] font-semibold text-[#22736c]">Auto</span>
-                          </div>
-                          <div className="text-[10px] text-[#566d6a] tabular-nums">
-                            {layout.rib.rows === 1 ? 'Row 1' : `Rows 1–${layout.rib.rows}`} · {layout.rib.type.replace('x', '×')}
-                            {trimHeightCm > 0 ? ` · ~${trimHeightCm} cm` : ''}
-                          </div>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-0.5 rounded-md border border-[#dce1e8] bg-white px-0.5 py-0.5">
-                          <button
-                            type="button"
-                            onClick={() => onPatchLayout({ rib: { ...layout.rib, rows: Math.max(0, layout.rib.rows - 1) } })}
-                            className={cn(ICON_BTN_CLASS, 'h-5 w-5')}
-                            aria-label={`Decrease ${trimShortLabel.toLowerCase()} rows`}
-                          >
-                            <Minus className="h-2.5 w-2.5" />
-                          </button>
-                          <span className="min-w-[20px] text-center text-[10px] font-semibold text-[#161e24] tabular-nums">
-                            {layout.rib.rows}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => onPatchLayout({ rib: { ...layout.rib, rows: Math.min(40, layout.rib.rows + 1) } })}
-                            className={cn(ICON_BTN_CLASS, 'h-5 w-5')}
-                            aria-label={`Increase ${trimShortLabel.toLowerCase()} rows`}
-                          >
-                            <Plus className="h-2.5 w-2.5" />
-                          </button>
-                        </div>
-                      </div>
-                      {onChangeBrimColor && hasCustomBrimColor && (
-                        <div className="mt-1.5 flex items-center justify-between pl-8 text-[10px] text-[#566d6a] tabular-nums">
-                          <span>Contrast: {effectiveBrimColor.toUpperCase()}</span>
-                          <button
-                            type="button"
-                            onClick={() => onChangeBrimColor(null)}
-                            className="font-semibold text-[#22736c] hover:underline"
-                          >
-                            Match base
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
                 </div>
               </div>
             )}
@@ -3242,7 +3586,9 @@ export function GarmentLeftRail({
       </section>
 
       {/* Library chart picker modal */}
-      {pickerOpen && (
+      {pickerOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-[#161e24]/40 backdrop-blur-[2px]" onClick={() => setPickerOpen(false)} />
           <div
@@ -3309,7 +3655,8 @@ export function GarmentLeftRail({
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </aside>
   );

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, Shirt, X } from 'lucide-react';
-import type { ChartRecord, GarmentLayoutState } from '@stitchgrid/core';
+import { createPortal } from 'react-dom';
+import { Download, Ruler, Shirt, X } from 'lucide-react';
+import { resolveCardiganButtons, resolveGarmentMeasurements, resolveSleeveSize, type ChartRecord, type GarmentLayoutState } from '@stitchgrid/core';
 import { KnitwearStage } from '@/components/editor/KnitwearStage';
 import {
+  CARDIGAN_CONSTRUCTION_OPTIONS,
   SWEATER_CONSTRUCTION_OPTIONS,
   type ComposedGarmentResult,
 } from '@/lib/garmentStudio';
@@ -51,6 +53,7 @@ export function GarmentLivePreviewModal({
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [stageZoom, setStageZoom] = useState(1);
   const [stageKey, setStageKey] = useState(0);
+  const [showMeasurements, setShowMeasurements] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -65,20 +68,33 @@ export function GarmentLivePreviewModal({
     if (open) {
       setStageZoom(1);
       setStageKey((k) => k + 1);
+      setShowMeasurements(false);
     }
   }, [open]);
 
-  if (!open) return null;
+  if (!open || typeof document === 'undefined') return null;
 
   const doc: ChartRecord = displayComposed.doc;
+  const measurements = resolveGarmentMeasurements(layout);
+  const cardiganButtons = garmentMode === 'cardigan' ? resolveCardiganButtons(layout) : null;
+  const sleeveSize = resolveSleeveSize(layout);
+  const sleeveTag = (garmentMode === 'sweater' || garmentMode === 'cardigan') && layout.sleeveStyle === 'sleeveless'
+    ? ' · Sleeveless'
+    : '';
   const garmentLabel =
     garmentMode === 'sweater'
-      ? `Sweater · ${SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop'}`
+      ? `Sweater · ${SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop'}${sleeveTag}`
+      : garmentMode === 'cardigan'
+        ? `Cardigan · ${CARDIGAN_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.cardigan.construction)?.shortLabel ?? 'Button'}${sleeveTag}`
       : garmentMode === 'beanie'
         ? `Beanie · ${BEANIE_CONSTRUCTION_OPTIONS.find((o) => o.id === beanieConstruction)?.shortLabel ?? 'Cuffed'}`
         : garmentMode === 'mittens'
           ? `Mittens · ${MITTEN_CONSTRUCTION_OPTIONS.find((o) => o.id === mittenConstruction)?.shortLabel ?? 'Open'}`
           : `Free size · ${displayComposed.grid.actualWidthCm}×${displayComposed.grid.actualHeightCm} cm`;
+  const measurementWidthLabel =
+    layout.wrapX ? 'Circumference' : garmentMode === 'mittens' ? 'Hand circumference' : 'Width';
+  const measurementHeightLabel =
+    garmentMode === 'beanie' ? 'Hat height' : garmentMode === 'mittens' ? 'Mitten length' : garmentMode === 'free' ? 'Height' : 'Body length';
 
   const applyPresetZoom = (z: number) => {
     setStageZoom(z);
@@ -104,7 +120,7 @@ export function GarmentLivePreviewModal({
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5">
       <div
         className="absolute inset-0 bg-[#161e24]/55 backdrop-blur-[2px]"
@@ -129,6 +145,22 @@ export function GarmentLivePreviewModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowMeasurements((v) => !v)}
+              aria-pressed={showMeasurements}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition whitespace-nowrap',
+                showMeasurements
+                  ? 'border-[#22736c] bg-[#e6f2f0] text-[#143733]'
+                  : 'border-[#dce1e8] bg-white text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
+              )}
+              title="Show finished garment measurements on the preview"
+            >
+              <Ruler className="h-3.5 w-3.5" />
+              {showMeasurements ? 'Hide size guide' : 'Show size guide'}
+            </button>
+
             {/* Quick zoom presets */}
             <div
               className="flex items-center gap-0.5 rounded-lg border border-[#e4e7ec] bg-[#eef0f3] p-0.5"
@@ -200,7 +232,7 @@ export function GarmentLivePreviewModal({
 
         {/* High-res zoomable stage */}
         <div className="thin-scroll flex-1 overflow-y-auto bg-[#eef0f3] p-3 sm:p-5">
-          <div className="mx-auto w-full max-w-[920px]">
+          <div className="relative mx-auto w-full max-w-[920px]">
             <KnitwearStage
               key={stageKey}
               svgRef={svgRef}
@@ -209,13 +241,21 @@ export function GarmentLivePreviewModal({
               quality="modal"
               baseYarn={layout.baseYarnHex}
               placement="exact"
-              construction={layout.sweater.construction}
+              construction={garmentMode === 'cardigan' ? layout.cardigan.construction : layout.sweater.construction}
+              sleeveStyle={layout.sleeveStyle}
+              measurements={measurements}
+              cardiganButtons={cardiganButtons}
+              sleeveSize={sleeveSize}
+              wrapX={layout.wrapX}
               beanieConstruction={beanieConstruction}
               mittenConstruction={mittenConstruction}
               mittenOptions={mittenOptions}
               ribType={layout.rib.type}
               ribRows={layout.rib.rows}
+              cuffRibRows={layout.rib.cuffRows}
+              neckRibRows={layout.rib.neckRows}
               brimColor={brimColor}
+              partColors={layout.partColors}
               showPom={beaniePom}
               borShiftCols={layout.wrapX ? layout.borShiftCols : 0}
               viewSide={isBackFocused ? 'back' : 'front'}
@@ -224,6 +264,28 @@ export function GarmentLivePreviewModal({
               neutralBackdrop={true}
               initialZoom={stageZoom}
             />
+            {showMeasurements && (
+              <div className="pointer-events-none absolute inset-0 z-10" aria-hidden="true">
+                {/* Width / circumference measurement arrow */}
+                <div className="absolute top-3 left-[8%] right-[8%] flex items-center">
+                  <span className="h-0 w-0 shrink-0 border-y-[4px] border-l-[7px] border-y-transparent border-l-[#22736c]" />
+                  <span className="h-[2px] flex-1 bg-[#22736c]" />
+                  <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#22736c]/30 bg-white/95 px-2.5 py-0.5 text-[10.5px] font-semibold text-[#143733] shadow-sm whitespace-nowrap">
+                    {measurementWidthLabel} · {displayComposed.grid.actualWidthCm} cm
+                  </span>
+                  <span className="h-0 w-0 shrink-0 border-y-[4px] border-r-[7px] border-y-transparent border-r-[#22736c]" />
+                </div>
+                {/* Height / length measurement arrow */}
+                <div className="absolute top-[9%] right-3 bottom-[9%] flex flex-col items-center">
+                  <span className="h-0 w-0 shrink-0 border-x-[4px] border-b-[7px] border-x-transparent border-b-[#22736c]" />
+                  <span className="w-[2px] flex-1 bg-[#22736c]" />
+                  <span className="h-0 w-0 shrink-0 border-x-[4px] border-t-[7px] border-x-transparent border-t-[#22736c]" />
+                  <span className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 -rotate-90 rounded-full border border-[#22736c]/30 bg-white/95 px-2.5 py-0.5 text-[10.5px] font-semibold text-[#143733] shadow-sm whitespace-nowrap">
+                    {measurementHeightLabel} · {displayComposed.grid.actualHeightCm} cm
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
           <p className="mx-auto mt-2.5 max-w-[820px] text-center text-[11.5px] text-[#667085]">
             High-resolution render (3.2× texture density). Double-click anywhere to zoom toward individual spun fibers, or drag to pan while zoomed (up to 6×).
@@ -257,6 +319,7 @@ export function GarmentLivePreviewModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

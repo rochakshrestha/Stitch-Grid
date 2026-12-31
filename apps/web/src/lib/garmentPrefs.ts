@@ -2,6 +2,7 @@ import {
   DEFAULT_BASE_YARN_SWATCHES,
   type BaseYarnSwatch,
   type ChartRecord,
+  type GarmentSleeveStyle,
   type GarmentType,
 } from '@stitchgrid/core';
 
@@ -68,7 +69,7 @@ export function loadChartStudioMeta(chartId: string): ChartStudioMeta {
     const raw = window.localStorage.getItem(META_KEY_PREFIX + chartId);
     if (!raw) return { garmentMode: null, swatchWeightG: null };
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const validModes: StudioGarmentMode[] = ['beanie', 'sweater', 'mittens', 'free'];
+    const validModes: StudioGarmentMode[] = ['beanie', 'sweater', 'cardigan', 'mittens', 'free'];
     const garmentMode = validModes.includes(parsed.garmentMode as StudioGarmentMode)
       ? (parsed.garmentMode as StudioGarmentMode)
       : null;
@@ -356,8 +357,9 @@ const GLOBAL_DEFAULTS_KEY = 'stitchgrid.garment.userDefaults.v1';
 
 export interface StoredPanelPrefs {
   leftGauge: boolean;
+  leftShape: boolean;
   leftSize: boolean;
-  leftDetails: boolean;
+  leftRib: boolean;
   leftPresets: boolean;
   leftMotifs: boolean;
   leftStripes: boolean;
@@ -369,12 +371,13 @@ export interface StoredPanelPrefs {
 
 export const DEFAULT_PANEL_PREFS: StoredPanelPrefs = {
   leftGauge: false,
+  leftShape: false,
   leftSize: false,
-  leftDetails: false,
+  leftRib: false,
   leftPresets: false,
   leftMotifs: false,
   leftStripes: false,
-  rightPreview: false,
+  rightPreview: true,
   rightAiFit: false,
   rightChecks: false,
   rightYarn: false,
@@ -385,6 +388,8 @@ export interface StoredGarmentModePref {
   heightCm?: number;
   ribType?: '1x1' | '2x2' | '3x2';
   ribRows?: number;
+  ribCuffRows?: number;
+  ribNeckRows?: number;
   wrapX?: boolean;
   brimColor?: string | null;
 }
@@ -555,8 +560,9 @@ export function loadPanelPrefs(): StoredPanelPrefs {
     const p = JSON.parse(raw) as Partial<StoredPanelPrefs>;
     return {
       leftGauge: Boolean(p.leftGauge),
+      leftShape: Boolean(p.leftShape),
       leftSize: Boolean(p.leftSize),
-      leftDetails: Boolean(p.leftDetails),
+      leftRib: Boolean(p.leftRib),
       leftPresets: Boolean(p.leftPresets),
       leftMotifs: Boolean(p.leftMotifs),
       leftStripes: Boolean(p.leftStripes),
@@ -609,6 +615,7 @@ export function saveGarmentModePref(
 
 export function estimateGarmentYarnWeight(opts: {
   garmentMode: StudioGarmentMode;
+  sleeveStyle?: GarmentSleeveStyle;
   swatchWidthCm: number;
   swatchHeightCm: number;
   swatchWeightG: number | null;
@@ -616,7 +623,7 @@ export function estimateGarmentYarnWeight(opts: {
   actualHeightCm: number;
   doc: ChartRecord;
 }): YarnWeightEstimate | null {
-  const { garmentMode, swatchWidthCm, swatchHeightCm, swatchWeightG, actualWidthCm, actualHeightCm, doc } = opts;
+  const { garmentMode, sleeveStyle = 'sleeves', swatchWidthCm, swatchHeightCm, swatchWeightG, actualWidthCm, actualHeightCm, doc } = opts;
   if (!swatchWeightG || swatchWeightG <= 0 || swatchWidthCm <= 0 || swatchHeightCm <= 0) return null;
 
   const swatchArea = swatchWidthCm * swatchHeightCm;
@@ -630,8 +637,21 @@ export function estimateGarmentYarnWeight(opts: {
     multiplier = 1.08;
     multiplierNote = 'Beanie tube (+8% crown & brim)';
   } else if (garmentMode === 'sweater') {
-    multiplier = 2.95;
-    multiplierNote = 'Full sweater (front, back & sleeves)';
+    if (sleeveStyle === 'sleeveless') {
+      multiplier = 1.85;
+      multiplierNote = 'Sleeveless sweater (front & back)';
+    } else {
+      multiplier = 2.95;
+      multiplierNote = 'Full sweater (front, back & sleeves)';
+    }
+  } else if (garmentMode === 'cardigan') {
+    if (sleeveStyle === 'sleeveless') {
+      multiplier = 1.95;
+      multiplierNote = 'Sleeveless cardigan (front bands & back)';
+    } else {
+      multiplier = 3.05;
+      multiplierNote = 'Full cardigan (front bands, back & sleeves)';
+    }
   } else if (garmentMode === 'mittens') {
     multiplier = 2.24;
     multiplierNote = 'Pair of mittens (+thumb gussets)';

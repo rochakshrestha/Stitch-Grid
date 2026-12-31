@@ -6,6 +6,7 @@ import {
   chartToSymbolRows,
   composeGarmentCore,
   createChartDoc,
+  defaultGarmentLayout,
   diffChartDocs,
   dryRunChartOps,
   fitGarmentDeterministic,
@@ -15,6 +16,10 @@ import {
   generateGarmentInstructions,
   renderGarmentOfflineHTML,
   renderGarmentSVG,
+  resolveCardiganButtons,
+  resolveGarmentMeasurements,
+  resolveSleeveSize,
+  resolveSweaterSeamMetrics,
   validateGarmentLayoutStrict,
   type GarmentSourceChart,
 } from '../src/index.ts';
@@ -90,6 +95,179 @@ describe('validateGarmentLayoutStrict', () => {
     if (res.ok) {
       expect(res.warnings.length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('sleeve options & sleeve size', () => {
+  test('strict schema accepts sleeveStyle/sleeveSize and rejects invalid values', () => {
+    const ok = validateGarmentLayoutStrict({
+      garment: 'sweater',
+      sleeveStyle: 'sleeveless',
+      sleeveSize: { lengthCm: 46, widthCm: 22 },
+    });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.state.sleeveStyle).toBe('sleeveless');
+      expect(ok.state.sleeveSize).toEqual({ lengthCm: 46, widthCm: 22 });
+    }
+
+    const bad = validateGarmentLayoutStrict({
+      garment: 'cardigan',
+      sleeveStyle: 'cap',
+      sleeveSize: { lengthCm: 2, widthCm: 500 },
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      const fields = new Set(bad.errors.map((e) => e.field));
+      expect(fields.has('sleeveStyle')).toBe(true);
+      expect(fields.has('sleeveSize.lengthCm')).toBe(true);
+      expect(fields.has('sleeveSize.widthCm')).toBe(true);
+    }
+  });
+
+  test('normalizes defaults and resolves custom sleeve dimensions', () => {
+    const layout = defaultGarmentLayout({ garment: 'cardigan' });
+    expect(layout.sleeveStyle).toBe('sleeves');
+    expect(layout.sleeveSize).toEqual({ lengthCm: null, widthCm: null });
+    const auto = resolveSleeveSize(layout);
+    expect(auto.lengthCm).toBeGreaterThan(22);
+    expect(auto.widthCm).toBeGreaterThan(12);
+
+    const custom = resolveSleeveSize({
+      targetSize: { widthCm: 52, heightCm: 62 },
+      sleeveSize: { lengthCm: 48, widthCm: 24 },
+    });
+    expect(custom).toEqual({ lengthCm: 48, widthCm: 24 });
+  });
+
+  test('deterministic fit preserves sleeve style and emits sleeveless instructions', () => {
+    const res = fitGarmentDeterministic({
+      garment: 'sweater',
+      sleeveStyle: 'sleeveless',
+      sleeveSize: { lengthCm: 44, widthCm: 21 },
+      motifs: [],
+    });
+    expect(res.layout.sleeveStyle).toBe('sleeveless');
+    expect(res.layout.sleeveSize).toEqual({ lengthCm: 44, widthCm: 21 });
+
+    const sources = { 'star-1': sampleMotif() };
+    res.layout.gridOverrides = { cols: 24, rows: 24 };
+    res.layout.rib = { type: '1x1', rows: 4, cuffRows: 6, neckRows: 3 };
+    const composed = composeGarmentCore(res.layout, sources, 'Sleeveless sweater');
+    const ins = generateGarmentInstructions(composed, res.layout, 'Sleeveless sweater');
+    const sections = ins.assemblyOrder.map((step) => step.section);
+    expect(sections).toContain('Sleeveless armholes');
+    expect(sections).not.toContain('Sleeves (make 2)');
+
+    const withSleeves = { ...res.layout, sleeveStyle: 'sleeves' as const };
+    const composedSleeved = composeGarmentCore(withSleeves, sources, 'Sweater');
+    const insSleeved = generateGarmentInstructions(composedSleeved, withSleeves, 'Sweater');
+    const sleevedSections = insSleeved.assemblyOrder.map((step) => step.section);
+    expect(sleevedSections).toContain('Sleeves (make 2)');
+    expect(sleevedSections).not.toContain('Sleeveless armholes');
+    expect(insSleeved.assemblyOrder.find((s) => s.section === 'Sleeves (make 2)')?.text).toContain('44 cm');
+  });
+});
+
+describe('garment measurements & cardigan buttons', () => {
+  test('strict schema accepts measurement groups and rejects out-of-range values', () => {
+    const ok = validateGarmentLayoutStrict({
+      garment: 'cardigan',
+      measurements: { waistCm: 50, centerBackLengthCm: 64, frontDropCm: 10 },
+      cardiganButtons: { buttonholeSizeCm: 2, buttonGapCm: 8, buttonStartCm: 3, placketWidthCm: 3, placketLengthCm: 55 },
+    });
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.state.measurements.waistCm).toBe(50);
+      expect(ok.state.cardiganButtons.buttonGapCm).toBe(8);
+    }
+    const bad = validateGarmentLayoutStrict({
+      garment: 'sweater',
+      measurements: { waistCm: -1 },
+      cardiganButtons: { buttonGapCm: 999 },
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      const fields = new Set(bad.errors.map((e) => e.field));
+      expect(fields.has('measurements.waistCm')).toBe(true);
+      expect(fields.has('cardiganButtons.buttonGapCm')).toBe(true);
+    }
+  });
+
+  test('resolves auto measurements and honours overrides', () => {
+    const layout = defaultGarmentLayout({ garment: 'sweater' });
+    const auto = resolveGarmentMeasurements(layout);
+    expect(auto.centerBackLengthCm).toBe(62);
+    expect(auto.waistCm).toBe(52);
+    expect(auto.shoulderFullWidthCm).toBeGreaterThan(30);
+    expect(auto.neckSizeCm).toBeGreaterThan(10);
+    expect(auto.cuffWidthCm).toBeGreaterThan(0);
+
+    const custom = {
+      ...layout,
+      measurements: { ...layout.measurements, waistCm: 48, shoulderFullWidthCm: 44, centerBackLengthCm: 66 },
+    };
+    const resolved = resolveGarmentMeasurements(custom);
+    expect(resolved.waistCm).toBe(48);
+    expect(resolved.shoulderFullWidthCm).toBe(44);
+    expect(resolved.centerBackLengthCm).toBe(66);
+
+    const sleeveless = { ...layout, sleeveStyle: 'sleeveless' as const };
+    expect(resolveGarmentMeasurements(sleeveless).cuffWidthCm).toBe(0);
+  });
+
+  test('seam guide geometry reflects measurement overrides for grid shaping', () => {
+    const layout = defaultGarmentLayout({ garment: 'sweater' });
+    const base = resolveSweaterSeamMetrics(layout, 104, 160);
+    const custom = {
+      ...layout,
+      measurements: {
+        ...layout.measurements,
+        neckSizeCm: 30,
+        frontDropCm: 20,
+        backDropCm: 5,
+        shoulderFullWidthCm: 38,
+        shoulderDropCm: 10,
+        armholeCm: 30,
+      },
+    };
+    const next = resolveSweaterSeamMetrics(custom, 104, 160);
+    expect(next.neckRightCol - next.neckLeftCol).toBeGreaterThan(base.neckRightCol - base.neckLeftCol);
+    expect(next.neckDepthRows).toBeGreaterThan(base.neckDepthRows);
+    expect(next.armholeBottomRow).toBeGreaterThan(base.armholeBottomRow);
+    expect(next.shoulderSlopeRows).toBeGreaterThan(base.shoulderSlopeRows);
+    expect(next.armholeInsetCols).toBeGreaterThan(base.armholeInsetCols);
+  });
+
+  test('resolves cardigan button count and emits measurements in instructions', () => {
+    const layout = defaultGarmentLayout({ garment: 'cardigan' });
+    const buttons = resolveCardiganButtons(layout);
+    expect(buttons.buttonCount).toBeGreaterThanOrEqual(4);
+    expect(buttons.placketWidthCm).toBe(3);
+    expect(buttons.buttonGapCm).toBeGreaterThan(2);
+
+    const custom = {
+      ...layout,
+      cardiganButtons: {
+        buttonholeSizeCm: 2,
+        buttonGapCm: 10,
+        buttonStartCm: 5,
+        placketWidthCm: 3.5,
+        placketLengthCm: 55,
+      },
+    };
+    const b2 = resolveCardiganButtons(custom);
+    expect(b2.buttonCount).toBe(6);
+    expect(b2.placketWidthCm).toBe(3.5);
+
+    const composed = composeGarmentCore(custom, {}, 'Cardigan');
+    const ins = generateGarmentInstructions(composed, custom, 'Cardigan');
+    expect(ins.cardiganButtons?.buttonCount).toBe(6);
+    expect(ins.assemblyOrder.some((step) => step.section === 'Measurements')).toBe(true);
+    expect(ins.assemblyOrder.some((step) => step.section === 'Cardigan band & buttons')).toBe(true);
+    const md = garmentInstructionsToMarkdown(ins);
+    expect(md).toContain('Body measurements');
+    expect(md).toContain('Cardigan buttons & placket');
   });
 });
 
@@ -197,7 +375,7 @@ describe('garment composition, render, instructions, export, and offline HTML', 
   test('composes stripes + motifs, reports missing source, detects floats, and renders all formats', () => {
     const layout = structuredClone(GARMENT_LAYOUT_EXAMPLES.beanie);
     layout.gridOverrides = { cols: 24, rows: 24 };
-    layout.rib = { type: '2x2', rows: 4 };
+    layout.rib = { type: '2x2', rows: 4, cuffRows: 0, neckRows: 0 };
     layout.stripes = [{ id: 's1', startRow: 10, endRow: 11, hex: '#c0392b', label: 'Red stripe' }];
     layout.motifs = [
       {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Maximize2, Minus, Plus } from 'lucide-react';
-import type { ChartRecord, RibType, SweaterConstruction } from '@stitchgrid/core';
+import type { CardiganConstruction, ChartRecord, GarmentPartColors, GarmentSleeveStyle, ResolvedCardiganButtons, ResolvedGarmentMeasurements, RibType, SweaterConstruction } from '@stitchgrid/core';
 import { KnitwearSvg, type Garment } from './KnitwearSvg';
 import type { KnitPlacement, YarnStyle } from '@/lib/knitTile';
 import type { BeanieConstruction, MittenConstruction, StoredMittenOptions } from '@/lib/garmentPrefs';
@@ -12,7 +12,7 @@ const MIN_ZOOM = 1;
 const MAX_ZOOM = 6;
 
 function defaultFocus(garment: Garment): { x: number; y: number } {
-  if (garment === 'sweater') return { x: 320, y: 278 };
+  if (garment === 'sweater' || garment === 'cardigan') return { x: 320, y: 278 };
   if (garment === 'mittens') return { x: 320, y: 288 };
   if (garment === 'free') return { x: 320, y: 276 };
   return { x: 320, y: 292 };
@@ -25,13 +25,21 @@ interface KnitwearStageProps {
   yarnStyle?: YarnStyle;
   baseYarn?: string;
   placement?: KnitPlacement;
-  construction?: SweaterConstruction;
+  construction?: SweaterConstruction | CardiganConstruction;
+  sleeveStyle?: GarmentSleeveStyle;
+  measurements?: ResolvedGarmentMeasurements;
+  cardiganButtons?: ResolvedCardiganButtons | null;
+  sleeveSize?: { lengthCm: number; widthCm: number };
+  wrapX?: boolean;
   beanieConstruction?: BeanieConstruction;
   mittenConstruction?: MittenConstruction;
   mittenOptions?: StoredMittenOptions;
   ribType?: RibType;
   ribRows?: number;
+  cuffRibRows?: number;
+  neckRibRows?: number;
   brimColor?: string | null;
+  partColors?: GarmentPartColors;
   showPom?: boolean | null;
   borShiftCols?: number;
   viewSide?: 'front' | 'back';
@@ -56,12 +64,20 @@ export function KnitwearStage({
   baseYarn,
   placement,
   construction,
+  sleeveStyle,
+  measurements,
+  cardiganButtons,
+  sleeveSize,
+  wrapX,
   beanieConstruction,
   mittenConstruction,
   mittenOptions,
   ribType,
   ribRows,
+  cuffRibRows,
+  neckRibRows,
   brimColor,
+  partColors,
   showPom,
   borShiftCols,
   viewSide,
@@ -192,12 +208,20 @@ export function KnitwearStage({
           baseYarn={baseYarn}
           placement={placement}
           construction={construction}
+          sleeveStyle={sleeveStyle}
+          measurements={measurements}
+          cardiganButtons={cardiganButtons}
+          sleeveSize={sleeveSize}
+          wrapX={wrapX}
           beanieConstruction={beanieConstruction}
           mittenConstruction={mittenConstruction}
           mittenOptions={mittenOptions}
           ribType={ribType}
           ribRows={ribRows}
+          cuffRibRows={cuffRibRows}
+          neckRibRows={neckRibRows}
           brimColor={brimColor}
+          partColors={partColors}
           showPom={showPom}
           borShiftCols={borShiftCols}
           viewSide={viewSide}
@@ -220,7 +244,7 @@ export function KnitwearStage({
             type="button"
             onClick={() => applyZoom(zoom / 1.45)}
             disabled={zoom <= MIN_ZOOM + 0.001}
-            className="icon-btn h-7 w-7 sm:h-7 sm:w-7"
+            className="icon-btn h-9 w-9 sm:h-9 sm:w-9"
             title="Zoom out"
             aria-label="Zoom out preview"
           >
@@ -233,7 +257,7 @@ export function KnitwearStage({
             type="button"
             onClick={() => applyZoom(zoom * 1.45)}
             disabled={zoom >= MAX_ZOOM - 0.001}
-            className="icon-btn h-7 w-7 sm:h-7 sm:w-7"
+            className="icon-btn h-9 w-9 sm:h-9 sm:w-9"
             title="Zoom in"
             aria-label="Zoom in preview"
           >
@@ -243,7 +267,7 @@ export function KnitwearStage({
             type="button"
             onClick={reset}
             disabled={zoom <= MIN_ZOOM + 0.001}
-            className="icon-btn h-7 w-7 sm:h-7 sm:w-7"
+            className="icon-btn h-9 w-9 sm:h-9 sm:w-9"
             title="Reset zoom"
             aria-label="Reset preview zoom"
           >

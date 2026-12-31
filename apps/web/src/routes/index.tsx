@@ -48,7 +48,8 @@ export const Route = createFileRoute('/')({
 
 const GARMENT_OPTIONS: ReadonlyArray<{ id: GarmentType; label: string; detail: string }> = [
   { id: 'beanie', label: 'Beanie', detail: 'Crown shaping & brim ribbing' },
-  { id: 'sweater', label: 'Sweater', detail: 'Front, back & sleeve layout' },
+  { id: 'sweater', label: 'Sweater', detail: 'Body + sleeve panels & shaping' },
+  { id: 'cardigan', label: 'Cardigan', detail: 'Open-front constructions & ribbing' },
   { id: 'mittens', label: 'Mittens', detail: 'Paired cuff, hand & thumb' },
   { id: 'free', label: 'Free size', detail: 'Custom dimensions & gauge' },
 ];
@@ -500,9 +501,11 @@ function HomePage() {
                         ? 'Beanie'
                         : g.garment === 'sweater'
                           ? 'Sweater'
-                          : g.garment === 'mittens'
-                            ? 'Mittens'
-                            : 'Free size';
+                          : g.garment === 'cardigan'
+                            ? 'Cardigan'
+                            : g.garment === 'mittens'
+                              ? 'Mittens'
+                              : 'Free size';
                     return (
                       <article
                         key={g.id}

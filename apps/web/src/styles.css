@@ -89,6 +89,17 @@
   }
 }
 
+@media (pointer: coarse), (any-pointer: pen) {
+  .tool-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .icon-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
 @layer utilities {
   .paper-dots {
     background-color: var(--color-paper);

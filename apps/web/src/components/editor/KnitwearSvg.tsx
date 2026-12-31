@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { ChartRecord, RibType, SweaterConstruction } from '@stitchgrid/core';
+import type { CardiganConstruction, ChartRecord, GarmentPartColors, GarmentSleeveStyle, ResolvedCardiganButtons, ResolvedGarmentMeasurements, RibType, SweaterConstruction } from '@stitchgrid/core';
 import { GARMENT_H, GARMENT_W, renderGarmentDataUrl } from '@/lib/knitGarment';
 import {
   KNIT_BASE_YARN,
@@ -10,7 +10,15 @@ import {
 } from '@/lib/knitTile';
 import type { BeanieConstruction, MittenConstruction, StoredMittenOptions } from '@/lib/garmentPrefs';
 
-export type Garment = 'sweater' | 'beanie' | 'mittens' | 'free';
+export type Garment = 'sweater' | 'cardigan' | 'beanie' | 'mittens' | 'free';
+
+/** Garments offered by the compact chart preview surfaces (not the full Garment Studio). */
+export const GARMENT_OPTIONS: Array<{ id: Garment; label: string }> = [
+  { id: 'sweater', label: 'Sweater' },
+  { id: 'beanie', label: 'Beanie' },
+  { id: 'mittens', label: 'Mittens' },
+  { id: 'cardigan', label: 'Cardigan' },
+];
 
 interface KnitwearSvgProps {
   doc: ChartRecord;
@@ -21,13 +29,21 @@ interface KnitwearSvgProps {
   yarnStyle?: YarnStyle;
   baseYarn?: string;
   placement?: KnitPlacement;
-  construction?: SweaterConstruction;
+  construction?: SweaterConstruction | CardiganConstruction;
+  sleeveStyle?: GarmentSleeveStyle;
+  measurements?: ResolvedGarmentMeasurements;
+  cardiganButtons?: ResolvedCardiganButtons | null;
+  sleeveSize?: { lengthCm: number; widthCm: number };
+  wrapX?: boolean;
   beanieConstruction?: BeanieConstruction;
   mittenConstruction?: MittenConstruction;
   mittenOptions?: StoredMittenOptions;
   ribType?: RibType;
   ribRows?: number;
+  cuffRibRows?: number;
+  neckRibRows?: number;
   brimColor?: string | null;
+  partColors?: GarmentPartColors;
   showPom?: boolean | null;
   borShiftCols?: number;
   viewSide?: 'front' | 'back';
@@ -51,12 +67,20 @@ export function KnitwearSvg({
   baseYarn = KNIT_BASE_YARN,
   placement = 'motif',
   construction,
+  sleeveStyle,
+  measurements,
+  cardiganButtons,
+  sleeveSize,
+  wrapX,
   beanieConstruction,
   mittenConstruction,
   mittenOptions,
   ribType,
   ribRows,
+  cuffRibRows,
+  neckRibRows,
   brimColor,
+  partColors,
   showPom,
   borShiftCols,
   viewSide = 'front',
@@ -77,12 +101,20 @@ export function KnitwearSvg({
         baseYarn,
         placement,
         construction,
+        sleeveStyle,
+        measurements,
+        cardiganButtons,
+        sleeveSize,
+        wrapX,
         beanieConstruction,
         mittenConstruction,
         mittenOptions,
         ribType,
         ribRows,
+        cuffRibRows,
+        neckRibRows,
         brimColor,
+        partColors,
         showPom,
         borShiftCols,
         viewSide,
@@ -98,12 +130,20 @@ export function KnitwearSvg({
       baseYarn,
       placement,
       construction,
+      sleeveStyle,
+      measurements,
+      cardiganButtons,
+      sleeveSize,
+      wrapX,
       beanieConstruction,
       mittenConstruction,
       mittenOptions,
       ribType,
       ribRows,
+      cuffRibRows,
+      neckRibRows,
       brimColor,
+      partColors,
       showPom,
       borShiftCols,
       viewSide,

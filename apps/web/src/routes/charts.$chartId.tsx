@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
@@ -93,7 +93,8 @@ import {
   type PaletteColor,
 } from '@stitchgrid/core';
 import { api, instructionsUrl, isVersionConflict, offlineChartUrl, renderUrl } from '@/lib/api';
-import { EditorCanvas, type ClipboardData, type SymmetryMode, type Tool } from '@/components/editor/EditorCanvas';
+import { EditorCanvas, type ClipboardData, type EditorCanvasHandle, type SymmetryMode, type Tool } from '@/components/editor/EditorCanvas';
+import { PEN_TOUCH_GRACE_MS } from '@/lib/tablet-input';
 import { PaletteRail } from '@/components/editor/PaletteRail';
 import { LayersPanel } from '@/components/editor/LayersPanel';
 import { CanvasContextMenu, type ContextMenuEntry } from '@/components/editor/CanvasContextMenu';
@@ -116,6 +117,7 @@ import { SpringPopover } from '@/components/SpringPopover';
 import { loadEditorViewOptions, saveEditorViewOptions, type EditorViewOptions } from '@/lib/editor-view';
 import { formatFinishedSize } from '@/lib/gauge';
 import { KnitPreviewModal } from '@/components/editor/KnitPreviewModal';
+import { TabletPreviewWorkspace } from '@/components/editor/TabletPreviewWorkspace';
 import { ShortcutsHelpDialog } from '@/components/ShortcutsHelpDialog';
 import { ResizeHandle } from '@/components/ResizeHandle';
 import type { Garment } from '@/components/editor/KnitwearSvg';
@@ -363,11 +365,93 @@ function EditorPage() {
   const [panning, setPanning] = useState(false);
   const [pinching, setPinching] = useState(false);
   const [touchPanMode, setTouchPanMode] = useState(false);
+  const [penCapable, setPenCapable] = useState<boolean>(() => {
+    try {
+      return window.matchMedia('(any-pointer: pen)').matches;
+    } catch {
+      return false;
+    }
+  });
+  const [fingerDraw, setFingerDraw] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('stitchgrid:finger-draw');
+      if (saved === '1') return true;
+      if (saved === '0') return false;
+    } catch {
+      /* ignore */
+    }
+    try {
+      return !window.matchMedia('(any-pointer: pen)').matches;
+    } catch {
+      return true;
+    }
+  });
+  const toggleFingerDraw = useCallback(() => {
+    setFingerDraw((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('stitchgrid:finger-draw', next ? '1' : '0');
+      } catch {
+        /* ignore */
+      }
+      if (next) setTouchPanMode(false);
+      return next;
+    });
+  }, []);
+  const [toolDock, setToolDock] = useState<'left' | 'right' | 'top' | 'bottom'>(() => {
+    try {
+      const saved = window.localStorage.getItem('stitchgrid:tool-dock');
+      if (saved === 'left' || saved === 'right' || saved === 'top' || saved === 'bottom') return saved;
+    } catch {
+      /* ignore */
+    }
+    return 'left';
+  });
+  const cycleToolDock = useCallback(() => {
+    const order: Array<'left' | 'right' | 'bottom' | 'top'> = ['left', 'right', 'bottom', 'top'];
+    setToolDock((prev) => {
+      const next = order[(order.indexOf(prev) + 1) % order.length]!;
+      try {
+        window.localStorage.setItem('stitchgrid:tool-dock', next);
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
+  const [toolRailCollapsed, setToolRailCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('stitchgrid:tool-rail-collapsed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleToolRailCollapsed = useCallback(() => {
+    setToolRailCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('stitchgrid:tool-rail-collapsed', next ? '1' : '0');
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
   const [toolFlash, setToolFlash] = useState(0);
   const [importPending, setImportPending] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [knitOpen, setKnitOpen] = useState(false);
   const [knitGarment, setKnitGarment] = useState<Garment>('sweater');
+  const [tabletWorkspace, setTabletWorkspace] = useState<'chart' | 'preview'>('chart');
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = () => {
+      if (mq.matches) setTabletWorkspace('chart');
+    };
+    onChange();
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
   const [wandMode, setWandMode] = useState<WandMode>(() => {
     try {
       const saved = window.localStorage.getItem('stitchgrid:wand-mode');
@@ -455,6 +539,77 @@ function EditorPage() {
   const pinchRef = useRef<{ startDist: number; startCell: number; fx: number; fy: number } | null>(null);
   const pinchMidRef = useRef({ x: 0, y: 0 });
   const pinchFrameRef = useRef<number | null>(null);
+  const editorRef = useRef<EditorCanvasHandle | null>(null);
+  const fingerDrawRef = useRef(fingerDraw);
+  fingerDrawRef.current = fingerDraw;
+  /** True while a pen owns a canvas gesture; suppresses touch pinch/pan/palm handling. */
+  const penActiveRef = useRef(false);
+  /** Timestamp until which touches are treated as palm/resting-hand contacts after pen activity. */
+  const penGraceUntilRef = useRef(0);
+  const handlePenEvent = useCallback((active: boolean) => {
+    penActiveRef.current = active;
+    penGraceUntilRef.current = performance.now() + PEN_TOUCH_GRACE_MS;
+    if (!active) return;
+    // Pen wins over any touch gesture already tracked by the viewport.
+    touchPointersRef.current.clear();
+    suppressTouchRef.current = false;
+    if (panRef.current) {
+      const vp = viewportRef.current;
+      try {
+        if (vp?.hasPointerCapture(panRef.current.pointerId)) vp.releasePointerCapture(panRef.current.pointerId);
+      } catch {
+        /* ignore */
+      }
+      panRef.current = null;
+      setPanning(false);
+    }
+    if (pinchRef.current) {
+      pinchRef.current = null;
+      if (pinchFrameRef.current !== null) {
+        cancelAnimationFrame(pinchFrameRef.current);
+        pinchFrameRef.current = null;
+      }
+      setPinching(false);
+    }
+  }, []);
+  const isTouchSuppressedByPen = useCallback(() => {
+    return penActiveRef.current || performance.now() < penGraceUntilRef.current;
+  }, []);
+
+  const handleExportMenuClickCapture = useCallback((e: ReactMouseEvent<HTMLDivElement>) => {
+    const anchor = (e.target as HTMLElement | null)?.closest?.('a');
+    if (!anchor) return;
+    const href = anchor.getAttribute('href');
+    if (!href) return;
+    const download = anchor.getAttribute('download');
+    const hadActive = editorRef.current?.hasActiveStroke() ?? false;
+    editorRef.current?.flushActiveStroke();
+    setExportOpen(false);
+    if (!hadActive) return;
+    // Wait for the in-flight stroke save to land before the server-rendered download reads the chart.
+    e.preventDefault();
+    void queueRef.current.then(() => {
+      const a = document.createElement('a');
+      a.href = href;
+      if (download) a.download = download;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    });
+  }, []);
+
+  // Track pen capability changes (e.g. Apple Pencil paired/unpaired).
+  useEffect(() => {
+    let mq: MediaQueryList;
+    try {
+      mq = window.matchMedia('(any-pointer: pen)');
+    } catch {
+      return;
+    }
+    const onChange = () => setPenCapable(mq.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
 
   const applyDoc = useCallback(
     (next: ChartRecord) => {
@@ -810,6 +965,7 @@ function EditorPage() {
   replaceStateAndSaveRef.current = replaceStateAndSave;
 
   const handleUndo = useCallback(() => {
+    editorRef.current?.flushActiveStroke();
     const cur = docRef.current;
     if (!cur) return;
     const stack = undoRef.current;
@@ -824,6 +980,7 @@ function EditorPage() {
   }, [notify, replaceStateAndSave]);
 
   const handleRedo = useCallback(() => {
+    editorRef.current?.flushActiveStroke();
     const cur = docRef.current;
     if (!cur) return;
     const stack = redoRef.current;
@@ -1016,8 +1173,15 @@ function EditorPage() {
 
   const handleViewportPointerDownCapture = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'touch') {
-      touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       const target = e.target as HTMLElement | null;
+      const interactive = Boolean(target?.closest('button, a, input, textarea, select, [role="dialog"], [role="menu"]'));
+      // While a pen is down (or just was), touches are palm contacts: block them from ink, pan, and pinch.
+      if (!interactive && isTouchSuppressedByPen()) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      touchPointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (suppressTouchRef.current || touchPointersRef.current.size >= 2) {
         if (panRef.current) {
           panRef.current = null;
@@ -1028,7 +1192,9 @@ function EditorPage() {
         if (touchPointersRef.current.size === 2) beginTouchPinch();
         return;
       }
-      if (touchPanMode && !target?.closest('button, a, input, textarea, select, [role="dialog"]')) {
+      // With finger drawing off (pen-first tablets), a single finger pans instead of inking.
+      const panByTouch = touchPanMode || !fingerDrawRef.current;
+      if (panByTouch && !interactive) {
         const vp = viewportRef.current;
         if (vp) {
           e.preventDefault();
@@ -1106,6 +1272,11 @@ function EditorPage() {
   const handleViewportPointerEndCapture = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType !== 'touch') return;
     const touch = touchPointersRef.current;
+    if (!touch.has(e.pointerId) && isTouchSuppressedByPen()) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
     touch.delete(e.pointerId);
     const wasSuppressed = suppressTouchRef.current;
     if (panRef.current && panRef.current.pointerId === e.pointerId) {
@@ -3051,8 +3222,225 @@ function EditorPage() {
     return items;
   })();
 
+  const verticalRailDock = toolDock === 'left' || toolDock === 'right';
+  const railExpanded = showToolLabels && !toolRailCollapsed;
+
+  const renderToolRail = (horizontal: boolean) => {
+    const labelBtn = railExpanded
+      ? horizontal
+        ? 'h-10 w-auto shrink-0 justify-start gap-2 px-2.5 text-[12px] font-semibold'
+        : 'h-9 w-full justify-between gap-2 px-2.5 text-[12px] font-semibold'
+      : horizontal
+        ? 'h-11 w-11'
+        : toolDock === 'right'
+          ? 'qtip qtip-left h-11 w-11'
+          : 'qtip qtip-right h-11 w-11';
+    const divider = horizontal ? 'mx-0.5 h-7 w-px shrink-0 bg-line' : cn('my-0.5 h-px shrink-0 bg-line', railExpanded ? 'w-full' : 'w-7');
+    const dockIcon = toolDock === 'left' ? PanelLeft : toolDock === 'right' ? PanelRight : Rows3;
+    const DockIcon = dockIcon;
+    const chevronCls = cn(
+      'h-4 w-4 transition-transform',
+      !toolRailCollapsed && (toolDock === 'right' ? 'rotate-180' : toolDock === 'bottom' ? 'rotate-90' : toolDock === 'top' ? '-rotate-90' : ''),
+    );
+    const renderToolButton = (t: (typeof TOOLS)[number]) => {
+      const isSelected = !touchPanMode && tool === t.id;
+      const shortLabel = t.id === 'select' ? 'Select' : t.id === 'wand' ? 'Wand' : t.label;
+      return (
+        <button
+          key={t.id}
+          type="button"
+          onClick={() => selectTool(t.id)}
+          data-tip={!railExpanded && !horizontal ? `${t.label} · ${t.key}` : undefined}
+          aria-label={t.label}
+          aria-pressed={isSelected}
+          className={cn('tool-btn shrink-0 touch-manipulation active:scale-95', labelBtn, isSelected && 'tool-btn-active')}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <t.icon className="h-[17px] w-[17px] shrink-0" strokeWidth={isSelected ? 2.35 : 2.1} />
+            {railExpanded && <span className="truncate">{shortLabel}</span>}
+          </span>
+          {railExpanded && (
+            <kbd className={cn('shrink-0 font-mono text-[10px] font-semibold', isSelected ? 'text-cream/70' : 'text-ink-soft/70')}>{t.key}</kbd>
+          )}
+        </button>
+      );
+    };
+
+    return (
+      <div
+        className={cn(
+          'thin-scroll shrink-0 gap-0.5 bg-cream',
+          horizontal
+            ? cn('flex flex-row items-center overflow-x-auto overflow-y-hidden border-line px-2 py-1.5', toolDock === 'top' ? 'border-b' : 'border-t')
+            : cn(
+                'flex flex-col overflow-x-hidden overflow-y-auto py-2',
+                toolDock === 'right' ? 'border-l border-line' : 'border-r border-line',
+                railExpanded ? 'w-[156px] items-stretch px-2' : 'w-[60px] items-center px-0 lg:w-[56px]',
+              ),
+        )}
+        role="toolbar"
+        aria-label="Drawing tools"
+        aria-orientation={horizontal ? 'horizontal' : 'vertical'}
+      >
+        {/* Active color preview chip */}
+        <button
+          type="button"
+          onClick={() => selectTool('draw')}
+          data-tip={!railExpanded && !horizontal ? `Active color: ${currentColor.name} · Draw (B)` : undefined}
+          aria-label={`Active color ${currentColor.name}`}
+          className={cn(
+            'shrink-0 touch-manipulation cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40',
+            railExpanded
+              ? cn('flex items-center gap-2 rounded-xl border border-line bg-white px-2 text-left text-[11px] font-semibold text-ink hover:border-teal/40', horizontal ? 'h-10 w-auto' : 'mb-0.5 h-8')
+              : cn('flex items-center justify-center rounded-xl border border-ink/25 shadow-xs active:scale-95 hover:scale-105', horizontal ? 'h-11 w-11' : 'mb-0.5 h-10 w-10'),
+          )}
+          style={railExpanded ? undefined : { backgroundColor: currentColor.hex }}
+        >
+          {railExpanded ? (
+            <>
+              <span
+                className="h-4 w-4 shrink-0 rounded-md border border-ink/20"
+                style={{ backgroundColor: currentColor.hex }}
+                aria-hidden="true"
+              />
+              <span className="min-w-0 flex-1 truncate">{currentColor.name}</span>
+            </>
+          ) : null}
+        </button>
+        <span className={divider} aria-hidden="true" />
+
+        {!toolRailCollapsed && (
+          <>
+            {TOOLS.filter((t) => t.id !== 'select' && t.id !== 'wand').map(renderToolButton)}
+            <span className={divider} aria-hidden="true" />
+            {TOOLS.filter((t) => t.id === 'select' || t.id === 'wand').map(renderToolButton)}
+
+            {/* Pan mode */}
+            <button
+              type="button"
+              onClick={() => {
+                setTouchPanMode((v) => !v);
+                setToolFlash((v) => v + 1);
+              }}
+              data-tip={!railExpanded && !horizontal ? (touchPanMode ? 'Exit Pan mode' : 'Pan canvas (Space + drag)') : undefined}
+              aria-label={touchPanMode ? 'Exit pan mode' : 'Pan canvas'}
+              aria-pressed={touchPanMode}
+              className={cn(
+                'tool-btn shrink-0 touch-manipulation active:scale-95',
+                labelBtn,
+                touchPanMode && 'border-teal bg-teal text-white shadow-[0_2px_0_#14504b] hover:bg-teal-dark hover:text-white',
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <Hand className="h-[17px] w-[17px] shrink-0" strokeWidth={touchPanMode ? 2.35 : 2.1} />
+                {railExpanded && <span className="truncate">{touchPanMode ? 'Exit pan' : 'Pan'}</span>}
+              </span>
+            </button>
+
+            {/* Finger drawing / palm guard toggle */}
+            <button
+              type="button"
+              onClick={toggleFingerDraw}
+              data-tip={
+                !railExpanded && !horizontal
+                  ? fingerDraw
+                    ? 'Finger drawing on · tap to require pen/stylus'
+                    : 'Finger drawing off · palm guard on'
+                  : undefined
+              }
+              aria-label="Allow finger drawing"
+              aria-pressed={fingerDraw}
+              className={cn(
+                'tool-btn shrink-0 touch-manipulation active:scale-95',
+                labelBtn,
+                fingerDraw && 'border-teal bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark',
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <Pencil className="h-[17px] w-[17px] shrink-0" strokeWidth={fingerDraw ? 2.35 : 2.1} />
+                {railExpanded && <span className="truncate">Finger {fingerDraw ? 'on' : 'off'}</span>}
+              </span>
+            </button>
+
+            <span className={divider} aria-hidden="true" />
+
+            {/* Mirror symmetry toggles */}
+            {(
+              [
+                ['horizontal', FlipHorizontal2, 'Mirror L↔R', 'M'],
+                ['vertical', FlipVertical2, 'Mirror T↕B', '⇧M'],
+              ] as const
+            ).map(([axis, Icon, label, key]) => {
+              const active = symmetry[axis];
+              return (
+                <button
+                  key={axis}
+                  type="button"
+                  onClick={() => setSymmetry((s) => ({ ...s, [axis]: !s[axis] }))}
+                  data-tip={!railExpanded && !horizontal ? `${label} · On (${key})` : undefined}
+                  aria-label={`Mirror draw ${axis === 'horizontal' ? 'left and right' : 'top and bottom'}`}
+                  aria-pressed={active}
+                  className={cn(
+                    'tool-btn shrink-0 touch-manipulation active:scale-95',
+                    labelBtn,
+                    active && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark',
+                  )}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <Icon className="h-[16px] w-[16px] shrink-0" strokeWidth={2.1} />
+                    {railExpanded && <span className="truncate">{label}</span>}
+                  </span>
+                  {railExpanded && <kbd className="shrink-0 font-mono text-[10px] opacity-65">{key}</kbd>}
+                </button>
+              );
+            })}
+          </>
+        )}
+
+        <span className={divider} aria-hidden="true" />
+
+        {/* Dock position cycle (left → right → bottom → top) */}
+        <button
+          type="button"
+          onClick={cycleToolDock}
+          data-tip={!railExpanded && !horizontal ? `Dock toolbar (${toolDock}) · click to move` : undefined}
+          aria-label={`Move toolbar (currently docked ${toolDock})`}
+          title={`Dock toolbar: ${toolDock} — click to move left → right → bottom → top`}
+          className={cn('tool-btn shrink-0 touch-manipulation active:scale-95', labelBtn)}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <DockIcon className="h-[17px] w-[17px] shrink-0" strokeWidth={2.1} />
+            {railExpanded && <span className="truncate">Dock: {toolDock}</span>}
+          </span>
+        </button>
+
+        {/* Collapse / expand rail */}
+        <button
+          type="button"
+          onClick={toggleToolRailCollapsed}
+          data-tip={!railExpanded && !horizontal ? (toolRailCollapsed ? 'Expand toolbar' : 'Collapse toolbar') : undefined}
+          aria-label={toolRailCollapsed ? 'Expand toolbar' : 'Collapse toolbar'}
+          aria-expanded={!toolRailCollapsed}
+          className={cn('tool-btn shrink-0 touch-manipulation active:scale-95', labelBtn)}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <ChevronLeft className={chevronCls} strokeWidth={2.2} />
+            {railExpanded && <span className="truncate">{toolRailCollapsed ? 'Expand' : 'Collapse'}</span>}
+          </span>
+        </button>
+      </div>
+    );
+  };
+
   return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-paper text-ink">
+    <div
+      className="flex h-dvh flex-col overflow-hidden bg-paper text-ink"
+      style={{
+        paddingTop: 'env(safe-area-inset-top)',
+        paddingLeft: 'env(safe-area-inset-left)',
+        paddingRight: 'env(safe-area-inset-right)',
+      }}
+    >
       {/* Header */}
       <header className="flex shrink-0 flex-col border-b border-line bg-cream">
         <div className="flex h-14 items-center gap-2 px-2.5 sm:gap-2.5 sm:px-3">
@@ -3554,6 +3942,7 @@ function EditorPage() {
               <button
                 type="button"
                 onClick={() => {
+                  editorRef.current?.flushActiveStroke();
                   setExportOpen((v) => !v);
                   setArrangeOpen(false);
                   setViewOpen(false);
@@ -3575,9 +3964,11 @@ function EditorPage() {
                 aria-label="Export chart"
                 className="fixed inset-x-2 top-16 mt-0 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:max-h-none sm:w-72"
               >
+                <div onClickCapture={handleExportMenuClickCapture}>
                     <button
                       type="button"
                       onClick={() => {
+                        editorRef.current?.flushActiveStroke();
                         setExportOpen(false);
                         setExportDialogOpen(true);
                       }}
@@ -3706,6 +4097,7 @@ function EditorPage() {
                     >
                       <Link2 className="h-4 w-4 shrink-0 text-ink-soft" /> Copy share link
                     </button>
+                </div>
               </SpringPopover>
             </div>
           </div>
@@ -3717,173 +4109,67 @@ function EditorPage() {
         )}
       </header>
 
-      {/* Editor body */}
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        {/* Left tools (tablet / desktop) — compact icon rail or expandable labeled rail */}
+      {/* Tablet workspace mode switcher (640–1023px): Chart / Make / Preview */}
+      <div className="hidden shrink-0 items-center justify-center border-b border-line bg-cream px-3 py-1.5 sm:flex lg:hidden">
         <div
-          className={cn(
-            'hidden shrink-0 flex-col gap-0.5 overflow-x-hidden overflow-y-auto border-r border-line bg-cream py-2 thin-scroll transition-[width,padding] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] sm:flex',
-            showToolLabels ? 'w-[156px] items-stretch px-2' : 'w-[58px] items-center px-0 lg:w-[56px]',
-          )}
-          role="toolbar"
-          aria-label="Drawing tools"
-          aria-orientation="vertical"
+          className="inline-flex items-center gap-1 rounded-2xl border border-line-strong bg-white p-1 shadow-xs"
+          role="tablist"
+          aria-label="Workspace mode"
         >
-          {/* Active color preview chip */}
           <button
             type="button"
-            onClick={() => selectTool('draw')}
-            data-tip={`Active color: ${currentColor.name} · Draw (B)`}
-            aria-label={`Active color ${currentColor.name}`}
+            role="tab"
+            aria-selected={tabletWorkspace === 'chart'}
+            onClick={() => setTabletWorkspace('chart')}
             className={cn(
-              'shrink-0 touch-manipulation cursor-pointer transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40',
-              showToolLabels
-                ? 'mb-0.5 flex h-8 items-center gap-2 rounded-xl border border-line bg-white px-2 text-left text-[11px] font-semibold text-ink hover:border-teal/40'
-                : 'qtip qtip-right mb-0.5 flex h-8 w-8 items-center justify-center rounded-xl border border-ink/25 shadow-xs active:scale-95 hover:scale-105',
+              'inline-flex h-10 touch-manipulation items-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition active:scale-[0.98] cursor-pointer',
+              tabletWorkspace === 'chart' ? 'bg-ink text-cream shadow-[0_2px_0_#0a1517]' : 'text-ink-soft hover:bg-paper hover:text-ink',
             )}
-            style={showToolLabels ? undefined : { backgroundColor: currentColor.hex }}
           >
-            {showToolLabels && (
-              <>
-                <span
-                  className="h-4 w-4 shrink-0 rounded-md border border-ink/20"
-                  style={{ backgroundColor: currentColor.hex }}
-                  aria-hidden="true"
-                />
-                <span className="min-w-0 flex-1 truncate">{currentColor.name}</span>
-              </>
-            )}
+            <LayoutGrid className="h-4 w-4" /> Chart
           </button>
-          <span className={cn('my-0.5 h-px shrink-0 bg-line', showToolLabels ? 'w-full' : 'w-7')} aria-hidden="true" />
-
-          {/* Painting & drawing tools */}
-          {TOOLS.filter((t) => t.id !== 'select' && t.id !== 'wand').map((t) => {
-            const isSelected = !touchPanMode && tool === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => selectTool(t.id)}
-                data-tip={showToolLabels ? undefined : `${t.label} · ${t.key}`}
-                aria-label={t.label}
-                aria-pressed={isSelected}
-                className={cn(
-                  'tool-btn shrink-0 touch-manipulation active:scale-95',
-                  showToolLabels
-                    ? 'h-9 w-full justify-between gap-2 px-2.5 text-[12px] font-semibold'
-                    : 'qtip qtip-right h-9 w-9',
-                  isSelected && 'tool-btn-active',
-                )}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <t.icon className="h-[17px] w-[17px] shrink-0" strokeWidth={isSelected ? 2.35 : 2.1} />
-                  {showToolLabels && <span className="truncate">{t.label}</span>}
-                </span>
-                {showToolLabels && (
-                  <kbd className={cn('shrink-0 font-mono text-[10px] font-semibold', isSelected ? 'text-cream/70' : 'text-ink-soft/70')}>
-                    {t.key}
-                  </kbd>
-                )}
-              </button>
-            );
-          })}
-
-          <span className={cn('my-0.5 h-px shrink-0 bg-line', showToolLabels ? 'w-full' : 'w-7')} aria-hidden="true" />
-
-          {/* Selection & Pan tools */}
-          {TOOLS.filter((t) => t.id === 'select' || t.id === 'wand').map((t) => {
-            const isSelected = !touchPanMode && tool === t.id;
-            const shortLabel = t.id === 'select' ? 'Select' : 'Wand';
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => selectTool(t.id)}
-                data-tip={showToolLabels ? undefined : `${t.label} · ${t.key}`}
-                aria-label={t.label}
-                aria-pressed={isSelected}
-                className={cn(
-                  'tool-btn shrink-0 touch-manipulation active:scale-95',
-                  showToolLabels
-                    ? 'h-9 w-full justify-between gap-2 px-2.5 text-[12px] font-semibold'
-                    : 'qtip qtip-right h-9 w-9',
-                  isSelected && 'tool-btn-active',
-                )}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <t.icon className="h-[17px] w-[17px] shrink-0" strokeWidth={isSelected ? 2.35 : 2.1} />
-                  {showToolLabels && <span className="truncate">{shortLabel}</span>}
-                </span>
-                {showToolLabels && (
-                  <kbd className={cn('shrink-0 font-mono text-[10px] font-semibold', isSelected ? 'text-cream/70' : 'text-ink-soft/70')}>
-                    {t.key}
-                  </kbd>
-                )}
-              </button>
-            );
-          })}
+          <Link
+            to="/make/$chartId"
+            params={{ chartId: doc.id }}
+            role="tab"
+            aria-selected={false}
+            className="inline-flex h-10 touch-manipulation items-center gap-1.5 rounded-xl px-4 text-xs font-semibold text-ink-soft transition hover:bg-paper hover:text-ink active:scale-[0.98]"
+          >
+            <Hand className="h-4 w-4" /> Make
+          </Link>
           <button
             type="button"
-            onClick={() => {
-              setTouchPanMode((v) => !v);
-              setToolFlash((v) => v + 1);
-            }}
-            data-tip={showToolLabels ? undefined : touchPanMode ? 'Exit Pan mode' : 'Pan canvas (Space + drag)'}
-            aria-label={touchPanMode ? 'Exit pan mode' : 'Pan canvas with one finger'}
-            aria-pressed={touchPanMode}
+            role="tab"
+            aria-selected={tabletWorkspace === 'preview'}
+            onClick={() => setTabletWorkspace('preview')}
             className={cn(
-              'tool-btn shrink-0 touch-manipulation active:scale-95',
-              showToolLabels ? 'h-9 w-full justify-between gap-2 px-2.5 text-[12px] font-semibold' : 'qtip qtip-right h-9 w-9',
-              touchPanMode && 'border-teal bg-teal text-white shadow-[0_2px_0_#14504b] hover:bg-teal-dark hover:text-white',
+              'inline-flex h-10 touch-manipulation items-center gap-1.5 rounded-xl px-4 text-xs font-semibold transition active:scale-[0.98] cursor-pointer',
+              tabletWorkspace === 'preview' ? 'bg-ink text-cream shadow-[0_2px_0_#0a1517]' : 'text-ink-soft hover:bg-paper hover:text-ink',
             )}
           >
-            <span className="flex min-w-0 items-center gap-2">
-              <Hand className="h-[17px] w-[17px] shrink-0" strokeWidth={touchPanMode ? 2.35 : 2.1} />
-              {showToolLabels && <span className="truncate">{touchPanMode ? 'Exit pan' : 'Pan'}</span>}
-            </span>
-          </button>
-
-          <span className={cn('my-0.5 h-px shrink-0 bg-line', showToolLabels ? 'w-full' : 'w-7')} aria-hidden="true" />
-
-          {/* Live mirror symmetry toggles */}
-          <button
-            type="button"
-            onClick={() => setSymmetry((s) => ({ ...s, horizontal: !s.horizontal }))}
-            data-tip={showToolLabels ? undefined : symmetry.horizontal ? 'Mirror draw L↔R · On (M)' : 'Mirror draw L↔R · Off (M)'}
-            aria-label="Mirror draw left and right"
-            aria-pressed={symmetry.horizontal}
-            className={cn(
-              'tool-btn shrink-0 touch-manipulation active:scale-95',
-              showToolLabels ? 'h-8 w-full justify-between gap-2 px-2.5 text-[11.5px] font-semibold' : 'qtip qtip-right h-8 w-9',
-              symmetry.horizontal && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark',
-            )}
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <FlipHorizontal2 className="h-[16px] w-[16px] shrink-0" strokeWidth={2.1} />
-              {showToolLabels && <span className="truncate">Mirror L↔R</span>}
-            </span>
-            {showToolLabels && <kbd className="shrink-0 font-mono text-[10px] opacity-65">M</kbd>}
-          </button>
-          <button
-            type="button"
-            onClick={() => setSymmetry((s) => ({ ...s, vertical: !s.vertical }))}
-            data-tip={showToolLabels ? undefined : symmetry.vertical ? 'Mirror draw T↕B · On (⇧M)' : 'Mirror draw T↕B · Off (⇧M)'}
-            aria-label="Mirror draw top and bottom"
-            aria-pressed={symmetry.vertical}
-            className={cn(
-              'tool-btn shrink-0 touch-manipulation active:scale-95',
-              showToolLabels ? 'h-8 w-full justify-between gap-2 px-2.5 text-[11.5px] font-semibold' : 'qtip qtip-right h-8 w-9',
-              symmetry.vertical && 'bg-teal-soft text-teal-dark hover:bg-teal-soft hover:text-teal-dark',
-            )}
-          >
-            <span className="flex min-w-0 items-center gap-2">
-              <FlipVertical2 className="h-[16px] w-[16px] shrink-0" strokeWidth={2.1} />
-              {showToolLabels && <span className="truncate">Mirror T↕B</span>}
-            </span>
-            {showToolLabels && <kbd className="shrink-0 font-mono text-[10px] opacity-65">⇧M</kbd>}
+            <Shirt className="h-4 w-4" /> Preview
           </button>
         </div>
+      </div>
 
+      {/* Editor body */}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {tabletWorkspace === 'preview' && (
+          <div className="absolute inset-0 z-30 flex flex-col">
+            <TabletPreviewWorkspace doc={doc} garment={knitGarment} onGarmentChange={setKnitGarment} />
+          </div>
+        )}
+        {!verticalRailDock && toolDock === 'top' && (
+          <div key="rail-top" className="hidden shrink-0 sm:block">
+            {renderToolRail(true)}
+          </div>
+        )}
+        <div key="editor-row" className="relative flex min-h-0 flex-1 overflow-hidden">
+          {verticalRailDock && toolDock === 'left' && (
+            <div key="rail-left" className="hidden shrink-0 sm:block">
+              {renderToolRail(false)}
+            </div>
+          )}
         {/* Palette rail — the single palette on every screen size */}
         <PaletteRail
           orientation="vertical"
@@ -4046,8 +4332,11 @@ function EditorPage() {
 
           <div className="flex min-h-full w-max min-w-full items-center justify-center p-3 sm:p-6 lg:p-8">
             <EditorCanvas
+              ref={editorRef}
               doc={doc}
               cellSize={cellSize}
+              allowTouchInk={fingerDraw}
+              onPenEvent={handlePenEvent}
               tool={tool}
               colorId={currentColor.id}
               showSymbols={showSymbols}
@@ -4141,8 +4430,26 @@ function EditorPage() {
                     ? 'Tap a stitch to paste'
                     : activeLayer.locked
                       ? 'Layer locked · tap Unlock above'
-                      : mobileToolHint[tool]}
+                      : !fingerDraw
+                        ? 'Finger drawing off · drag to pan · pinch to zoom'
+                        : mobileToolHint[tool]}
               </span>
+              <button
+                type="button"
+                onClick={toggleFingerDraw}
+                aria-pressed={fingerDraw}
+                aria-label={fingerDraw ? 'Turn finger drawing off (palm guard)' : 'Allow finger drawing'}
+                title={penCapable ? 'Pen detected — keep this off for palm rejection' : 'Toggle finger drawing'}
+                className={cn(
+                  'inline-flex h-11 shrink-0 touch-manipulation items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition active:scale-95 cursor-pointer',
+                  fingerDraw
+                    ? 'border-teal bg-teal-soft text-teal-dark shadow-xs'
+                    : 'border-line bg-paper text-ink hover:bg-cream',
+                )}
+              >
+                <Pencil className="h-3.5 w-3.5" strokeWidth={2.2} />
+                <span>Finger</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -4152,7 +4459,7 @@ function EditorPage() {
                 aria-pressed={touchPanMode}
                 aria-label={touchPanMode ? 'Exit pan mode' : 'Pan canvas with one finger'}
                 className={cn(
-                  'inline-flex h-7 shrink-0 touch-manipulation items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition active:scale-95 cursor-pointer',
+                  'inline-flex h-11 shrink-0 touch-manipulation items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition active:scale-95 cursor-pointer',
                   touchPanMode
                     ? 'border-teal bg-teal text-white shadow-xs'
                     : 'border-line bg-paper text-ink hover:bg-cream',
@@ -4163,7 +4470,7 @@ function EditorPage() {
               </button>
             </div>
 
-            <div className="grid grid-cols-10 items-center gap-0.5">
+            <div className="thin-scroll flex items-center gap-0.5 overflow-x-auto">
               {TOOLS.map((t) => {
                 const isSelected = !touchPanMode && tool === t.id;
                 return (
@@ -4174,7 +4481,7 @@ function EditorPage() {
                     aria-label={t.label}
                     aria-pressed={isSelected}
                     className={cn(
-                      'tool-btn relative h-10 w-full min-w-0 touch-manipulation rounded-xl px-0 transition active:scale-95',
+                      'tool-btn relative h-11 w-11 shrink-0 touch-manipulation rounded-xl px-0 transition active:scale-95',
                       isSelected && 'tool-btn-active ring-2 ring-coral/35',
                     )}
                   >
@@ -4191,7 +4498,7 @@ function EditorPage() {
               <button
                 type="button"
                 onClick={fitToScreen}
-                className="tool-btn h-10 w-full min-w-0 touch-manipulation rounded-xl px-0 transition active:scale-95"
+                className="tool-btn h-11 w-11 shrink-0 touch-manipulation rounded-xl px-0 transition active:scale-95"
                 aria-label="Fit to screen"
               >
                 <Maximize2 className="h-[17px] w-[17px]" strokeWidth={2.1} />
@@ -4200,7 +4507,7 @@ function EditorPage() {
                 type="button"
                 onClick={() => setShowSymbols((v) => !v)}
                 className={cn(
-                  'tool-btn h-10 w-full min-w-0 touch-manipulation rounded-xl px-0 transition active:scale-95',
+                  'tool-btn h-11 w-11 shrink-0 touch-manipulation rounded-xl px-0 transition active:scale-95',
                   showSymbols && 'bg-teal-soft text-teal-dark ring-1 ring-teal/30 hover:bg-teal-soft hover:text-teal-dark',
                 )}
                 aria-label="Toggle symbols"
@@ -4221,6 +4528,12 @@ function EditorPage() {
             />
           </div>
         </div>
+
+          {verticalRailDock && toolDock === 'right' && (
+            <div key="rail-right" className="hidden shrink-0 sm:block">
+              {renderToolRail(false)}
+            </div>
+          )}
 
         {/* Mobile backdrop for right details panel */}
         <div
@@ -4299,9 +4612,16 @@ function EditorPage() {
             </SidebarAccordion>
           </aside>
         </div>
+        </div>
+        {!verticalRailDock && toolDock === 'bottom' && (
+          <div key="rail-bottom" className="hidden shrink-0 sm:block">
+            {renderToolRail(true)}
+          </div>
+        )}
       </div>
 
       {/* Status bar */}
+      {tabletWorkspace !== 'preview' && (
       <footer className="relative z-20 flex h-10 shrink-0 items-center justify-between gap-3 border-t border-line bg-cream px-3 text-[11px] font-medium text-ink-soft">
         <span className="flex min-w-0 items-center gap-1.5 truncate">
           <span
@@ -4432,7 +4752,7 @@ function EditorPage() {
             <button
               type="button"
               onClick={() => zoom(-1)}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-ink-soft transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] hover:bg-paper hover:text-ink active:scale-90 cursor-pointer"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-soft transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] hover:bg-paper hover:text-ink active:scale-90 cursor-pointer"
               title="Zoom out (-)"
               aria-label="Zoom out"
             >
@@ -4441,7 +4761,7 @@ function EditorPage() {
             <button
               type="button"
               onClick={fitToScreen}
-              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-ink tabular-nums transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] hover:bg-paper active:scale-95 cursor-pointer"
+              className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-[11px] font-semibold text-ink tabular-nums transition-[transform,background-color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] hover:bg-paper active:scale-95 cursor-pointer"
               title="Fit chart to screen (0)"
             >
               <Maximize2 className="h-2.5 w-2.5 text-ink-soft" />
@@ -4450,7 +4770,7 @@ function EditorPage() {
             <button
               type="button"
               onClick={() => zoom(1)}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-ink-soft transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] hover:bg-paper hover:text-ink active:scale-90 cursor-pointer"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-ink-soft transition-[transform,background-color,color] duration-150 ease-[cubic-bezier(0.34,1.56,0.64,1)] hover:bg-paper hover:text-ink active:scale-90 cursor-pointer"
               title="Zoom in (+)"
               aria-label="Zoom in"
             >
@@ -4551,6 +4871,7 @@ function EditorPage() {
           </button>
         </span>
       </footer>
+      )}
 
       <InstructionsDrawer
         open={instructionsOpen}

@@ -120,11 +120,13 @@ export function createGarment(db: AppDb, input: CreateGarmentInput, ownerId?: st
     defaultTitle =
       state.garment === 'sweater'
         ? 'Untitled sweater'
-        : state.garment === 'mittens'
-          ? 'Untitled mittens'
-          : state.garment === 'free'
-            ? 'Untitled panel'
-            : 'Untitled beanie';
+        : state.garment === 'cardigan'
+          ? 'Untitled cardigan'
+          : state.garment === 'mittens'
+            ? 'Untitled mittens'
+            : state.garment === 'free'
+              ? 'Untitled panel'
+              : 'Untitled beanie';
   }
 
   const rawTitle = typeof input.title === 'string' ? input.title.trim().slice(0, 100) : '';
