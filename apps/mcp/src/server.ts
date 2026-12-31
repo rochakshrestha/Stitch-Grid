@@ -89,6 +89,19 @@ interface ProjectPartView {
   chart: ChartRecord;
 }
 
+interface ProjectGarmentView {
+  id: string;
+  title: string;
+  garment: string;
+  baseYarnHex: string;
+  widthCm: number;
+  heightCm: number;
+  motifCount: number;
+  stripeCount: number;
+  version: number;
+  updatedAt: string;
+}
+
 interface ProjectView {
   id: string;
   title: string;
@@ -97,9 +110,11 @@ interface ProjectView {
   sourceHeight: number | null;
   version: number;
   partCount: number;
+  garmentCount: number;
   totalStitches: number;
   colorsUsed: number;
   parts: ProjectPartView[];
+  garments: ProjectGarmentView[];
   createdAt: string;
   updatedAt: string;
 }
@@ -112,9 +127,11 @@ interface ProjectSummary {
   sourceHeight: number | null;
   version: number;
   partCount: number;
+  garmentCount: number;
   totalStitches: number;
   colorsUsed: number;
   parts: Array<{ chartId: string; label: string; stitches: number; colorsUsed: number }>;
+  garments: ProjectGarmentView[];
   updatedAt: string;
 }
 
@@ -249,12 +266,19 @@ function projectText(project: ProjectView, lead: string): string {
   const palettes = project.parts
     .map((p) => `  ${p.label}: ${legendOf(p.chart)}`)
     .join('\n');
+  const garments = (project.garments ?? [])
+    .map(
+      (g) =>
+        `- ${g.title} (garmentId: ${g.id}) — ${g.garment} · ${g.widthCm}×${g.heightCm} cm · ${g.motifCount} motif(s) · v${g.version}`,
+    )
+    .join('\n');
   return [
     lead,
-    `Project "${project.title}" (${project.id}) — ${project.craft} — version ${project.version} — ${project.partCount} parts — ${project.totalStitches} stitches — ${project.colorsUsed} colors`,
-    parts,
+    `Project "${project.title}" (${project.id}) — ${project.craft} — version ${project.version} — ${project.partCount} parts — ${project.garmentCount ?? 0} garments — ${project.totalStitches} stitches — ${project.colorsUsed} colors`,
+    parts || 'No chart parts attached.',
+    ...(garments ? ['Grouped garments:', garments] : []),
     'Part palettes:',
-    palettes,
+    palettes || '(none)',
     `Edit one part with the normal chart tools using its chartId, or edit parts together with edit_project (atomic batch across parts). Render the composite with GET /api/projects/${enc(project.id)}/render.`,
   ].join('\n');
 }
@@ -1309,8 +1333,11 @@ export function createMcpServer(client?: McpApiClient): McpServer {
         if (data.projects.length === 0) return text('No projects yet. Use import_project to propose parts from a mockup image and save them as a project.');
         const lines = data.projects.map(
           (p) =>
-            `- ${p.id} — "${p.title}" · ${p.craft} · ${p.partCount} parts · ${p.totalStitches} stitches · ${p.colorsUsed} colors · v${p.version} · updated ${p.updatedAt}\n` +
-            p.parts.map((part) => `    · ${part.label} (${part.chartId}) — ${part.stitches} stitches`).join('\n'),
+            `- ${p.id} — "${p.title}" · ${p.craft} · ${p.partCount} parts${p.garmentCount ? ` · ${p.garmentCount} garments` : ''} · ${p.totalStitches} stitches · ${p.colorsUsed} colors · v${p.version} · updated ${p.updatedAt}\n` +
+            [
+              ...p.parts.map((part) => `    · ${part.label} (${part.chartId}) — ${part.stitches} stitches`),
+              ...(p.garments ?? []).map((g) => `    · ${g.title} (${g.id}) — ${g.garment}, ${g.widthCm}×${g.heightCm} cm`),
+            ].join('\n'),
         );
         return text(`Projects (newest first):\n${lines.join('\n')}`);
       }),
@@ -1828,20 +1855,28 @@ export function createMcpServer(client?: McpApiClient): McpServer {
   server.registerTool(
     'create_project',
     {
-      title: 'Create a multi-part project',
-      description: 'Create a multi-part project grouping charts/parts (existing chartIds or inline charts) with placement boxes.',
+      title: 'Create a project',
+      description: 'Create a project grouping chart parts (existing chartIds or inline charts) and/or existing standalone garments (garmentIds). Charts get placement boxes; garments stay standalone but linked to the project.',
       inputSchema: {
         title: z.string().optional(),
         craft: CRAFT_ENUM.optional(),
         gauge: GAUGE_SCHEMA.optional(),
-        parts: z.array(z.record(z.string(), z.unknown())).min(1),
+        parts: z.array(z.record(z.string(), z.unknown())).optional().describe('Optional chart parts; may be empty or omitted when garment_ids are supplied'),
+        garment_ids: z.array(z.string()).optional().describe('Optional standalone garment ids to group into this project'),
         note: z.string().optional(),
       },
       annotations: { readOnlyHint: false, destructiveHint: false },
     },
-    ({ title, craft, gauge, parts, note }) =>
+    ({ title, craft, gauge, parts, garment_ids, note }) =>
       run(async () => {
-        const project = await apiJson<ProjectView>('POST', '/api/projects', { title, craft, gauge, parts, note });
+        const project = await apiJson<ProjectView>('POST', '/api/projects', {
+          title,
+          craft,
+          gauge,
+          parts: parts ?? [],
+          garmentIds: garment_ids ?? [],
+          note,
+        });
         return text(projectText(project, `Created project "${project.title}" (${project.id}).`));
       }),
   );

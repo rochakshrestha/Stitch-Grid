@@ -184,6 +184,25 @@ describe('ownership isolation', () => {
     expect((await call('GET', `/api/charts/${partChartId}`, undefined, { cookie: alice.cookie })).status).toBe(404);
 
     expect((await call('GET', `/api/projects/${projectId}`, undefined, { cookie: bob.cookie })).status).toBe(200);
+
+    // Garments are owner-scoped too and cannot be grouped into another user's project.
+    const aliceGarment = await call('POST', '/api/garments', { title: 'Alice beanie', garment: 'beanie' }, { cookie: alice.cookie });
+    expect(aliceGarment.status).toBe(201);
+    const bobAttach = await call(
+      'POST',
+      `/api/projects/${projectId}/garments`,
+      { garmentId: aliceGarment.json.id },
+      { cookie: bob.cookie },
+    );
+    expect(bobAttach.status).toBe(404);
+    const bobWithGarment = await call(
+      'POST',
+      '/api/projects',
+      { title: 'Bob group', garmentIds: [aliceGarment.json.id] },
+      { cookie: bob.cookie },
+    );
+    expect(bobWithGarment.status).toBe(404);
+    expect((await call('GET', `/api/projects/${projectId}`, undefined, { cookie: alice.cookie })).status).toBe(404);
   });
 
   test('API keys authenticate requests and can be revoked', async () => {

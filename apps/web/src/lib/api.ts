@@ -88,6 +88,20 @@ export interface ProjectSummaryPart {
   finishedSize: FinishedSize | null;
 }
 
+export interface ProjectGarmentView {
+  id: string;
+  title: string;
+  garment: GarmentType;
+  baseYarnHex: string;
+  widthCm: number;
+  heightCm: number;
+  motifCount: number;
+  stripeCount: number;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ProjectSummary {
   id: string;
   title: string;
@@ -97,9 +111,11 @@ export interface ProjectSummary {
   gauge: GaugeSpec | null;
   version: number;
   partCount: number;
+  garmentCount: number;
   totalStitches: number;
   colorsUsed: number;
   parts: ProjectSummaryPart[];
+  garments: ProjectGarmentView[];
   createdAt: string;
   updatedAt: string;
 }
@@ -113,9 +129,11 @@ export interface ProjectView {
   gauge: GaugeSpec | null;
   version: number;
   partCount: number;
+  garmentCount: number;
   totalStitches: number;
   colorsUsed: number;
   parts: ProjectPartView[];
+  garments: ProjectGarmentView[];
   createdAt: string;
   updatedAt: string;
 }
@@ -145,7 +163,8 @@ export interface CreateProjectRequest {
   sourceHeight?: number;
   gauge?: GaugeSpec | null;
   note?: string;
-  parts: ProjectPartInput[];
+  parts?: ProjectPartInput[];
+  garmentIds?: string[];
 }
 
 export interface ProjectOp extends Record<string, unknown> {
@@ -600,6 +619,11 @@ export const api = {
   },
   projectOps: (id: string, ops: ProjectOp[], note: string | undefined, expectedVersion: number) =>
     request<ProjectOpResult>(`/projects/${id}/ops`, withJson('POST', { ops, note, expectedVersion })),
+  addProjectPart: (
+    projectId: string,
+    input: ProjectPartInput,
+    expectedVersion: number,
+  ) => request<ProjectView>(`/projects/${projectId}/parts`, withJson('POST', { ...input, expectedVersion })),
   patchProjectPart: (
     projectId: string,
     chartId: string,
@@ -612,6 +636,13 @@ export const api = {
     params.set('expectedVersion', String(expectedVersion));
     return request<ProjectView>(`/projects/${projectId}/parts/${chartId}?${params}`, { method: 'DELETE' });
   },
+  addProjectGarment: (projectId: string, garmentId: string, expectedVersion: number) =>
+    request<ProjectView>(`/projects/${projectId}/garments`, withJson('POST', { garmentId, expectedVersion })),
+  removeProjectGarment: (projectId: string, garmentId: string, expectedVersion: number) =>
+    request<ProjectView>(
+      `/projects/${projectId}/garments/${encodeURIComponent(garmentId)}?expectedVersion=${expectedVersion}`,
+      { method: 'DELETE' },
+    ),
   listDrafts: (chartId: string, includeClosed = false) =>
     request<{ drafts: DraftSummary[] }>(`/charts/${chartId}/drafts${includeClosed ? '?includeClosed=1' : ''}`),
   createDraft: (chartId: string, input?: { name?: string; fromVersion?: number }) =>

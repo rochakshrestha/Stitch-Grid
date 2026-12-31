@@ -201,6 +201,13 @@ CREATE TABLE IF NOT EXISTS project_parts (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_project_parts_project ON project_parts(project_id, sort_order);
+CREATE TABLE IF NOT EXISTS project_garments (
+  garment_id TEXT PRIMARY KEY REFERENCES garments(id) ON DELETE CASCADE,
+  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_project_garments_project ON project_garments(project_id, sort_order);
 CREATE TABLE IF NOT EXISTS knit_calibration_samples (
   id TEXT PRIMARY KEY,
   owner_id TEXT REFERENCES users(id) ON DELETE CASCADE,
