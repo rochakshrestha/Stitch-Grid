@@ -1,7 +1,26 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import * as Popover from '@radix-ui/react-popover';
+import {
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  horizontalListSortingStrategy,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import {
   ArrowLeftRight,
   Check,
+  GripVertical,
   Merge,
   MousePointer2,
   Pencil,
@@ -18,7 +37,7 @@ import {
   type StitchSpec,
   type computeStats,
 } from '@stitchgrid/core';
-import { colorDistance } from '@/lib/selection';
+import { perceptualColorDistance } from '@/lib/selection';
 import { cn, contrastText } from '@/lib/utils';
 
 type ChartStats = ReturnType<typeof computeStats>;
@@ -61,7 +80,7 @@ function findDuplicateGroups(
     const members: PaletteColor[] = [];
     for (const candidate of order) {
       if (claimed.has(candidate.c.id)) continue;
-      if (colorDistance(anchor.c.hex, candidate.c.hex) <= threshold) {
+      if (perceptualColorDistance(anchor.c.hex, candidate.c.hex) <= threshold) {
         claimed.add(candidate.c.id);
         members.push(candidate.c);
       }
@@ -150,66 +169,70 @@ function FloatingCard({
   widthClass?: string;
   children: React.ReactNode;
 }) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState({ left: anchor.x, top: anchor.y });
-
-  useLayoutEffect(() => {
-    const el = ref.current;
-    const margin = 10;
-    const w = el?.offsetWidth ?? 272;
-    const h = el?.offsetHeight ?? 280;
-    let left = preferAbove ? anchor.x - w / 2 : anchor.x;
-    let top = preferAbove ? anchor.y - h - 10 : anchor.y;
-    left = Math.min(Math.max(margin, left), Math.max(margin, window.innerWidth - w - margin));
-    top = Math.min(Math.max(margin, top), Math.max(margin, window.innerHeight - h - margin));
-    setPos({ left, top });
-  }, [anchor.x, anchor.y, preferAbove]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
-
   return (
-    <>
-      <div
-        className="fixed inset-0 z-[65]"
-        onMouseDown={(e) => {
-          e.preventDefault();
-          onClose();
-        }}
-      />
-      <div
-        ref={ref}
-        role="dialog"
-        aria-label={title}
-        style={{ left: pos.left, top: pos.top }}
-        className={cn(
-          'card animate-pop fixed z-[66] max-h-[calc(100dvh-20px)] overflow-y-auto rounded-2xl border-line bg-cream p-3 shadow-pop',
-          widthClass,
-        )}
-      >
-        <div className="mb-2.5 flex items-center justify-between gap-2">
-          <span className="truncate text-[12px] font-semibold text-ink">{title}</span>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-ink-soft transition hover:bg-ink/7 hover:text-ink cursor-pointer"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-        {children}
-      </div>
-    </>
+    <Popover.Root
+      open
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
+      <Popover.Anchor asChild>
+        <span
+          aria-hidden="true"
+          style={{ position: 'fixed', left: anchor.x, top: anchor.y, width: 1, height: 1, pointerEvents: 'none' }}
+        />
+      </Popover.Anchor>
+      <Popover.Portal>
+        <Popover.Content
+          side={preferAbove ? 'top' : 'right'}
+          align={preferAbove ? 'center' : 'start'}
+          sideOffset={10}
+          collisionPadding={10}
+          aria-label={title}
+          className={cn(
+            'card z-[66] max-h-[calc(100dvh-20px)] overflow-y-auto rounded-2xl border-line bg-cream p-3 shadow-pop outline-none',
+            widthClass,
+          )}
+        >
+          <div className="mb-2.5 flex items-center justify-between gap-2">
+            <span className="truncate text-[12px] font-semibold text-ink">{title}</span>
+            <Popover.Close asChild>
+              <button
+                type="button"
+                aria-label="Close"
+                className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-lg text-ink-soft transition hover:bg-ink/7 hover:text-ink"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </Popover.Close>
+          </div>
+          {children}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+type SortableHandle = Pick<ReturnType<typeof useSortable>, 'setActivatorNodeRef' | 'attributes' | 'listeners'>;
+
+function SortablePaletteItem({
+  id,
+  className,
+  children,
+}: {
+  id: string;
+  className?: string;
+  children: (handle: SortableHandle) => ReactNode;
+}) {
+  const { setNodeRef, transform, transition, isDragging, setActivatorNodeRef, attributes, listeners } = useSortable({ id });
+  return (
+    <div
+      ref={setNodeRef}
+      className={cn(className, isDragging && 'relative z-20 opacity-70')}
+      style={{ transform: CSS.Transform.toString(transform), transition }}
+    >
+      {children({ setActivatorNodeRef, attributes, listeners })}
+    </div>
   );
 }
 
@@ -222,6 +245,8 @@ export function PaletteRail({
   onOps,
   onSelectColorStitches,
   onNotify,
+  hasSelection,
+  onSwapInSelection,
 }: {
   orientation: 'vertical' | 'horizontal';
   doc: ChartRecord;
@@ -231,9 +256,25 @@ export function PaletteRail({
   onOps: (ops: ChartOp[], note: string) => void;
   onSelectColorStitches: (colorId: string) => void;
   onNotify?: (text: string, kind?: 'info' | 'success' | 'error') => void;
+  hasSelection: boolean;
+  onSwapInSelection: (aId: string, bId: string) => boolean;
 }) {
   const [popover, setPopover] = useState<ActivePopover>(null);
   const lastSwatchClickRef = useRef<{ id: string; time: number } | null>(null);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  const paletteIds = useMemo(() => doc.palette.map((c) => c.id), [doc.palette]);
+  const handlePaletteDragEnd = (event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const from = doc.palette.findIndex((c) => c.id === active.id);
+    const to = doc.palette.findIndex((c) => c.id === over.id);
+    if (from < 0 || to < 0) return;
+    onOps([{ type: 'paletteReorder', id: String(active.id), toIndex: to }], `Reorder palette color ${doc.palette[from]!.name}`);
+  };
 
   // Add color form
   const [newName, setNewName] = useState('');
@@ -256,7 +297,7 @@ export function PaletteRail({
   const stitchPresets = doc.craft === 'crochet' ? CROCHET_STITCH_PRESETS : KNITTING_STITCH_PRESETS;
 
   // Auto-merge near-duplicates slider
-  const [threshold, setThreshold] = useState(22);
+  const [threshold, setThreshold] = useState(10);
 
   const visibleCountById = useMemo(() => {
     const map = new Map<string, number>();
@@ -456,6 +497,13 @@ export function PaletteRail({
     setPopover(null);
   };
 
+  const handleSwapInSelection = () => {
+    if (!editingColor || !swapId || swapId === editingColor.id) return;
+    const other = doc.palette.find((c) => c.id === swapId);
+    if (!other) return;
+    if (onSwapInSelection(editingColor.id, other.id)) setPopover(null);
+  };
+
   const handleRemoveSingle = () => {
     if (!editingColor || doc.palette.length <= 1) return;
     const fallback = doc.palette.find((c) => c.id !== editingColor.id);
@@ -615,8 +663,8 @@ export function PaletteRail({
               </div>
               <input
                 type="range"
-                min={5}
-                max={60}
+                min={1}
+                max={30}
                 step={1}
                 value={threshold}
                 onChange={(e) => setThreshold(Number(e.target.value))}
@@ -996,6 +1044,19 @@ export function PaletteRail({
                     <ArrowLeftRight className="h-3 w-3" /> Swap
                   </button>
                 </div>
+                <button
+                  type="button"
+                  disabled={!hasSelection}
+                  onClick={handleSwapInSelection}
+                  title={
+                    hasSelection
+                      ? 'Swap these two colors only in the selected cells or area'
+                      : 'Select an area or cells first to swap colors inside a selection'
+                  }
+                  className="btn btn-outline h-7 w-full px-2.5 py-0 text-[11px]"
+                >
+                  <ArrowLeftRight className="h-3 w-3" /> Swap in selection
+                </button>
               </div>
             </>
           )}
@@ -1022,33 +1083,53 @@ export function PaletteRail({
     return (
       <>
         <div className="flex items-center gap-1.5 px-1 py-1">
-          <div className="thin-scroll flex min-w-0 flex-1 items-center gap-2 overflow-x-auto px-1 py-0.5 [-webkit-overflow-scrolling:touch]">
-            {doc.palette.map((c) => {
-              const active = c.id === selectedColorId;
-              const unused = (visibleCountById.get(c.id) ?? 0) === 0;
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={(e) => handleSwatchClick(c, e.currentTarget)}
-                  title={`${c.name} (${c.symbol}) · ${visibleCountById.get(c.id) ?? 0} ${(visibleCountById.get(c.id) ?? 0) === 1 ? 'stitch' : 'stitches'}${active ? ' · double-click to edit' : ''}`}
-                  aria-label={`${c.name} (${c.symbol}), ${visibleCountById.get(c.id) ?? 0} stitches${active ? ', selected, double-click to edit' : ''}`}
-                  aria-pressed={active}
-                  className={cn(
-                    'flex h-9 w-9 shrink-0 touch-manipulation items-center justify-center rounded-xl border text-[10px] font-bold transition active:scale-95 cursor-pointer',
-                    active
-                      ? 'border-ink ring-2 ring-coral/70 scale-105'
-                      : unused
-                        ? 'border-dashed border-line-strong opacity-80'
-                        : 'border-line-strong',
-                  )}
-                  style={{ background: c.hex, color: contrastText(c.hex) }}
-                >
-                  {active ? <Pencil className="h-3.5 w-3.5 opacity-90" /> : <span className="opacity-70">{c.symbol}</span>}
-                </button>
-              );
-            })}
-          </div>
+          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handlePaletteDragEnd}>
+            <SortableContext items={paletteIds} strategy={horizontalListSortingStrategy}>
+              <div className="thin-scroll flex min-w-0 flex-1 items-center gap-2 overflow-x-auto px-1 py-0.5 [-webkit-overflow-scrolling:touch]">
+                {doc.palette.map((c) => {
+                  const active = c.id === selectedColorId;
+                  const unused = (visibleCountById.get(c.id) ?? 0) === 0;
+                  return (
+                    <SortablePaletteItem key={c.id} id={c.id} className="relative shrink-0">
+                      {(handle) => (
+                        <>
+                          <button
+                            type="button"
+                            onClick={(e) => handleSwatchClick(c, e.currentTarget)}
+                            title={`${c.name} (${c.symbol}) · ${visibleCountById.get(c.id) ?? 0} ${(visibleCountById.get(c.id) ?? 0) === 1 ? 'stitch' : 'stitches'}${active ? ' · double-click to edit' : ''}`}
+                            aria-label={`${c.name} (${c.symbol}), ${visibleCountById.get(c.id) ?? 0} stitches${active ? ', selected, double-click to edit' : ''}`}
+                            aria-pressed={active}
+                            className={cn(
+                              'flex h-9 w-9 shrink-0 touch-manipulation items-center justify-center rounded-xl border text-[10px] font-bold transition active:scale-95 cursor-pointer',
+                              active
+                                ? 'border-ink ring-2 ring-coral/70 scale-105'
+                                : unused
+                                  ? 'border-dashed border-line-strong opacity-80'
+                                  : 'border-line-strong',
+                            )}
+                            style={{ background: c.hex, color: contrastText(c.hex) }}
+                          >
+                            {active ? <Pencil className="h-3.5 w-3.5 opacity-90" /> : <span className="opacity-70">{c.symbol}</span>}
+                          </button>
+                          <button
+                            ref={handle.setActivatorNodeRef}
+                            {...handle.attributes}
+                            {...handle.listeners}
+                            type="button"
+                            title={`Drag to reorder ${c.name}`}
+                            aria-label={`Drag to reorder ${c.name}`}
+                            className="absolute -top-1.5 -right-1.5 z-10 flex h-5 w-5 touch-none cursor-grab items-center justify-center rounded-full border border-line bg-cream text-ink-soft shadow-xs transition hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/50 active:cursor-grabbing"
+                          >
+                            <GripVertical className="h-3 w-3" />
+                          </button>
+                        </>
+                      )}
+                    </SortablePaletteItem>
+                  );
+                })}
+              </div>
+            </SortableContext>
+          </DndContext>
           <div className="flex shrink-0 items-center gap-1.5 border-l border-line pl-1.5">
             {activeColor && (
               <button
@@ -1095,6 +1176,8 @@ export function PaletteRail({
   return (
     <>
       <aside className="hidden w-[62px] shrink-0 flex-col overflow-x-hidden border-r border-line bg-cream/90 sm:flex md:w-[68px] lg:w-[64px]">
+        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handlePaletteDragEnd}>
+          <SortableContext items={paletteIds} strategy={verticalListSortingStrategy}>
         <div className="thin-scroll flex min-h-0 flex-1 flex-col items-center gap-2 overflow-x-hidden overflow-y-auto px-1.5 py-2.5 [-webkit-overflow-scrolling:touch]">
           {doc.palette.map((c) => {
             const active = c.id === selectedColorId;
@@ -1103,7 +1186,9 @@ export function PaletteRail({
             const compactCount =
               visibleCount >= 1000 ? `${(visibleCount / 1000).toFixed(visibleCount >= 10000 ? 0 : 1)}k` : String(visibleCount);
             return (
-              <div key={c.id} className="group relative flex w-full shrink-0 items-center justify-center">
+              <SortablePaletteItem key={c.id} id={c.id} className="w-full shrink-0">
+                {(handle) => (
+              <div className="group relative flex w-full shrink-0 items-center justify-center">
                 <button
                   type="button"
                   onClick={(e) => handleSwatchClick(c, e.currentTarget)}
@@ -1158,10 +1243,25 @@ export function PaletteRail({
                     <MousePointer2 className="h-2.5 w-2.5" />
                   </button>
                 )}
+                <button
+                  ref={handle.setActivatorNodeRef}
+                  {...handle.attributes}
+                  {...handle.listeners}
+                  type="button"
+                  title={`Drag to reorder ${c.name}`}
+                  aria-label={`Drag to reorder ${c.name}`}
+                  className="absolute -bottom-1.5 -right-1.5 z-20 flex h-5 w-5 touch-none cursor-grab items-center justify-center rounded-full border border-line bg-cream text-ink-soft/80 opacity-70 shadow-xs transition hover:text-ink hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/50 active:cursor-grabbing"
+                >
+                  <GripVertical className="h-3 w-3" />
+                </button>
               </div>
+                )}
+              </SortablePaletteItem>
             );
           })}
         </div>
+          </SortableContext>
+        </DndContext>
 
         {/* Sticky palette actions footer */}
         <div className="flex shrink-0 flex-col items-center gap-1.5 border-t border-line bg-cream px-1.5 py-2">

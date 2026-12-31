@@ -20,6 +20,7 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
+import { computeFillCells } from '@stitchgrid/core';
 import { colorDistance } from '@/lib/selection';
 import { cn, contrastText } from '@/lib/utils';
 
@@ -505,22 +506,11 @@ export function WandAndFillPlayground() {
       if (clickedId === paintColor) return;
       setPast((p) => [...p.slice(-10), grid.map((row) => [...row])]);
       const next = grid.map((row) => [...row]);
-      const queue: Array<[number, number]> = [[r, c]];
-      const seen = new Set<string>();
-      let count = 0;
-      while (queue.length > 0) {
-        const [cr, cc] = queue.pop()!;
-        const key = `${cr}:${cc}`;
-        if (seen.has(key) || cr < 0 || cc < 0 || cr >= 8 || cc >= 8) continue;
-        if (next[cr]![cc] !== clickedId) continue;
-        seen.add(key);
-        next[cr]![cc] = paintColor;
-        count++;
-        queue.push([cr + 1, cc], [cr - 1, cc], [cr, cc + 1], [cr, cc - 1]);
-      }
+      const region = computeFillCells(next, r, c);
+      for (const [rr, cc] of region) next[rr]![cc] = paintColor;
       setGrid(next);
       setSelected(new Set());
-      setStatus(`Flood-filled ${count} connected stitches with ${colorMap.get(paintColor)?.name}.`);
+      setStatus(`Flood-filled ${region.length} connected stitches with ${colorMap.get(paintColor)?.name}.`);
       return;
     }
 

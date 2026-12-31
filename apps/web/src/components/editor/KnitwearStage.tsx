@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useGesture } from '@use-gesture/react';
 import { Maximize2, Minus, Plus } from 'lucide-react';
-import type { CardiganConstruction, ChartRecord, GarmentPartColors, GarmentSleeveStyle, ResolvedCardiganButtons, ResolvedGarmentMeasurements, RibType, SweaterConstruction } from '@stitchgrid/core';
+import type { ChartRecord, GarmentPartColors, GarmentSleeveStyle, ResolvedCardiganButtons, ResolvedGarmentMeasurements, RibType, SweaterConstruction, SweaterEdgeFinish, SweaterFrontStyle } from '@stitchgrid/core';
 import { KnitwearSvg, type Garment } from './KnitwearSvg';
 import type { KnitPlacement, YarnStyle } from '@/lib/knitTile';
 import type { BeanieConstruction, MittenConstruction, StoredMittenOptions } from '@/lib/garmentPrefs';
@@ -12,7 +13,7 @@ const MIN_ZOOM = 1;
 const MAX_ZOOM = 6;
 
 function defaultFocus(garment: Garment): { x: number; y: number } {
-  if (garment === 'sweater' || garment === 'cardigan') return { x: 320, y: 278 };
+  if (garment === 'sweater') return { x: 320, y: 278 };
   if (garment === 'mittens') return { x: 320, y: 288 };
   if (garment === 'free') return { x: 320, y: 276 };
   return { x: 320, y: 292 };
@@ -25,7 +26,10 @@ interface KnitwearStageProps {
   yarnStyle?: YarnStyle;
   baseYarn?: string;
   placement?: KnitPlacement;
-  construction?: SweaterConstruction | CardiganConstruction;
+  construction?: SweaterConstruction;
+  frontStyle?: SweaterFrontStyle;
+  hemFinish?: SweaterEdgeFinish;
+  cuffFinish?: SweaterEdgeFinish;
   sleeveStyle?: GarmentSleeveStyle;
   measurements?: ResolvedGarmentMeasurements;
   cardiganButtons?: ResolvedCardiganButtons | null;
@@ -64,6 +68,9 @@ export function KnitwearStage({
   baseYarn,
   placement,
   construction,
+  frontStyle,
+  hemFinish,
+  cuffFinish,
   sleeveStyle,
   measurements,
   cardiganButtons,
@@ -143,6 +150,28 @@ export function KnitwearStage({
     };
   };
 
+  // Trackpad pinch / ctrl-wheel and two-finger touch pinch share one @use-gesture pipeline,
+  // anchored at the pointer so the stitch under the fingers stays put.
+  useGesture(
+    {
+      onPinch: ({ offset: [scale], origin, event }) => {
+        event?.preventDefault?.();
+        const anchor = clientToViewBox(origin[0], origin[1]);
+        applyZoom(scale, anchor);
+      },
+    },
+    {
+      target: wrapRef,
+      eventOptions: { passive: false },
+      pinch: {
+        from: () => [zoom, 0],
+        scaleBounds: { min: MIN_ZOOM, max: MAX_ZOOM },
+        modifierKey: ['ctrlKey', 'metaKey'],
+        pinchOnWheel: true,
+      },
+    },
+  );
+
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (zoom <= 1 || e.button !== 0) return;
     e.preventDefault();
@@ -208,6 +237,9 @@ export function KnitwearStage({
           baseYarn={baseYarn}
           placement={placement}
           construction={construction}
+          frontStyle={frontStyle}
+          hemFinish={hemFinish}
+          cuffFinish={cuffFinish}
           sleeveStyle={sleeveStyle}
           measurements={measurements}
           cardiganButtons={cardiganButtons}

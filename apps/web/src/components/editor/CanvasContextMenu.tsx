@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import * as ContextMenu from '@radix-ui/react-context-menu';
 import type { LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -17,6 +17,10 @@ export type ContextMenuEntry =
       onSelect: () => void;
     };
 
+/**
+ * Canvas right-click menu powered by Radix ContextMenu: roving keyboard focus,
+ * typeahead, collision-aware positioning, focus restoration and portal layering.
+ */
 export function CanvasContextMenu({
   open,
   x,
@@ -34,126 +38,92 @@ export function CanvasContextMenu({
   entries: ContextMenuEntry[];
   onClose: () => void;
 }) {
-  const menuRef = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState({ left: x, top: y });
-
-  useLayoutEffect(() => {
-    if (!open) return;
-    const el = menuRef.current;
-    const margin = 10;
-    const w = el?.offsetWidth ?? 240;
-    const h = el?.offsetHeight ?? 320;
-    const maxLeft = Math.max(margin, window.innerWidth - w - margin);
-    const maxTop = Math.max(margin, window.innerHeight - h - margin);
-    setPos({
-      left: Math.min(Math.max(x, margin), maxLeft),
-      top: Math.min(Math.max(y, margin), maxTop),
-    });
-  }, [open, x, y, entries.length]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    const onScrollOrResize = () => onClose();
-    window.addEventListener('keydown', onKey, true);
-    window.addEventListener('resize', onScrollOrResize);
-    window.addEventListener('scroll', onScrollOrResize, true);
-    return () => {
-      window.removeEventListener('keydown', onKey, true);
-      window.removeEventListener('resize', onScrollOrResize);
-      window.removeEventListener('scroll', onScrollOrResize, true);
-    };
-  }, [open, onClose]);
-
-  if (!open) return null;
-
   return (
-    <>
-      <div
-        className="fixed inset-0 z-[70]"
-        onMouseDown={(e) => {
-          e.preventDefault();
-          onClose();
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          onClose();
-        }}
-      />
-      <div
-        ref={menuRef}
-        role="menu"
-        aria-label={title ? `${title} actions` : 'Canvas actions'}
-        style={{ left: pos.left, top: pos.top }}
-        onContextMenu={(e) => e.preventDefault()}
-        className="animate-pop fixed z-[71] max-h-[calc(100dvh-20px)] w-[248px] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop"
-      >
-        {(title || subtitle) && (
-          <div className="mb-1 flex items-center justify-between gap-2 border-b border-line/80 px-2.5 pt-1 pb-2">
-            <span className="truncate text-[11.5px] font-semibold text-ink tabular-nums">{title}</span>
-            {subtitle && <span className="shrink-0 text-[10.5px] font-medium text-ink-soft tabular-nums">{subtitle}</span>}
-          </div>
-        )}
+    <ContextMenu.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
+      <ContextMenu.Trigger asChild>
+        <span
+          aria-hidden="true"
+          style={{ position: 'fixed', left: x, top: y, width: 1, height: 1, pointerEvents: 'none' }}
+        />
+      </ContextMenu.Trigger>
+      <ContextMenu.Portal>
+        <ContextMenu.Content
+          aria-label={title ? `${title} actions` : 'Canvas actions'}
+          collisionPadding={10}
+          sideOffset={0}
+          align="start"
+          onCloseAutoFocus={(event) => event.preventDefault()}
+          className="animate-pop z-[71] max-h-[calc(100dvh-20px)] w-[248px] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop outline-none"
+        >
+          {(title || subtitle) && (
+            <ContextMenu.Label className="mb-1 flex items-center justify-between gap-2 border-b border-line/80 px-2.5 pt-1 pb-2">
+              <span className="truncate text-[11.5px] font-semibold text-ink tabular-nums">{title}</span>
+              {subtitle && (
+                <span className="shrink-0 text-[10.5px] font-medium text-ink-soft tabular-nums">{subtitle}</span>
+              )}
+            </ContextMenu.Label>
+          )}
 
-        <div className="space-y-0.5">
-          {entries.map((entry) => {
-            if (entry.kind === 'separator') {
-              return <div key={entry.id} role="separator" className="my-1 h-px bg-line" />;
-            }
-            if (entry.kind === 'label') {
+          <div className="space-y-0.5">
+            {entries.map((entry) => {
+              if (entry.kind === 'separator') {
+                return <ContextMenu.Separator key={entry.id} className="my-1 h-px bg-line" />;
+              }
+              if (entry.kind === 'label') {
+                return (
+                  <ContextMenu.Label
+                    key={entry.id}
+                    className="px-2.5 pt-1.5 pb-0.5 text-[10.5px] font-semibold tracking-wide text-ink-soft"
+                  >
+                    {entry.text}
+                  </ContextMenu.Label>
+                );
+              }
+              const Icon = entry.icon;
               return (
-                <div key={entry.id} className="px-2.5 pt-1.5 pb-0.5 text-[10.5px] font-semibold tracking-wide text-ink-soft">
-                  {entry.text}
-                </div>
-              );
-            }
-            const Icon = entry.icon;
-            return (
-              <button
-                key={entry.id}
-                type="button"
-                role="menuitem"
-                disabled={entry.disabled}
-                onClick={() => {
-                  if (entry.disabled) return;
-                  onClose();
-                  entry.onSelect();
-                }}
-                className={cn(
-                  'flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] font-medium transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:cursor-not-allowed disabled:opacity-35',
-                  entry.danger
-                    ? 'text-coral-dark hover:bg-coral-soft'
-                    : 'text-ink hover:bg-paper',
-                )}
-              >
-                <Icon
+                <ContextMenu.Item
+                  key={entry.id}
+                  disabled={entry.disabled}
+                  onSelect={() => {
+                    if (entry.disabled) return;
+                    onClose();
+                    entry.onSelect();
+                  }}
                   className={cn(
-                    'h-[15px] w-[15px] shrink-0',
-                    entry.danger
-                      ? 'text-coral-dark'
-                      : entry.accent === 'teal'
-                        ? 'text-teal-dark'
-                        : entry.accent === 'coral'
-                          ? 'text-coral-dark'
-                          : 'text-ink-soft',
+                    'flex w-full cursor-pointer items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] font-medium outline-none transition select-none data-[disabled]:cursor-not-allowed data-[disabled]:opacity-35 data-[highlighted]:bg-paper focus-visible:ring-2 focus-visible:ring-teal/40',
+                    entry.danger ? 'text-coral-dark data-[highlighted]:bg-coral-soft' : 'text-ink',
                   )}
-                  strokeWidth={2.1}
-                />
-                <span className="min-w-0 flex-1 truncate">{entry.label}</span>
-                {entry.shortcut && (
-                  <span className="shrink-0 text-[10.5px] font-medium text-ink-soft/80 tabular-nums">{entry.shortcut}</span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-    </>
+                >
+                  <Icon
+                    className={cn(
+                      'h-[15px] w-[15px] shrink-0',
+                      entry.danger
+                        ? 'text-coral-dark'
+                        : entry.accent === 'teal'
+                          ? 'text-teal-dark'
+                          : entry.accent === 'coral'
+                            ? 'text-coral-dark'
+                            : 'text-ink-soft',
+                    )}
+                    strokeWidth={2.1}
+                  />
+                  <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+                  {entry.shortcut && (
+                    <span className="shrink-0 text-[10.5px] font-medium text-ink-soft/80 tabular-nums">
+                      {entry.shortcut}
+                    </span>
+                  )}
+                </ContextMenu.Item>
+              );
+            })}
+          </div>
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
   );
 }

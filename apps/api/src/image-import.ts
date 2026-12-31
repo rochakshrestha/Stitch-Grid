@@ -323,8 +323,8 @@ export function parseImportPayload(rawBody: unknown): ParsedImportPayload {
   let dither: DitherMode = 'none';
   if (ditherRaw !== undefined && ditherRaw !== null && ditherRaw !== '') {
     const text = String(ditherRaw).trim().toLowerCase();
-    if (text === 'none' || text === 'floyd-steinberg' || text === 'bayer') dither = text;
-    else throw new ChartError('dither must be "none", "floyd-steinberg", or "bayer".');
+    if (text === 'none' || text === 'floyd-steinberg' || text === 'atkinson' || text === 'sierra' || text === 'bayer') dither = text;
+    else throw new ChartError('dither must be "none", "floyd-steinberg", "atkinson", "sierra", or "bayer".');
   }
 
   const bandAware = asBool(get('bandAware') ?? get('band_aware'), true);
@@ -917,7 +917,7 @@ export const IMPORT_FIELDS_DOC = [
   'Import mode: `mode: "auto"` (default — detects graph-grid / pixel-grid patterns automatically), `"grid"`, or `"generic"` (photos/illustrations with perceptual CIE Lab quantization).',
   'Grid controls: `offsetX`, `offsetY`, `cellWidth`, `cellHeight`, `cols`/`width`, `rows`/`height` (pixels unless noted; also accepted nested under `grid`). Omit them to auto-detect. In `generic` mode, `width`/`height` set the target chart dimensions.',
   'Pattern reconstruction: `excludeGridLines` (default true for matched graph grids), `bandAware` (default true, snaps shifted bands/cuffs), `snapToTile` (default false, reconstructs repeating motif via consensus vote), `cleanSpecks` (default false, removes 1-cell specks).',
-  'Sampling & dithering: `sample: "majority"` (area, default) or `"center"` (nearest pixel at the cell centre); `dither: "none"` (default), `"floyd-steinberg"`, or `"bayer"` in `generic` mode.',
+  'Sampling & dithering: `sample: "majority"` (area, default) or `"center"` (nearest pixel at the cell centre); `dither: "none"` (default), `"floyd-steinberg"`, `"atkinson"`, `"sierra"`, or `"bayer"` in `generic` mode.',
   'Colors: `maxColors` (default 12), `clarity` (0–100, default 0 — merges subtle gradients and near-identical shades so noisy cells do not split into extra colors), or `palette: [{name, hex}]` to quantize into a fixed palette.',
   'Background: `background: "auto"` (default, border color → empty), `"none"`, or a hex color like `"#ffffff"`; `backgroundTolerance` (0–442, default 36). Transparent pixels are always empty.',
   'Region crop: `crop: {x, y, width, height}` in source pixels.',

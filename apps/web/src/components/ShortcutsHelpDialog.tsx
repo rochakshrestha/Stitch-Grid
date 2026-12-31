@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
 import { Keyboard, Search, X } from 'lucide-react';
 import { useFormatForDisplay, useHotkey } from '@tanstack/react-hotkeys';
 import type { ShortcutGroup } from '@/lib/shortcuts';
@@ -26,9 +27,7 @@ export function ShortcutsHelpDialog({
   tip = 'Tip: hold Shift with arrow keys to move a selection five cells at a time.',
 }: ShortcutsHelpDialogProps) {
   const format = useFormatForDisplay();
-  const dialogRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
-  const restoreFocusRef = useRef<HTMLElement | null>(null);
   const [query, setQuery] = useState('');
   const [activeGroup, setActiveGroup] = useState<string>('all');
 
@@ -75,85 +74,30 @@ export function ShortcutsHelpDialog({
     { enabled: open, ignoreInputs: false, conflictBehavior: 'allow' },
   );
 
-  // Close on Escape directly: clear active filter first before closing the dialog.
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (query.trim().length > 0) {
-        setQuery('');
-        searchRef.current?.focus();
-        return;
-      }
-      onClose();
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [open, onClose, query]);
-
-  // Move focus into the search input, trap Tab, and restore focus to the trigger on close.
-  useEffect(() => {
-    if (!open) return;
-    restoreFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const node = dialogRef.current;
-    const focusTimer = window.setTimeout(() => {
-      if (searchRef.current) searchRef.current.focus();
-      else node?.focus();
-    }, 10);
-    const focusables = () => {
-      if (!node) return [];
-      return Array.from(
-        node.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      );
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Tab') return;
-      const list = focusables();
-      if (list.length === 0) {
-        e.preventDefault();
-        node?.focus();
-        return;
-      }
-      const first = list[0]!;
-      const last = list[list.length - 1]!;
-      const active = document.activeElement;
-      if (e.shiftKey) {
-        if (active === first || active === node || !node?.contains(active)) {
-          e.preventDefault();
-          last.focus();
-        }
-      } else if (active === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      window.clearTimeout(focusTimer);
-      document.removeEventListener('keydown', onKeyDown);
-      restoreFocusRef.current?.focus?.();
-    };
-  }, [open]);
-
-  if (!open) return null;
-
   return (
-    <div
-      className="fixed inset-0 z-[70] flex items-center justify-center p-3 sm:p-5"
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
     >
-      <div className="absolute inset-0 bg-ink/45 backdrop-blur-sm" onClick={onClose} />
-      <div
-        ref={dialogRef}
-        tabIndex={-1}
-        className="animate-pop relative flex max-h-[94dvh] w-full max-w-[min(1320px,96vw)] flex-col overflow-hidden rounded-3xl border border-line bg-cream shadow-pop outline-none"
-      >
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-[70] bg-ink/45 backdrop-blur-sm" />
+        <Dialog.Content
+          aria-describedby={undefined}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            searchRef.current?.focus();
+          }}
+          onEscapeKeyDown={(event) => {
+            if (query.trim().length > 0) {
+              event.preventDefault();
+              setQuery('');
+              searchRef.current?.focus();
+            }
+          }}
+          className="animate-pop fixed top-1/2 left-1/2 z-[71] flex max-h-[94dvh] w-[calc(100%-1.5rem)] max-w-[min(1320px,96vw)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-3xl border border-line bg-cream shadow-pop outline-none sm:w-[96vw]"
+        >
         <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
           <div className="flex items-start gap-3">
             <span className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-teal-soft text-teal-dark">
@@ -163,13 +107,15 @@ export function ShortcutsHelpDialog({
               <div className="flex items-center gap-2 text-[11px] font-semibold tracking-[0.1em] text-teal uppercase">
                 Shortcuts <span className="hidden text-ink-soft/70 normal-case sm:inline">· press ? anytime</span>
               </div>
-              <h2 className="mt-0.5 font-display text-xl font-semibold">{title}</h2>
+              <Dialog.Title className="mt-0.5 font-display text-xl font-semibold">{title}</Dialog.Title>
               <p className="text-xs text-ink-soft">{subtitle}</p>
             </div>
           </div>
-          <button type="button" onClick={onClose} className="icon-btn" aria-label="Close shortcuts">
-            <X className="h-4 w-4" />
-          </button>
+          <Dialog.Close asChild>
+            <button type="button" className="icon-btn" aria-label="Close shortcuts">
+              <X className="h-4 w-4" />
+            </button>
+          </Dialog.Close>
         </div>
 
         {/* Search & group filter bar */}
@@ -307,12 +253,15 @@ export function ShortcutsHelpDialog({
             <span className="tabular-nums">
               {hasFilter ? `${visibleCount} of ${totalCount} shortcuts` : `${totalCount} shortcuts`}
             </span>
-            <button type="button" onClick={onClose} className="btn btn-outline px-2.5 py-1 text-[11px]">
-              Close <kbd className={KBD_CLASS}>Esc</kbd>
-            </button>
+            <Dialog.Close asChild>
+              <button type="button" className="btn btn-outline px-2.5 py-1 text-[11px]">
+                Close <kbd className={KBD_CLASS}>Esc</kbd>
+              </button>
+            </Dialog.Close>
           </div>
         </div>
-      </div>
-    </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

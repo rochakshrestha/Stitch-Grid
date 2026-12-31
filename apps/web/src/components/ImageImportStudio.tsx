@@ -2844,11 +2844,13 @@ export function ImageImportStudio({
                     options={[
                       { value: 'none', label: 'None', hint: 'Clean flat color blocks — easiest to stitch.' },
                       { value: 'floyd-steinberg', label: 'Floyd–Steinberg', hint: 'Smooth tonal blending for photos and portraits.' },
+                      { value: 'atkinson', label: 'Atkinson', hint: 'Crisp, high-contrast error diffusion with cleaner darks.' },
+                      { value: 'sierra', label: 'Sierra', hint: 'Soft three-row diffusion for gentle shading.' },
                       { value: 'bayer', label: 'Bayer 4×4', hint: 'Structured ordered dithering pattern.' },
                     ]}
                   />
                   <p className="mt-1.5 text-[11px] leading-relaxed text-ink-soft">
-                    Area-averaged downscaling with perceptual CIE Lab color matching keeps skin tones, skies, and subtle shades natural.
+                    Area-averaged downscaling with perceptual CIEDE2000 color matching and image-q dithering keeps skin tones, skies, and subtle shades natural.
                   </p>
                 </div>
               </div>

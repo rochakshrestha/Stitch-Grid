@@ -4,6 +4,7 @@ import {
   type ChartRecord,
   type GarmentSleeveStyle,
   type GarmentType,
+  type SweaterFrontStyle,
 } from '@stitchgrid/core';
 
 export type StudioGarmentMode = GarmentType;
@@ -13,6 +14,8 @@ export const DEFAULT_BASE_YARNS: BaseYarnSwatch[] = DEFAULT_BASE_YARN_SWATCHES;
 export interface ChartStudioMeta {
   /** Legacy browser-stored garment mode (migrated into GarmentLayoutState.garment in DB). */
   garmentMode: StudioGarmentMode | null;
+  /** Legacy browser-stored cardigan front style, migrated into GarmentLayoutState.sweater.frontStyle. */
+  frontStyle: SweaterFrontStyle | null;
   /** Legacy browser-stored swatch weight (migrated into GarmentLayoutState.swatchWeightG in DB). */
   swatchWeightG: number | null;
 }
@@ -64,20 +67,28 @@ export function saveBaseYarns(swatches: BaseYarnSwatch[]): void {
 }
 
 export function loadChartStudioMeta(chartId: string): ChartStudioMeta {
-  if (typeof window === 'undefined') return { garmentMode: null, swatchWeightG: null };
+  if (typeof window === 'undefined') return { garmentMode: null, frontStyle: null, swatchWeightG: null };
   try {
     const raw = window.localStorage.getItem(META_KEY_PREFIX + chartId);
-    if (!raw) return { garmentMode: null, swatchWeightG: null };
+    if (!raw) return { garmentMode: null, frontStyle: null, swatchWeightG: null };
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const validModes: StudioGarmentMode[] = ['beanie', 'sweater', 'cardigan', 'mittens', 'free'];
-    const garmentMode = validModes.includes(parsed.garmentMode as StudioGarmentMode)
-      ? (parsed.garmentMode as StudioGarmentMode)
-      : null;
+    const validModes: StudioGarmentMode[] = ['beanie', 'sweater', 'mittens', 'free'];
+    const legacyCardigan = parsed.garmentMode === 'cardigan';
+    const garmentMode = legacyCardigan
+      ? 'sweater'
+      : validModes.includes(parsed.garmentMode as StudioGarmentMode)
+        ? (parsed.garmentMode as StudioGarmentMode)
+        : null;
+    const frontStyle: SweaterFrontStyle | null = legacyCardigan
+      ? 'cardigan'
+      : parsed.frontStyle === 'cardigan' || parsed.frontStyle === 'pullover'
+        ? parsed.frontStyle
+        : null;
     const sw = Number(parsed.swatchWeightG);
     const swatchWeightG = Number.isFinite(sw) && sw > 0 && sw <= 2000 ? Math.round(sw * 10) / 10 : null;
-    return { garmentMode, swatchWeightG };
+    return { garmentMode, frontStyle, swatchWeightG };
   } catch {
-    return { garmentMode: null, swatchWeightG: null };
+    return { garmentMode: null, frontStyle: null, swatchWeightG: null };
   }
 }
 
@@ -616,6 +627,7 @@ export function saveGarmentModePref(
 export function estimateGarmentYarnWeight(opts: {
   garmentMode: StudioGarmentMode;
   sleeveStyle?: GarmentSleeveStyle;
+  sweaterFrontStyle?: SweaterFrontStyle;
   swatchWidthCm: number;
   swatchHeightCm: number;
   swatchWeightG: number | null;
@@ -623,7 +635,17 @@ export function estimateGarmentYarnWeight(opts: {
   actualHeightCm: number;
   doc: ChartRecord;
 }): YarnWeightEstimate | null {
-  const { garmentMode, sleeveStyle = 'sleeves', swatchWidthCm, swatchHeightCm, swatchWeightG, actualWidthCm, actualHeightCm, doc } = opts;
+  const {
+    garmentMode,
+    sleeveStyle = 'sleeves',
+    sweaterFrontStyle = 'pullover',
+    swatchWidthCm,
+    swatchHeightCm,
+    swatchWeightG,
+    actualWidthCm,
+    actualHeightCm,
+    doc,
+  } = opts;
   if (!swatchWeightG || swatchWeightG <= 0 || swatchWidthCm <= 0 || swatchHeightCm <= 0) return null;
 
   const swatchArea = swatchWidthCm * swatchHeightCm;
@@ -637,20 +659,17 @@ export function estimateGarmentYarnWeight(opts: {
     multiplier = 1.08;
     multiplierNote = 'Beanie tube (+8% crown & brim)';
   } else if (garmentMode === 'sweater') {
+    const isCardigan = sweaterFrontStyle === 'cardigan';
     if (sleeveStyle === 'sleeveless') {
-      multiplier = 1.85;
-      multiplierNote = 'Sleeveless sweater (front & back)';
+      multiplier = isCardigan ? 1.95 : 1.85;
+      multiplierNote = isCardigan
+        ? 'Sleeveless cardigan (front bands & back)'
+        : 'Sleeveless sweater (front & back)';
     } else {
-      multiplier = 2.95;
-      multiplierNote = 'Full sweater (front, back & sleeves)';
-    }
-  } else if (garmentMode === 'cardigan') {
-    if (sleeveStyle === 'sleeveless') {
-      multiplier = 1.95;
-      multiplierNote = 'Sleeveless cardigan (front bands & back)';
-    } else {
-      multiplier = 3.05;
-      multiplierNote = 'Full cardigan (front bands, back & sleeves)';
+      multiplier = isCardigan ? 3.05 : 2.95;
+      multiplierNote = isCardigan
+        ? 'Full cardigan (front bands, back & sleeves)'
+        : 'Full sweater (front, back & sleeves)';
     }
   } else if (garmentMode === 'mittens') {
     multiplier = 2.24;

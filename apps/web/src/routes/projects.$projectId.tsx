@@ -19,6 +19,7 @@ import {
   Shirt,
   X,
 } from 'lucide-react';
+import { garmentTypeLabel } from '@stitchgrid/core';
 import { Brand } from '@/components/Brand';
 import { GaugeSettingCard } from '@/components/GaugeForm';
 import { ShortcutsHelpDialog } from '@/components/ShortcutsHelpDialog';
@@ -131,14 +132,6 @@ function ToolbarButton({
       {children}
     </button>
   );
-}
-
-function garmentTypeLabel(type: string): string {
-  if (type === 'beanie') return 'Beanie';
-  if (type === 'sweater') return 'Sweater';
-  if (type === 'cardigan') return 'Cardigan';
-  if (type === 'mittens') return 'Mittens';
-  return 'Free size';
 }
 
 function ProjectWorkspacePage() {
@@ -1347,7 +1340,7 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
                           {garment.title}
                         </Link>
                         <div className="mt-0.5 text-[10.5px] text-ink-soft">
-                          {garmentTypeLabel(garment.garment)} · {garment.widthCm}×{garment.heightCm} cm
+                          {garmentTypeLabel(garment.garment, garment.frontStyle)} · {garment.widthCm}×{garment.heightCm} cm
                         </div>
                         <div className="mt-0.5 text-[10px] text-ink-soft/80">
                           {garment.motifCount} motif{garment.motifCount === 1 ? '' : 's'}
@@ -1405,7 +1398,7 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
                   </option>
                   {availableGarments.map((garment) => (
                     <option key={garment.id} value={garment.id}>
-                      {garment.title} · {garmentTypeLabel(garment.garment)}
+                      {garment.title} · {garmentTypeLabel(garment.garment, garment.frontStyle)}
                     </option>
                   ))}
                 </select>

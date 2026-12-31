@@ -1,15 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Layers, Loader2, Shirt, X } from 'lucide-react';
+import { garmentTypeLabel } from '@stitchgrid/core';
 import type { ChartSummary, GarmentSummary, ProjectSummary } from '@/lib/api';
 import { CRAFT_META, cn } from '@/lib/utils';
-
-const GARMENT_LABELS: Record<string, string> = {
-  beanie: 'Beanie',
-  sweater: 'Sweater',
-  cardigan: 'Cardigan',
-  mittens: 'Mittens',
-  free: 'Free size',
-};
 
 export interface ProjectGroupSelection {
   title: string;
@@ -213,7 +206,7 @@ export function ProjectGroupDialog({
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-[12.5px] font-semibold text-ink">{garment.title}</span>
                           <span className="block truncate text-[10.5px] text-ink-soft">
-                            {GARMENT_LABELS[garment.garment] ?? garment.garment} · {garment.widthCm}×{garment.heightCm} cm ·{' '}
+                            {garmentTypeLabel(garment.garment, garment.frontStyle)} · {garment.widthCm}×{garment.heightCm} cm ·{' '}
                             {garment.motifCount} motif{garment.motifCount === 1 ? '' : 's'}
                           </span>
                         </span>

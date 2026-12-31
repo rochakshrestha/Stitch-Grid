@@ -131,6 +131,7 @@ export interface ProjectGarmentView {
   id: string;
   title: string;
   garment: GarmentType;
+  frontStyle: 'pullover' | 'cardigan' | null;
   baseYarnHex: string;
   widthCm: number;
   heightCm: number;
@@ -277,6 +278,7 @@ function toProjectGarmentView(row: GarmentRow): ProjectGarmentView {
     id: row.id,
     title: row.title,
     garment: state.garment,
+    frontStyle: state.garment === 'sweater' ? state.sweater.frontStyle : null,
     baseYarnHex: state.baseYarnHex,
     widthCm: state.targetSize.widthCm,
     heightCm: state.targetSize.heightCm,

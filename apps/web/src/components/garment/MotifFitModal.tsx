@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { AlertTriangle, Expand, Layers, Minimize2, X } from 'lucide-react';
-import type { ChartRecord, GarmentLayoutState } from '@stitchgrid/core';
+import { garmentDisplayName, type ChartRecord, type GarmentLayoutState } from '@stitchgrid/core';
 import {
   computeExpandedGridForMotif,
   computeScaledToFit,
@@ -17,14 +17,6 @@ interface MotifFitModalProps {
   onPlaceFullSize: (chart: ChartRecord) => void;
   onExpandGridAndPlace: (chart: ChartRecord, cols: number, rows: number) => void;
   onScaleAndPlace: (chart: ChartRecord, widthStitches: number, heightRounds: number) => void;
-}
-
-function garmentDisplayName(mode: StudioGarmentMode): string {
-  if (mode === 'beanie') return 'Beanie';
-  if (mode === 'sweater') return 'Sweater';
-  if (mode === 'cardigan') return 'Cardigan';
-  if (mode === 'mittens') return 'Mittens';
-  return 'Free size';
 }
 
 /**
@@ -56,7 +48,7 @@ export function MotifFitModal({
   const excessW = Math.max(0, chart.width - grid.cols);
   const excessH = Math.max(0, chart.height - usableRows);
   const isPresetGarment = garmentMode !== 'free';
-  const garmentLabel = garmentDisplayName(garmentMode);
+  const garmentLabel = garmentDisplayName(layout);
   const rowWord = garmentMode === 'beanie' || garmentMode === 'mittens' ? 'rnds' : 'rows';
 
   const expanded = computeExpandedGridForMotif(layout, grid, chart.width, chart.height);

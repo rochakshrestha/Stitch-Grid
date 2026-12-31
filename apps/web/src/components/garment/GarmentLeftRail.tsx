@@ -36,6 +36,8 @@ import {
   EMPTY_CARDIGAN_BUTTONS,
   EMPTY_GARMENT_MEASUREMENTS,
   RIB_OPTIONS,
+  garmentDisplayName,
+  isCardiganLayout,
   motifHeightForWidth,
   resolveCardiganButtons,
   resolveGarmentMeasurements,
@@ -46,17 +48,21 @@ import {
   type GarmentMeasurements,
   type GarmentMotifItem,
   type GarmentPresetZone,
-  type CardiganConstruction,
   type GarmentSleeveStyle,
   type GarmentStripeBand,
   type RibType,
   type SweaterConstruction,
+  type SweaterEdgeFinish,
+  type SweaterFrontStyle,
+  type SweaterNeckline,
 } from '@stitchgrid/core';
 import {
   BEANIE_SIZE_PRESETS,
-  CARDIGAN_CONSTRUCTION_OPTIONS,
   SLEEVE_STYLE_OPTIONS,
   SWEATER_CONSTRUCTION_OPTIONS,
+  SWEATER_EDGE_FINISH_OPTIONS,
+  SWEATER_FRONT_OPTIONS,
+  SWEATER_NECKLINE_OPTIONS,
   SWEATER_SIZE_PRESETS,
   computePresetZone,
   getSleevePanelInfo,
@@ -352,7 +358,6 @@ function NumberInput({
 function modeLabel(mode: StudioGarmentMode): string {
   if (mode === 'beanie') return 'Beanie';
   if (mode === 'sweater') return 'Sweater';
-  if (mode === 'cardigan') return 'Cardigan';
   if (mode === 'mittens') return 'Mittens';
   return 'Free';
 }
@@ -529,7 +534,7 @@ export function GarmentLeftRail({
   const sizePresets =
     garmentMode === 'beanie'
       ? BEANIE_SIZE_PRESETS
-      : garmentMode === 'sweater' || garmentMode === 'cardigan'
+      : garmentMode === 'sweater'
         ? SWEATER_SIZE_PRESETS
         : garmentMode === 'mittens'
           ? MITTEN_SIZE_PRESETS
@@ -668,7 +673,8 @@ export function GarmentLeftRail({
   const normBorShift = normalizeBorShift(layout.borShiftCols, fullCols);
   const wrapPresets = getWrapPresetShifts(fullCols);
 
-  const isTailoredTop = garmentMode === 'sweater' || garmentMode === 'cardigan';
+  const isTailoredTop = garmentMode === 'sweater';
+  const isCardiganFront = isCardiganLayout(layout);
   const hasTopSleeves = isTailoredTop && layout.sleeveStyle !== 'sleeveless';
   const sleevePanelInfo = hasTopSleeves ? getSleevePanelInfo(layout) : null;
   const sleeveSizeState = layout.sleeveSize ?? { lengthCm: null, widthCm: null };
@@ -677,7 +683,7 @@ export function GarmentLeftRail({
   const resolvedMeasurements = isTailoredTop ? resolveGarmentMeasurements(layout) : null;
   const hasCustomMeasurements = Object.values(measurementState).some((v) => v !== null);
   const buttonState: CardiganButtonSettings = { ...EMPTY_CARDIGAN_BUTTONS, ...(layout.cardiganButtons ?? {}) };
-  const resolvedButtons = garmentMode === 'cardigan' ? resolveCardiganButtons(layout) : null;
+  const resolvedButtons = isCardiganFront ? resolveCardiganButtons(layout) : null;
   const hasCustomButtons = Object.values(buttonState).some((v) => v !== null);
   const measurementFields: Array<{ key: keyof GarmentMeasurements; label: string; sleeveOnly?: boolean }> = [
     { key: 'waistCm', label: 'Waist width' },
@@ -726,11 +732,9 @@ export function GarmentLeftRail({
     });
   };
   const shapeMetaBase = isTailoredTop
-    ? `${modeLabel(garmentMode)} · ${
-        garmentMode === 'sweater'
-          ? (SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop')
-          : (CARDIGAN_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.cardigan.construction)?.shortLabel ?? 'Button')
-      }${hasTopSleeves ? '' : ' · Sleeveless'}`
+    ? `${garmentDisplayName(layout)} · ${
+        SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop'
+      }${layout.sweater.neckline === 'v-neck' ? ' · V-neck' : ''}${hasTopSleeves ? '' : ' · Sleeveless'}`
     : garmentMode === 'beanie'
       ? `Beanie · ${BEANIE_CONSTRUCTION_OPTIONS.find((o) => o.id === beanieConstruction)?.shortLabel ?? 'Cuffed'}`
       : garmentMode === 'mittens'
@@ -762,7 +766,7 @@ export function GarmentLeftRail({
   const trimLabel =
     garmentMode === 'beanie'
       ? 'Brim'
-      : garmentMode === 'sweater' || garmentMode === 'cardigan'
+      : garmentMode === 'sweater'
         ? hasTopSleeves
           ? 'Hem, cuff & neck'
           : 'Hem & neck'
@@ -772,7 +776,7 @@ export function GarmentLeftRail({
   const trimShortLabel =
     garmentMode === 'beanie'
       ? 'Brim'
-      : garmentMode === 'sweater' || garmentMode === 'cardigan'
+      : garmentMode === 'sweater'
         ? 'Hem'
         : garmentMode === 'mittens'
           ? 'Cuff'
@@ -786,8 +790,8 @@ export function GarmentLeftRail({
   const effectiveBeaniePom =
     beaniePom !== null ? beaniePom : beanieConstruction === 'cuffed' || beanieConstruction === 'stockinette';
   const ribDetailsMeta =
-    garmentMode === 'sweater' || garmentMode === 'cardigan'
-      ? `${layout.rib.type.replace('x', '×')} · hem ${layout.rib.rows}${hasTopSleeves ? ` · cuff ${layout.rib.cuffRows}` : ''} · neck ${layout.rib.neckRows}`
+    garmentMode === 'sweater'
+      ? `${layout.rib.type.replace('x', '×')} · ${layout.sweater.hemFinish === 'rolled' ? 'hem rolled' : `hem ${layout.rib.rows}`}${hasTopSleeves ? ` · ${layout.sweater.cuffFinish === 'rolled' ? 'cuff rolled' : `cuff ${layout.rib.cuffRows}`}` : ''} · neck ${layout.rib.neckRows}`
       : layout.rib.rows > 0
         ? `${layout.rib.type.replace('x', '×')} · ${layout.rib.rows} rnd${trimHeightCm > 0 ? ` · ~${trimHeightCm} cm` : ''}`
         : 'No rib';
@@ -893,7 +897,7 @@ export function GarmentLeftRail({
   };
 
   const ribColorLayers =
-    garmentMode === 'sweater' || garmentMode === 'cardigan'
+    garmentMode === 'sweater'
       ? ([
           { part: 'neck' as const, label: 'Neck', rows: layout.rib.neckRows },
           ...(hasTopSleeves ? [{ part: 'cuff' as const, label: 'Cuff', rows: layout.rib.cuffRows }] : []),
@@ -1328,7 +1332,50 @@ export function GarmentLeftRail({
         />
         <SmoothCollapse open={openShape}>
           <div className="space-y-3 bg-[#f3f9f8] px-4 pb-4 pt-2">
-            {/* Sweater Construction selector */}
+            {/* Sweater front style: cardigan is a front closure, not a separate garment or shoulder construction */}
+            {garmentMode === 'sweater' && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-[10.5px] font-medium text-[#667085]">
+                  <span>Front</span>
+                  <span className="truncate pl-2 font-semibold text-[#161e24]">
+                    {SWEATER_FRONT_OPTIONS.find((o) => o.id === layout.sweater.frontStyle)?.label ?? 'Pullover'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1" role="group" aria-label="Sweater front style">
+                  {SWEATER_FRONT_OPTIONS.map((opt) => {
+                    const active = (layout.sweater.frontStyle ?? 'pullover') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          onPatchLayout({
+                            sweater: { ...layout.sweater, frontStyle: opt.id as SweaterFrontStyle },
+                          })
+                        }
+                        title={opt.description}
+                        aria-pressed={active}
+                        className={cn(
+                          'rounded-md border px-1 py-1.5 text-[10.5px] font-semibold transition whitespace-nowrap',
+                          active
+                            ? 'border-[#22736c] bg-[#22736c] text-white'
+                            : 'border-[#dce1e8] bg-white text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
+                        )}
+                      >
+                        {opt.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+                {isCardiganFront && (
+                  <p className="text-[10px] leading-snug text-[#667085]">
+                    Button-front cardigan works with any shoulder construction below. Button & placket settings appear in Size.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Sweater shoulder construction */}
             {garmentMode === 'sweater' && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[10.5px] font-medium text-[#667085]">
@@ -1372,26 +1419,25 @@ export function GarmentLeftRail({
               </div>
             )}
 
-            {/* Cardigan Construction selector */}
-            {garmentMode === 'cardigan' && (
+            {/* Sweater neckline */}
+            {garmentMode === 'sweater' && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[10.5px] font-medium text-[#667085]">
-                  <span>Cardigan construction</span>
+                  <span>Neckline</span>
                   <span className="truncate pl-2 font-semibold text-[#161e24]">
-                    {CARDIGAN_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.cardigan.construction)?.label ?? 'Open button-front'}
+                    {SWEATER_NECKLINE_OPTIONS.find((o) => o.id === layout.sweater.neckline)?.label ?? 'Crew neck'}
                   </span>
                 </div>
-                <div className="grid grid-cols-4 gap-1" role="group" aria-label="Cardigan construction">
-                  {CARDIGAN_CONSTRUCTION_OPTIONS.map((opt) => {
-                    const active = (layout.cardigan.construction ?? 'drop') === opt.id;
+                <div className="grid grid-cols-2 gap-1" role="group" aria-label="Sweater neckline">
+                  {SWEATER_NECKLINE_OPTIONS.map((opt) => {
+                    const active = (layout.sweater.neckline ?? 'crew') === opt.id;
                     return (
                       <button
                         key={opt.id}
                         type="button"
                         onClick={() =>
                           onPatchLayout({
-                            cardigan: { ...layout.cardigan, construction: opt.id as CardiganConstruction },
-                            wrapX: opt.id === 'yoke' ? true : layout.wrapX,
+                            sweater: { ...layout.sweater, neckline: opt.id as SweaterNeckline },
                           })
                         }
                         title={opt.description}
@@ -1411,7 +1457,7 @@ export function GarmentLeftRail({
               </div>
             )}
 
-            {/* Sweater/Cardigan sleeve option */}
+            {/* Sweater sleeve option */}
             {isTailoredTop && (
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-[10.5px] font-medium text-[#667085]">
@@ -2429,7 +2475,7 @@ export function GarmentLeftRail({
               </SubSection>
             )}
 
-            {garmentMode === 'cardigan' && resolvedButtons && (
+            {isCardiganFront && resolvedButtons && (
               <SubSection
                 title="Buttons & placket"
                 meta={`${resolvedButtons.buttonCount} buttons`}
@@ -2478,16 +2524,99 @@ export function GarmentLeftRail({
         </SmoothCollapse>
       </section>
 
-      {/* 4. Rib — dedicated rib sizes per part (bottom/hem, cuff, neck) */}
+      {/* 4. Edges & rib — sweater edge finishes plus per-part rib/roll depth */}
       <section className={cn('border-b border-[#e4e7ec] border-l-[3px] transition-colors duration-200', openRib ? 'border-l-[#22736c]' : 'border-l-transparent')}>
         <AccordionHeading
-          title="Rib"
+          title={garmentMode === 'sweater' ? 'Edges & rib' : 'Rib'}
           open={openRib}
           onToggle={toggleRib}
           meta={ribDetailsMeta}
         />
         <SmoothCollapse open={openRib}>
           <div className="space-y-3 bg-[#f3f9f8] px-4 pb-4 pt-2">
+            {garmentMode === 'sweater' && (
+              <div className={cn('grid gap-2', hasTopSleeves ? 'grid-cols-2' : 'grid-cols-1')}>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10.5px] font-medium text-[#667085]">
+                    <span>Bottom edge</span>
+                    <span className="truncate pl-2 font-semibold text-[#161e24]">
+                      {SWEATER_EDGE_FINISH_OPTIONS.find((o) => o.id === layout.sweater.hemFinish)?.label ?? 'Ribbed'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1" role="group" aria-label="Bottom edge finish">
+                    {SWEATER_EDGE_FINISH_OPTIONS.map((opt) => {
+                      const active = (layout.sweater.hemFinish ?? 'ribbed') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            const next: Partial<GarmentLayoutState> = {
+                              sweater: { ...layout.sweater, hemFinish: opt.id as SweaterEdgeFinish },
+                            };
+                            if (opt.id === 'rolled' && layout.rib.rows === 0) {
+                              next.rib = { ...layout.rib, rows: 8 };
+                            }
+                            onPatchLayout(next);
+                          }}
+                          title={opt.description}
+                          aria-pressed={active}
+                          className={cn(
+                            'rounded-md border px-1 py-1.5 text-[10.5px] font-semibold transition whitespace-nowrap',
+                            active
+                              ? 'border-[#22736c] bg-[#22736c] text-white'
+                              : 'border-[#dce1e8] bg-white text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
+                          )}
+                        >
+                          {opt.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                {hasTopSleeves && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10.5px] font-medium text-[#667085]">
+                      <span>Cuff</span>
+                      <span className="truncate pl-2 font-semibold text-[#161e24]">
+                        {SWEATER_EDGE_FINISH_OPTIONS.find((o) => o.id === layout.sweater.cuffFinish)?.label ?? 'Ribbed'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1" role="group" aria-label="Cuff finish">
+                      {SWEATER_EDGE_FINISH_OPTIONS.map((opt) => {
+                        const active = (layout.sweater.cuffFinish ?? 'ribbed') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => {
+                              const next: Partial<GarmentLayoutState> = {
+                                sweater: { ...layout.sweater, cuffFinish: opt.id as SweaterEdgeFinish },
+                              };
+                              if (opt.id === 'rolled' && layout.rib.cuffRows === 0) {
+                                next.rib = { ...layout.rib, cuffRows: 8 };
+                              }
+                              onPatchLayout(next);
+                            }}
+                            title={opt.description}
+                            aria-pressed={active}
+                            className={cn(
+                              'rounded-md border px-1 py-1.5 text-[10.5px] font-semibold transition whitespace-nowrap',
+                              active
+                                ? 'border-[#22736c] bg-[#22736c] text-white'
+                                : 'border-[#dce1e8] bg-white text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
+                            )}
+                          >
+                            {opt.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <label className="block">
               <span className="mb-1 block text-[10.5px] font-medium text-[#667085]">Ribbing pattern</span>
               <select
@@ -2503,10 +2632,10 @@ export function GarmentLeftRail({
               </select>
             </label>
 
-            {garmentMode === 'sweater' || garmentMode === 'cardigan' ? (
+            {garmentMode === 'sweater' ? (
               <div className={cn('grid gap-2', hasTopSleeves ? 'grid-cols-3' : 'grid-cols-2')}>
                 <NumberInput
-                  label="Bottom rib"
+                  label={layout.sweater.hemFinish === 'rolled' ? 'Hem roll' : 'Bottom rib'}
                   value={layout.rib.rows}
                   min={0}
                   max={40}
@@ -2517,7 +2646,7 @@ export function GarmentLeftRail({
                 />
                 {hasTopSleeves && (
                   <NumberInput
-                    label="Cuff"
+                    label={layout.sweater.cuffFinish === 'rolled' ? 'Cuff roll' : 'Cuff'}
                     value={layout.rib.cuffRows}
                     min={0}
                     max={40}
@@ -2552,10 +2681,12 @@ export function GarmentLeftRail({
             )}
 
             <p className="text-[10.5px] leading-snug text-[#667085]">
-              {garmentMode === 'sweater' || garmentMode === 'cardigan'
-                ? hasTopSleeves
-                  ? 'Set separate rib heights for the bottom hem, both sleeve cuffs and the neckband. Colors for each part live in Colors.'
-                  : 'Sleeveless: set rib heights for the bottom hem and neckband. Colors for each part live in Colors.'
+              {garmentMode === 'sweater'
+                ? layout.sweater.hemFinish === 'rolled' || (hasTopSleeves && layout.sweater.cuffFinish === 'rolled')
+                  ? 'Rolled edges use stockinette that curls naturally; set the roll depth in rows. Ribbing pattern still applies to ribbed edges and the neckband. Colors for each part live in Colors.'
+                  : hasTopSleeves
+                    ? 'Set separate rib heights for the bottom hem, both sleeve cuffs and the neckband. Colors for each part live in Colors.'
+                    : 'Sleeveless: set rib heights for the bottom hem and neckband. Colors for each part live in Colors.'
                 : garmentMode === 'beanie'
                   ? 'Brim size controls the folded/unfolded rib height around the bottom edge.'
                   : garmentMode === 'mittens'
@@ -2596,7 +2727,7 @@ export function GarmentLeftRail({
               </button>
             </div>
 
-            {(garmentMode === 'sweater' || garmentMode === 'cardigan') && (
+            {(garmentMode === 'sweater') && (
               <p className="text-[10px] leading-snug text-[#667085]">
                 New motifs are added to the{' '}
                 <span className="font-semibold text-[#1b5c56]">

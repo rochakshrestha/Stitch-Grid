@@ -16,7 +16,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { LIMITS, type ChartRecord, type GarmentMotifItem, type PaletteColor } from '@stitchgrid/core';
+import { LIMITS, computeFillCells, type ChartRecord, type GarmentMotifItem, type PaletteColor } from '@stitchgrid/core';
 import { api } from '@/lib/api';
 import { cn, contrastText } from '@/lib/utils';
 
@@ -56,19 +56,11 @@ function nextUniqueId(palette: PaletteColor[], base: string): string {
 }
 
 function floodFill(cells: number[][], startR: number, startC: number, nextVal: number): boolean {
-  const h = cells.length;
-  const w = cells[0]?.length ?? 0;
-  if (startR < 0 || startR >= h || startC < 0 || startC >= w) return false;
-  const target = cells[startR]![startC] ?? -1;
+  const target = cells[startR]?.[startC] ?? -1;
   if (target === nextVal) return false;
-  const stack: Array<[number, number]> = [[startR, startC]];
-  while (stack.length > 0) {
-    const [r, c] = stack.pop()!;
-    if (r < 0 || r >= h || c < 0 || c >= w) continue;
-    if ((cells[r]![c] ?? -1) !== target) continue;
-    cells[r]![c] = nextVal;
-    stack.push([r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]);
-  }
+  const region = computeFillCells(cells, startR, startC);
+  if (region.length === 0) return false;
+  for (const [r, c] of region) cells[r]![c] = nextVal;
   return true;
 }
 

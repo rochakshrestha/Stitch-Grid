@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Download, Ruler, Shirt, X } from 'lucide-react';
-import { resolveCardiganButtons, resolveGarmentMeasurements, resolveSleeveSize, type ChartRecord, type GarmentLayoutState } from '@stitchgrid/core';
-import { KnitwearStage } from '@/components/editor/KnitwearStage';
+import { Download, Ruler, Shirt, Sparkles, X } from 'lucide-react';
 import {
-  CARDIGAN_CONSTRUCTION_OPTIONS,
-  SWEATER_CONSTRUCTION_OPTIONS,
-  type ComposedGarmentResult,
-} from '@/lib/garmentStudio';
+  garmentDisplayName,
+  isCardiganLayout,
+  resolveCardiganButtons,
+  resolveGarmentMeasurements,
+  resolveSleeveSize,
+  type ChartRecord,
+  type GarmentLayoutState,
+} from '@stitchgrid/core';
+import { KnitwearStage } from '@/components/editor/KnitwearStage';
+import { Knit3DPreview } from '@/components/three/Knit3DPreview';
+import { SWEATER_CONSTRUCTION_OPTIONS, type ComposedGarmentResult } from '@/lib/garmentStudio';
 import {
   BEANIE_CONSTRUCTION_OPTIONS,
   MITTEN_CONSTRUCTION_OPTIONS,
@@ -54,6 +59,7 @@ export function GarmentLivePreviewModal({
   const [stageZoom, setStageZoom] = useState(1);
   const [stageKey, setStageKey] = useState(0);
   const [showMeasurements, setShowMeasurements] = useState(false);
+  const [view3D, setView3D] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -69,6 +75,7 @@ export function GarmentLivePreviewModal({
       setStageZoom(1);
       setStageKey((k) => k + 1);
       setShowMeasurements(false);
+      setView3D(false);
     }
   }, [open]);
 
@@ -76,16 +83,12 @@ export function GarmentLivePreviewModal({
 
   const doc: ChartRecord = displayComposed.doc;
   const measurements = resolveGarmentMeasurements(layout);
-  const cardiganButtons = garmentMode === 'cardigan' ? resolveCardiganButtons(layout) : null;
+  const cardiganButtons = isCardiganLayout(layout) ? resolveCardiganButtons(layout) : null;
   const sleeveSize = resolveSleeveSize(layout);
-  const sleeveTag = (garmentMode === 'sweater' || garmentMode === 'cardigan') && layout.sleeveStyle === 'sleeveless'
-    ? ' · Sleeveless'
-    : '';
+  const sleeveTag = garmentMode === 'sweater' && layout.sleeveStyle === 'sleeveless' ? ' · Sleeveless' : '';
   const garmentLabel =
     garmentMode === 'sweater'
-      ? `Sweater · ${SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop'}${sleeveTag}`
-      : garmentMode === 'cardigan'
-        ? `Cardigan · ${CARDIGAN_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.cardigan.construction)?.shortLabel ?? 'Button'}${sleeveTag}`
+      ? `${garmentDisplayName(layout)} · ${SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop'}${layout.sweater.neckline === 'v-neck' ? ' · V-neck' : ''}${sleeveTag}`
       : garmentMode === 'beanie'
         ? `Beanie · ${BEANIE_CONSTRUCTION_OPTIONS.find((o) => o.id === beanieConstruction)?.shortLabel ?? 'Cuffed'}`
         : garmentMode === 'mittens'
@@ -113,7 +116,7 @@ export function GarmentLivePreviewModal({
     const a = document.createElement('a');
     a.href = url;
     const slug = doc.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'garment';
-    a.download = `${slug}-${garmentMode}-live-preview.svg`;
+    a.download = `${slug}-${garmentDisplayName(layout).toLowerCase().replace(/\s+/g, '-')}-live-preview.svg`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -145,6 +148,21 @@ export function GarmentLivePreviewModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setView3D((v) => !v)}
+              aria-pressed={view3D}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition whitespace-nowrap',
+                view3D
+                  ? 'border-[#22736c] bg-[#e6f2f0] text-[#143733]'
+                  : 'border-[#dce1e8] bg-white text-[#475467] hover:border-[#b8c0cc] hover:text-[#161e24]',
+              )}
+              title="Orbit the garment as a real 3D WebGL knit"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {view3D ? 'Knit view' : '3D view'}
+            </button>
             <button
               type="button"
               onClick={() => setShowMeasurements((v) => !v)}
@@ -233,6 +251,17 @@ export function GarmentLivePreviewModal({
         {/* High-res zoomable stage */}
         <div className="thin-scroll flex-1 overflow-y-auto bg-[#eef0f3] p-3 sm:p-5">
           <div className="relative mx-auto w-full max-w-[920px]">
+            {view3D ? (
+              <Knit3DPreview
+                cells={doc.cells}
+                palette={doc.palette}
+                baseColorHex={layout.baseYarnHex}
+                shape={garmentMode === 'beanie' ? 'beanie' : 'garment'}
+                className="mx-auto h-[540px] max-w-[640px]"
+                label={`${garmentLabel} — interactive 3D preview`}
+                autoRotate
+              />
+            ) : (
             <KnitwearStage
               key={stageKey}
               svgRef={svgRef}
@@ -241,7 +270,10 @@ export function GarmentLivePreviewModal({
               quality="modal"
               baseYarn={layout.baseYarnHex}
               placement="exact"
-              construction={garmentMode === 'cardigan' ? layout.cardigan.construction : layout.sweater.construction}
+              construction={layout.sweater.construction}
+              frontStyle={layout.sweater.frontStyle}
+              hemFinish={layout.sweater.hemFinish}
+              cuffFinish={layout.sweater.cuffFinish}
               sleeveStyle={layout.sleeveStyle}
               measurements={measurements}
               cardiganButtons={cardiganButtons}
@@ -264,7 +296,8 @@ export function GarmentLivePreviewModal({
               neutralBackdrop={true}
               initialZoom={stageZoom}
             />
-            {showMeasurements && (
+            )}
+            {showMeasurements && !view3D && (
               <div className="pointer-events-none absolute inset-0 z-10" aria-hidden="true">
                 {/* Width / circumference measurement arrow */}
                 <div className="absolute top-3 left-[8%] right-[8%] flex items-center">
@@ -288,7 +321,7 @@ export function GarmentLivePreviewModal({
             )}
           </div>
           <p className="mx-auto mt-2.5 max-w-[820px] text-center text-[11.5px] text-[#667085]">
-            High-resolution render (3.2× texture density). Double-click anywhere to zoom toward individual spun fibers, or drag to pan while zoomed (up to 6×).
+            High-resolution render (3.2× texture density). Double-click anywhere to zoom toward individual spun fibers, or switch to 3D view and drag to orbit the knit.
           </p>
         </div>
 
@@ -304,7 +337,8 @@ export function GarmentLivePreviewModal({
             <button
               type="button"
               onClick={downloadSvg}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#dce1e8] bg-white px-3 py-1.5 text-xs font-semibold text-[#161e24] transition hover:border-[#b8c0cc]"
+              disabled={view3D}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#dce1e8] bg-white px-3 py-1.5 text-xs font-semibold text-[#161e24] transition hover:border-[#b8c0cc] disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Download className="h-3.5 w-3.5" />
               Download SVG

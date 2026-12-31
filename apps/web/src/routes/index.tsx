@@ -24,7 +24,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import type { CraftId, GarmentType } from '@stitchgrid/core';
+import { garmentTypeLabel, type CraftId, type GarmentType } from '@stitchgrid/core';
 import { Brand } from '@/components/Brand';
 import { DevicePairDialog } from '@/components/DevicePairDialog';
 import type { CreateChartMode } from '@/components/CreateChartPanel';
@@ -91,8 +91,7 @@ function getPaginationItems(current: number, total: number): Array<number | 'ell
 
 const GARMENT_OPTIONS: ReadonlyArray<{ id: GarmentType; label: string; detail: string }> = [
   { id: 'beanie', label: 'Beanie', detail: 'Crown shaping & brim ribbing' },
-  { id: 'sweater', label: 'Sweater', detail: 'Body + sleeve panels & shaping' },
-  { id: 'cardigan', label: 'Cardigan', detail: 'Open-front constructions & ribbing' },
+  { id: 'sweater', label: 'Sweater', detail: 'Pullover or cardigan · shoulder shaping' },
   { id: 'mittens', label: 'Mittens', detail: 'Paired cuff, hand & thumb' },
   { id: 'free', label: 'Free size', detail: 'Custom dimensions & gauge' },
 ];
@@ -801,16 +800,7 @@ function HomePage() {
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {garments.map((g) => {
                 const isConfirming = confirmDeleteGarmentId === g.id;
-                const typeLabel =
-                  g.garment === 'beanie'
-                    ? 'Beanie'
-                    : g.garment === 'sweater'
-                      ? 'Sweater'
-                      : g.garment === 'cardigan'
-                        ? 'Cardigan'
-                        : g.garment === 'mittens'
-                          ? 'Mittens'
-                          : 'Free size';
+                const typeLabel = garmentTypeLabel(g.garment, g.frontStyle);
                 return (
                   <article
                     key={g.id}

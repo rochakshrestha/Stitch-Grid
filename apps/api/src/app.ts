@@ -1877,7 +1877,7 @@ export function createApi(opts: ApiOptions = {}) {
             'Ops:',
             '- `{"type":"set","cells":[[row,col,"colorId|null"], ...]}` — set individual cells (null erases)',
             '- `{"type":"rect","row1":1,"col1":1,"row2":5,"col2":5,"color":"blue","outline":false}` — filled/outline rectangle',
-            '- `{"type":"fill","row":3,"col":4,"color":"blue"}` — flood fill connected area',
+            '- `{"type":"fill","row":3,"col":4,"color":"blue"}` — flood fill connected area (optional: `connectivity`:4|8, `mode`:"connected"|"all", `matchColors`:["red","pink"], `sampleAllLayers`:true, `clip`:{row1,col1,row2,col2}|{cells:["row,col"]})',
             '- `{"type":"line","row1":1,"col1":1,"row2":8,"col2":8,"color":"blue"}` — Bresenham line',
             '- `{"type":"clear","row1":1,"col1":1,"row2":4,"col2":4}` — erase a rectangle',
             '- `{"type":"stamp","row":3,"col":4,"pattern":["x.x",".x."],"mapping":{"x":"red"}}` — paste ASCII art (`.` and space are transparent; chars fall back to palette symbols/ids)',
@@ -2494,6 +2494,7 @@ export function createApi(opts: ApiOptions = {}) {
             {
               title: body.title,
               garment: body.garment as 'beanie' | 'sweater' | 'cardigan' | 'mittens' | 'free' | undefined,
+              // "cardigan" is a legacy alias: canonical state is garment "sweater" with frontStyle "cardigan".
               state: body.state,
               fromChartId: body.fromChartId,
               strict: body.strict === true || parseBool(query.strict, false),

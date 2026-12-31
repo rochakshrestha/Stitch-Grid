@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { CardiganConstruction, ChartRecord, GarmentPartColors, GarmentSleeveStyle, ResolvedCardiganButtons, ResolvedGarmentMeasurements, RibType, SweaterConstruction } from '@stitchgrid/core';
+import type { ChartRecord, GarmentPartColors, GarmentSleeveStyle, GarmentType, ResolvedCardiganButtons, ResolvedGarmentMeasurements, RibType, SweaterConstruction, SweaterEdgeFinish, SweaterFrontStyle } from '@stitchgrid/core';
 import { GARMENT_H, GARMENT_W, renderGarmentDataUrl } from '@/lib/knitGarment';
 import {
   KNIT_BASE_YARN,
@@ -10,14 +10,14 @@ import {
 } from '@/lib/knitTile';
 import type { BeanieConstruction, MittenConstruction, StoredMittenOptions } from '@/lib/garmentPrefs';
 
-export type Garment = 'sweater' | 'cardigan' | 'beanie' | 'mittens' | 'free';
+export type Garment = GarmentType;
 
 /** Garments offered by the compact chart preview surfaces (not the full Garment Studio). */
 export const GARMENT_OPTIONS: Array<{ id: Garment; label: string }> = [
   { id: 'sweater', label: 'Sweater' },
   { id: 'beanie', label: 'Beanie' },
   { id: 'mittens', label: 'Mittens' },
-  { id: 'cardigan', label: 'Cardigan' },
+  { id: 'free', label: 'Free' },
 ];
 
 interface KnitwearSvgProps {
@@ -29,7 +29,13 @@ interface KnitwearSvgProps {
   yarnStyle?: YarnStyle;
   baseYarn?: string;
   placement?: KnitPlacement;
-  construction?: SweaterConstruction | CardiganConstruction;
+  construction?: SweaterConstruction;
+  /** Sweater front closure: pullover (default) or open button-front cardigan. */
+  frontStyle?: SweaterFrontStyle;
+  /** Sweater bottom-edge finish: ribbed (default) or rolled stockinette. */
+  hemFinish?: SweaterEdgeFinish;
+  /** Sweater cuff finish: ribbed (default) or rolled stockinette. */
+  cuffFinish?: SweaterEdgeFinish;
   sleeveStyle?: GarmentSleeveStyle;
   measurements?: ResolvedGarmentMeasurements;
   cardiganButtons?: ResolvedCardiganButtons | null;
@@ -67,6 +73,9 @@ export function KnitwearSvg({
   baseYarn = KNIT_BASE_YARN,
   placement = 'motif',
   construction,
+  frontStyle,
+  hemFinish,
+  cuffFinish,
   sleeveStyle,
   measurements,
   cardiganButtons,
@@ -101,6 +110,9 @@ export function KnitwearSvg({
         baseYarn,
         placement,
         construction,
+        frontStyle,
+        hemFinish,
+        cuffFinish,
         sleeveStyle,
         measurements,
         cardiganButtons,
@@ -130,6 +142,9 @@ export function KnitwearSvg({
       baseYarn,
       placement,
       construction,
+      frontStyle,
+      hemFinish,
+      cuffFinish,
       sleeveStyle,
       measurements,
       cardiganButtons,
@@ -160,7 +175,7 @@ export function KnitwearSvg({
       viewBox={viewBox}
       className={className}
       role="img"
-      aria-label={`${doc.title} previewed on a knitted ${garment} (${viewSide} view)`}
+      aria-label={`${doc.title} previewed on a knitted ${garment === 'sweater' && frontStyle === 'cardigan' ? 'cardigan' : garment} (${viewSide} view)`}
     >
       <rect width={GARMENT_W} height={GARMENT_H} fill={neutralBackdrop ? '#eef0f3' : '#efe5d3'} />
       {imageUrl && (

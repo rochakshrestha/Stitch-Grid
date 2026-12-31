@@ -1971,8 +1971,10 @@ export function ProjectImportStudio({
       e.currentTarget.style.cursor = 'move';
       return;
     }
-    updateDragRect(resizeCrop(state.original, state.handle, p.x, p.y, bounds, 4));
-    e.currentTarget.style.cursor = cursorForCropHit(state.handle);
+    if (state.mode === 'resize') {
+      updateDragRect(resizeCrop(state.original, state.handle, p.x, p.y, bounds, 4));
+      e.currentTarget.style.cursor = cursorForCropHit(state.handle);
+    }
   };
 
   const onOverlayPointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {

@@ -1,7 +1,12 @@
-import { DEFAULT_BASE_YARN_SWATCHES, DEFAULT_GARMENT_GAUGE, normalizeGarmentLayout } from './garment.ts';
+import {
+  DEFAULT_BASE_YARN_SWATCHES,
+  DEFAULT_GARMENT_GAUGE,
+  normalizeGarmentLayout,
+  upgradeLegacyGarmentLayoutInput,
+} from './garment.ts';
 import type { GarmentLayoutState } from './garment.ts';
 
-export const GARMENT_LAYOUT_SCHEMA_VERSION = 1;
+export const GARMENT_LAYOUT_SCHEMA_VERSION = 2;
 
 export interface SchemaValidationIssue {
   field: string;
@@ -14,12 +19,14 @@ export type GarmentValidationResult =
   | { ok: true; state: GarmentLayoutState; warnings: string[] }
   | { ok: false; errors: SchemaValidationIssue[] };
 
-const VALID_GARMENTS = ['beanie', 'sweater', 'cardigan', 'mittens', 'free'] as const;
+const VALID_GARMENTS = ['beanie', 'sweater', 'mittens', 'free'] as const;
 const VALID_YARN_STYLES = ['merino', 'chunky', 'mohair'] as const;
 const VALID_ZONES = ['custom', 'center', 'yoke', 'hem', 'band', 'pocket'] as const;
 const VALID_RIBS = ['1x1', '2x2', '3x2'] as const;
 const VALID_CONSTRUCTIONS = ['drop', 'raglan', 'set-in', 'yoke'] as const;
-const VALID_CARDIGAN_CONSTRUCTIONS = ['drop', 'v-neck', 'raglan', 'yoke'] as const;
+const VALID_FRONT_STYLES = ['pullover', 'cardigan'] as const;
+const VALID_NECKLINES = ['crew', 'v-neck'] as const;
+const VALID_EDGE_FINISHES = ['ribbed', 'rolled'] as const;
 const VALID_SLEEVE_STYLES = ['sleeves', 'sleeveless'] as const;
 const VALID_PANELS = ['body', 'sleeves'] as const;
 const HEX_RE = /^#[0-9a-f]{6}$/i;
@@ -30,7 +37,7 @@ const HEX_RE = /^#[0-9a-f]{6}$/i;
  * garments without guessing opaque UI fields.
  */
 export const GARMENT_LAYOUT_JSON_SCHEMA = {
-  $id: 'https://stitchgrid.app/schemas/garment-layout.v1.json',
+  $id: 'https://stitchgrid.app/schemas/garment-layout.v2.json',
   title: 'GarmentLayoutState',
   description:
     'Validated StitchGrid Garment Studio layout state. All numeric stitch/row coordinates on motifs and stripes are 0-based from the top-left of the resolved garment grid.',
@@ -90,8 +97,8 @@ export const GARMENT_LAYOUT_JSON_SCHEMA = {
       description: 'Bottom ribbing brim/hem specification.',
       properties: {
         type: { type: 'string', enum: [...VALID_RIBS], default: '2x2' },
-        rows: { type: 'integer', minimum: 0, maximum: 60, default: 10, description: 'Primary/bottom rib rows (hem, brim, cuff or custom rib).' },
-        cuffRows: { type: 'integer', minimum: 0, maximum: 60, default: 0, description: 'Sweater/cardigan cuff rib rows.' },
+        rows: { type: 'integer', minimum: 0, maximum: 60, default: 10, description: 'Primary/bottom rib rows (or rolled bottom-edge depth when sweater.hemFinish is "rolled").' },
+        cuffRows: { type: 'integer', minimum: 0, maximum: 60, default: 0, description: 'Sweater/cardigan cuff rows (or rolled cuff depth when sweater.cuffFinish is "rolled").' },
         neckRows: { type: 'integer', minimum: 0, maximum: 60, default: 0, description: 'Sweater/cardigan neckband rib rows.' },
       },
     },
@@ -105,19 +112,34 @@ export const GARMENT_LAYOUT_JSON_SCHEMA = {
     },
     sweater: {
       type: 'object',
-      description: 'Sweater shaping guide options.',
+      description:
+        'Sweater shaping and style options. Shoulder construction, front style and neckline are orthogonal: e.g. construction "raglan" + frontStyle "cardigan" + neckline "v-neck" describes a V-neck raglan cardigan.',
       properties: {
         construction: { type: 'string', enum: [...VALID_CONSTRUCTIONS], default: 'drop' },
-        showSeamGuides: { type: 'boolean', default: true },
-        neckWidthRatio: { type: 'number', minimum: 0.15, maximum: 0.6, default: 0.34 },
-        armholeDropRatio: { type: 'number', minimum: 0.15, maximum: 0.55, default: 0.34 },
-      },
-    },
-    cardigan: {
-      type: 'object',
-      description: 'Cardigan shaping guide options.',
-      properties: {
-        construction: { type: 'string', enum: [...VALID_CARDIGAN_CONSTRUCTIONS], default: 'drop' },
+        frontStyle: {
+          type: 'string',
+          enum: [...VALID_FRONT_STYLES],
+          default: 'pullover',
+          description: 'Front closure: closed pullover or open button-front cardigan.',
+        },
+        neckline: {
+          type: 'string',
+          enum: [...VALID_NECKLINES],
+          default: 'crew',
+          description: 'Front neckline shape: crew or V-neck.',
+        },
+        hemFinish: {
+          type: 'string',
+          enum: [...VALID_EDGE_FINISHES],
+          default: 'ribbed',
+          description: 'Bottom edge finish: ribbed or rolled stockinette. Roll depth uses rib.rows.',
+        },
+        cuffFinish: {
+          type: 'string',
+          enum: [...VALID_EDGE_FINISHES],
+          default: 'ribbed',
+          description: 'Sleeve cuff finish: ribbed or rolled stockinette. Roll depth uses rib.cuffRows.',
+        },
         showSeamGuides: { type: 'boolean', default: true },
         neckWidthRatio: { type: 'number', minimum: 0.15, maximum: 0.6, default: 0.34 },
         armholeDropRatio: { type: 'number', minimum: 0.15, maximum: 0.55, default: 0.34 },
@@ -274,7 +296,7 @@ export const GARMENT_LAYOUT_JSON_SCHEMA = {
   },
 } as const;
 
-export const GARMENT_LAYOUT_EXAMPLES: Record<'beanie' | 'sweater' | 'mittens', GarmentLayoutState> = {
+const GARMENT_LAYOUT_EXAMPLE_BASE = {
   beanie: {
     garment: 'beanie',
     baseYarnHex: '#f1e7d6',
@@ -284,8 +306,16 @@ export const GARMENT_LAYOUT_EXAMPLES: Record<'beanie' | 'sweater' | 'mittens', G
     gridOverrides: { cols: 108, rows: 57 },
     rib: { type: '2x2', rows: 10, cuffRows: 0, neckRows: 0 },
     beanie: { crownWedges: 8, showCrownZone: true },
-    sweater: { construction: 'drop', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
-    cardigan: { construction: 'drop', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
+    sweater: {
+      construction: 'drop',
+      frontStyle: 'pullover',
+      neckline: 'crew',
+      hemFinish: 'ribbed',
+      cuffFinish: 'ribbed',
+      showSeamGuides: true,
+      neckWidthRatio: 0.34,
+      armholeDropRatio: 0.34,
+    },
     sleeveStyle: 'sleeves',
     sleeveSize: { lengthCm: null, widthCm: null },
     measurements: {
@@ -347,8 +377,16 @@ export const GARMENT_LAYOUT_EXAMPLES: Record<'beanie' | 'sweater' | 'mittens', G
     gridOverrides: { cols: null, rows: null },
     rib: { type: '1x1', rows: 12, cuffRows: 10, neckRows: 4 },
     beanie: { crownWedges: 8, showCrownZone: true },
-    sweater: { construction: 'yoke', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
-    cardigan: { construction: 'v-neck', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
+    sweater: {
+      construction: 'yoke',
+      frontStyle: 'pullover',
+      neckline: 'crew',
+      hemFinish: 'ribbed',
+      cuffFinish: 'ribbed',
+      showSeamGuides: true,
+      neckWidthRatio: 0.34,
+      armholeDropRatio: 0.34,
+    },
     sleeveStyle: 'sleeves',
     sleeveSize: { lengthCm: null, widthCm: null },
     measurements: {
@@ -410,8 +448,16 @@ export const GARMENT_LAYOUT_EXAMPLES: Record<'beanie' | 'sweater' | 'mittens', G
     gridOverrides: { cols: null, rows: null },
     rib: { type: '1x1', rows: 8, cuffRows: 8, neckRows: 0 },
     beanie: { crownWedges: 8, showCrownZone: true },
-    sweater: { construction: 'drop', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
-    cardigan: { construction: 'drop', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
+    sweater: {
+      construction: 'drop',
+      frontStyle: 'pullover',
+      neckline: 'crew',
+      hemFinish: 'ribbed',
+      cuffFinish: 'ribbed',
+      showSeamGuides: true,
+      neckWidthRatio: 0.34,
+      armholeDropRatio: 0.34,
+    },
     sleeveStyle: 'sleeves',
     sleeveSize: { lengthCm: null, widthCm: null },
     measurements: {
@@ -445,6 +491,22 @@ export const GARMENT_LAYOUT_EXAMPLES: Record<'beanie' | 'sweater' | 'mittens', G
     motifs: [],
     selectedMotifId: null,
   },
+} satisfies Record<'beanie' | 'sweater' | 'mittens', GarmentLayoutState>;
+
+export const GARMENT_LAYOUT_EXAMPLES: Record<'beanie' | 'sweater' | 'cardigan' | 'mittens', GarmentLayoutState> = {
+  ...GARMENT_LAYOUT_EXAMPLE_BASE,
+  cardigan: {
+    ...GARMENT_LAYOUT_EXAMPLE_BASE.sweater,
+    sweater: {
+      ...GARMENT_LAYOUT_EXAMPLE_BASE.sweater.sweater,
+      construction: 'raglan',
+      frontStyle: 'cardigan',
+      neckline: 'v-neck',
+    },
+    wrapX: false,
+    motifs: [],
+    selectedMotifId: null,
+  },
 };
 
 const KNOWN_TOP_KEYS = new Set([
@@ -457,7 +519,6 @@ const KNOWN_TOP_KEYS = new Set([
   'rib',
   'beanie',
   'sweater',
-  'cardigan',
   'sleeveStyle',
   'sleeveSize',
   'measurements',
@@ -494,7 +555,7 @@ export function validateGarmentLayoutStrict(input: unknown): GarmentValidationRe
     };
   }
 
-  const raw = input as Record<string, unknown>;
+  const raw = upgradeLegacyGarmentLayoutInput(input) as Record<string, unknown>;
 
   for (const key of Object.keys(raw)) {
     if (!KNOWN_TOP_KEYS.has(key)) {
@@ -507,7 +568,7 @@ export function validateGarmentLayoutStrict(input: unknown): GarmentValidationRe
       field: 'garment',
       message: `Invalid garment type "${String(raw.garment)}".`,
       allowed: [...VALID_GARMENTS],
-      hint: 'Use one of: beanie, sweater, cardigan, mittens, free.',
+      hint: 'Use one of: beanie, sweater, mittens, free. For a cardigan, set garment "sweater" with sweater.frontStyle "cardigan".',
     });
   }
 
@@ -606,6 +667,34 @@ export function validateGarmentLayoutStrict(input: unknown): GarmentValidationRe
         allowed: [...VALID_CONSTRUCTIONS],
       });
     }
+    if (s.frontStyle !== undefined && !(VALID_FRONT_STYLES as readonly string[]).includes(String(s.frontStyle))) {
+      errors.push({
+        field: 'sweater.frontStyle',
+        message: `Invalid sweater front style "${String(s.frontStyle)}".`,
+        allowed: [...VALID_FRONT_STYLES],
+      });
+    }
+    if (s.neckline !== undefined && !(VALID_NECKLINES as readonly string[]).includes(String(s.neckline))) {
+      errors.push({
+        field: 'sweater.neckline',
+        message: `Invalid sweater neckline "${String(s.neckline)}".`,
+        allowed: [...VALID_NECKLINES],
+      });
+    }
+    if (s.hemFinish !== undefined && !(VALID_EDGE_FINISHES as readonly string[]).includes(String(s.hemFinish))) {
+      errors.push({
+        field: 'sweater.hemFinish',
+        message: `Invalid sweater hem finish "${String(s.hemFinish)}".`,
+        allowed: [...VALID_EDGE_FINISHES],
+      });
+    }
+    if (s.cuffFinish !== undefined && !(VALID_EDGE_FINISHES as readonly string[]).includes(String(s.cuffFinish))) {
+      errors.push({
+        field: 'sweater.cuffFinish',
+        message: `Invalid sweater cuff finish "${String(s.cuffFinish)}".`,
+        allowed: [...VALID_EDGE_FINISHES],
+      });
+    }
     if (
       s.neckWidthRatio !== undefined &&
       (typeof s.neckWidthRatio !== 'number' || !Number.isFinite(s.neckWidthRatio) || s.neckWidthRatio < 0.15 || s.neckWidthRatio > 0.6)
@@ -617,29 +706,6 @@ export function validateGarmentLayoutStrict(input: unknown): GarmentValidationRe
       (typeof s.armholeDropRatio !== 'number' || !Number.isFinite(s.armholeDropRatio) || s.armholeDropRatio < 0.15 || s.armholeDropRatio > 0.55)
     ) {
       errors.push({ field: 'sweater.armholeDropRatio', message: 'sweater.armholeDropRatio must be between 0.15 and 0.55.' });
-    }
-  }
-
-  if (raw.cardigan !== undefined && raw.cardigan && typeof raw.cardigan === 'object' && !Array.isArray(raw.cardigan)) {
-    const c = raw.cardigan as Record<string, unknown>;
-    if (c.construction !== undefined && !(VALID_CARDIGAN_CONSTRUCTIONS as readonly string[]).includes(String(c.construction))) {
-      errors.push({
-        field: 'cardigan.construction',
-        message: `Invalid cardigan construction "${String(c.construction)}".`,
-        allowed: [...VALID_CARDIGAN_CONSTRUCTIONS],
-      });
-    }
-    if (
-      c.neckWidthRatio !== undefined &&
-      (typeof c.neckWidthRatio !== 'number' || !Number.isFinite(c.neckWidthRatio) || c.neckWidthRatio < 0.15 || c.neckWidthRatio > 0.6)
-    ) {
-      errors.push({ field: 'cardigan.neckWidthRatio', message: 'cardigan.neckWidthRatio must be between 0.15 and 0.6.' });
-    }
-    if (
-      c.armholeDropRatio !== undefined &&
-      (typeof c.armholeDropRatio !== 'number' || !Number.isFinite(c.armholeDropRatio) || c.armholeDropRatio < 0.15 || c.armholeDropRatio > 0.55)
-    ) {
-      errors.push({ field: 'cardigan.armholeDropRatio', message: 'cardigan.armholeDropRatio must be between 0.15 and 0.55.' });
     }
   }
 

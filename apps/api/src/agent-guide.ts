@@ -119,7 +119,7 @@ Use projects for multi-gauge mockups, an outfit (sweater garment + hat chart + c
 
 - \`{"type":"set","cells":[[row,col,"color|null"], ...]}\`
 - \`{"type":"rect","row1":1,"col1":1,"row2":5,"col2":5,"color":"blue","outline":false}\`
-- \`{"type":"fill","row":3,"col":4,"color":"blue"}\`
+- \`{"type":"fill","row":3,"col":4,"color":"blue"}\` — flood fill; optional \`connectivity\` (4|8), \`mode\` ("connected"|"all"), \`matchColors\` (extra matching color ids), \`sampleAllLayers\` (visible composite boundary, target-layer write), and \`clip\` (rectangle or \`{cells:["row,col",...]}\`)
 - \`{"type":"line","row1":1,"col1":1,"row2":8,"col2":8,"color":"blue"}\`
 - \`{"type":"clear","row1":1,"col1":1,"row2":4,"col2":4}\`
 - \`{"type":"stamp","row":3,"col":4,"pattern":["x.x",".x."],"mapping":{"x":"red"}}\`
@@ -205,10 +205,11 @@ Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders
 
 ## Garment Studio (Schema, Deterministic Fit & Exports)
 
-- \`GET /api/garments/schema\` — published JSON Schema (\`GarmentLayoutState\`), examples (\`beanie\`, \`sweater\`, \`mittens\`), and size presets.
-- \`GET /api/garments\` / \`POST /api/garments\` / \`GET /api/garments/{id}\` / \`PUT /api/garments/{id}\` / \`PATCH /api/garments/{id}\` / \`DELETE /api/garments/{id}\` — CRUD with \`version\` / \`ETag\` / \`If-Match\`. Add \`?strict=1\` (or \`strict: true\`) to receive structured \`{ field, message, allowed?, hint? }\` validation errors instead of silent clamping.
+- \`GET /api/garments/schema\` — published JSON Schema v2 (\`GarmentLayoutState\`), examples (\`beanie\`, \`sweater\`, \`cardigan\`, \`mittens\`), and size presets.
+- **One sweater garment, orthogonal style controls:** \`garment\` is \`beanie | sweater | mittens | free\`. A cardigan is \`garment: "sweater"\` with \`sweater.frontStyle: "cardigan"\`; shoulder construction is \`sweater.construction\` (\`drop | raglan | set-in | yoke\`), neckline is \`sweater.neckline\` (\`crew | v-neck\`), bottom-edge and cuff finishes are \`sweater.hemFinish\` / \`sweater.cuffFinish\` (\`ribbed | rolled\`; roll depth uses \`rib.rows\` / \`rib.cuffRows\`), and sleeves remain \`sleeveStyle: "sleeves | sleeveless"\`. Legacy cardigan inputs (\`garment: "cardigan"\` plus a \`cardigan\` config block) are accepted and normalized to this canonical shape.
+- \`GET /api/garments\` / \`POST /api/garments\` / \`GET /api/garments/{id}\` / \`PUT /api/garments/{id}\` / \`PATCH /api/garments/{id}\` / \`DELETE /api/garments/{id}\` — CRUD with \`version\` / \`ETag\` / \`If-Match\`. Add \`?strict=1\` (or \`strict: true\`) to receive structured \`{ field, message, allowed?, hint? }\` validation errors instead of silent clamping. Summaries include \`frontStyle: "pullover | cardigan | null"\` so clients can label a cardigan-front sweater.
 - \`POST /api/garments/{id}/duplicate\` — duplicate a saved garment project (including layout, stripes, and motif references).
-- \`POST /api/garment-studio/fit\` — deterministic fit engine (pure math, zero LLM calls, reproducible via \`seed\`). Accepts \`garment\`, \`size\` (preset id or \`{ widthCm, heightCm }\`), \`gauge\`, \`strategy\`, \`motifs\`, \`dryRun\`, and optional \`includePreview\`.
+- \`POST /api/garment-studio/fit\` — deterministic fit engine (pure math, zero LLM calls, reproducible via \`seed\`). Accepts \`garment\`, \`size\` (preset id or \`{ widthCm, heightCm }\`), \`gauge\`, \`sweater: { construction, frontStyle, neckline, hemFinish, cuffFinish }\`, \`strategy\`, \`motifs\`, \`dryRun\`, and optional \`includePreview\`; legacy \`cardigan\` garment/config inputs are normalized.
 - \`POST /api/garment-studio/ai-fit\` — optional AI-assisted garment placement & motif fitting (requires \`ai\` scope when API keys are used).
 - \`GET /api/garments/{id}/render\` — \`format=png|svg\`, \`view=mockup|schematic|flat\`.
 - \`GET /api/garments/{id}/instructions\` — assembly order, bands, yarn list, and warnings (\`format=markdown|text|json\`).
@@ -219,7 +220,7 @@ Charts have editable layers stored bottom-to-top. \`doc.cells\` (and all renders
 
 - **Segregated homepage & studio:** Signed-out visitors see the public overview homepage (features, 52 MCP tools, REST summary); signed-in users land directly on the Studio dashboard (\`/\`) with quick **New garment** and **New chart** header actions, and can revisit the overview anytime at \`/?view=home\`.
 - **Workspace URLs:** \`/charts/{id}\` (Chart Editor), \`/garments/{id}\` (standalone Garment Studio), \`/garment/{chartId}\` (fit chart to garment), \`/make/{chartId}\` (follow-along Make mode), \`/projects/{id}\` (multi-part composite studio), \`/features\` (interactive guide), \`/profile\` (identity, Agents & MCP at \`?section=agents\`, API keys, paired devices, server status & Trash at \`?section=trash\`).
-- **Quick transitions & shortcuts:** Press \`?\` or \`⌘/\` in either studio for the full shortcut sheet. In Garment Studio: \`E\` quick-edits selected motif pixels inline, \`⇧E\` opens the motif in the full Chart Editor, \`G\` toggles shaping guides, \`F\` toggles focus zoom loupe, \`Y\` toggles symbols, \`M\`/\`P\` toggle left/right panels (all accordions start closed). In Chart Editor: \`⌘⇧G\` jumps to Garment Studio, \`⇧G\` toggles grid lines, \`T\` toggles symbols, \`\\\` toggles Details, \`⌘S\` saves, \`⌘Z\`/\`⇧⌘Z\` undo/redo.
+- **Quick transitions & shortcuts:** Press \`?\` or \`⌘/\` in either studio for the full shortcut sheet. In Garment Studio: \`1–4\` switch Beanie / Sweater / Mittens / Free, \`E\` quick-edits selected motif pixels inline, \`⇧E\` opens the motif in the full Chart Editor, \`G\` toggles shaping guides, \`F\` toggles focus zoom loupe, \`Y\` toggles symbols, \`M\`/\`P\` toggle left/right panels (all accordions start closed). In Chart Editor: \`⌘⇧G\` jumps to Garment Studio, \`⇧G\` toggles grid lines, \`T\` toggles symbols, \`\\\` toggles Details, \`⌘S\` saves, \`⌘Z\`/\`⇧⌘Z\` undo/redo.
 
 ## MCP server (Streamable HTTP & stdio)
 

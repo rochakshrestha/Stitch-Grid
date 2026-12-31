@@ -12,20 +12,26 @@ import { planPanelGrid } from './fit.ts';
 import {
   DEFAULT_GARMENT_GAUGE,
   defaultGarmentLayout,
+  garmentDisplayName,
+  isCardiganLayout,
   normalizeGarmentLayout,
   resolveCardiganButtons,
   resolveGarmentMeasurements,
   resolveSleeveSize,
   resolveSweaterSeamMetrics,
   type CardiganButtonSettings,
-  type CardiganConstruction,
   type GarmentLayoutState,
   type GarmentMeasurements,
   type GarmentMotifItem,
   type GarmentPresetZone,
   type GarmentSleeveStyle,
   type GarmentType,
+  type GarmentTypeInput,
   type SweaterConstruction,
+  type SweaterEdgeFinish,
+  type SweaterFrontStyle,
+  type SweaterNeckline,
+  type SweaterOptions,
 } from './garment.ts';
 import { gaugeMetrics, normalizeGauge } from './gauge.ts';
 import { escapeMarkdown } from './markdown.ts';
@@ -67,7 +73,6 @@ export const MITTEN_SIZE_PRESETS: GarmentSizePreset[] = [
 export const GARMENT_SIZE_PRESETS: Record<GarmentType, GarmentSizePreset[]> = {
   beanie: BEANIE_SIZE_PRESETS,
   sweater: SWEATER_SIZE_PRESETS,
-  cardigan: SWEATER_SIZE_PRESETS,
   mittens: MITTEN_SIZE_PRESETS,
   free: [
     { id: 'small', label: 'Small', widthCm: 25, heightCm: 25, note: 'Square swatch/panel' },
@@ -77,7 +82,7 @@ export const GARMENT_SIZE_PRESETS: Record<GarmentType, GarmentSizePreset[]> = {
 };
 
 export interface SweaterSeamGuide {
-  construction: SweaterConstruction | CardiganConstruction;
+  construction: SweaterConstruction;
   neckLeftCol: number;
   neckRightCol: number;
   neckDepthRows: number;
@@ -279,7 +284,7 @@ export function resolveGarmentGridCore(layout: GarmentLayoutState): ResolvedGarm
       ? crownDecreaseSchedule(cols, layout.beanie.crownWedges)
       : { decreaseRounds: 0, totalRounds: 0 };
 
-  const isTop = layout.garment === 'sweater' || layout.garment === 'cardigan';
+  const isTop = layout.garment === 'sweater';
   const sweaterGuides: SweaterSeamGuide | null = isTop
     ? resolveSweaterSeamMetrics(layout, cols, rows)
     : null;
@@ -480,7 +485,7 @@ export function composeGarmentCore(
               if (layout.garment === 'beanie' && grid.crownRounds > 0 && targetR < grid.crownRounds) {
                 crownCells++;
               }
-              if ((layout.garment === 'sweater' || layout.garment === 'cardigan') && grid.sweaterGuides) {
+              if (layout.garment === 'sweater' && grid.sweaterGuides) {
                 const z = isCellInSweaterShapingZoneCore(targetR, cIn, cols, grid.sweaterGuides);
                 if (z) {
                   seamCells++;
@@ -716,23 +721,28 @@ export interface FitMotifInput {
 }
 
 export interface DeterministicFitInput {
-  garment?: GarmentType;
+  garment?: GarmentTypeInput;
   /** Either a preset id (e.g. "adult-m", "m") or explicit cm dimensions. */
   size?: string | { widthCm: number; heightCm: number };
   gauge?: GaugeSpec | null;
-  /** Optional starting layout to refine. */
+  /** Optional starting layout to refine (legacy cardigan layouts are normalized automatically). */
   layout?: Partial<GarmentLayoutState>;
   strategy?: 'auto' | 'center' | 'yoke' | 'hem' | 'band' | 'pocket';
   rib?: { type?: RibType; rows?: number };
   beanie?: { crownWedges?: number; showCrownZone?: boolean };
   sweater?: {
     construction?: SweaterConstruction;
+    frontStyle?: SweaterFrontStyle;
+    neckline?: SweaterNeckline;
+    hemFinish?: SweaterEdgeFinish;
+    cuffFinish?: SweaterEdgeFinish;
     showSeamGuides?: boolean;
     neckWidthRatio?: number;
     armholeDropRatio?: number;
   };
+  /** @deprecated Legacy cardigan input; use garment "sweater" with a cardigan-front `sweater` config. */
   cardigan?: {
-    construction?: CardiganConstruction;
+    construction?: SweaterConstruction | 'v-neck';
     showSeamGuides?: boolean;
     neckWidthRatio?: number;
     armholeDropRatio?: number;
@@ -814,10 +824,18 @@ export function fitGarmentDeterministic(input: DeterministicFitInput): Determini
   const changes: string[] = [];
   const warnings: string[] = [];
 
-  const baseRaw = input.layout ? normalizeGarmentLayout({ garment: input.garment ?? input.layout.garment ?? 'beanie', ...input.layout }) : null;
-  const garment: GarmentType = input.garment ?? baseRaw?.garment ?? 'beanie';
+  const baseRaw = input.layout ? normalizeGarmentLayout(input.layout) : null;
+  const requestedGarment = input.garment ?? baseRaw?.garment ?? 'beanie';
+  const legacyCardiganRequested = requestedGarment === 'cardigan';
+  const garment: GarmentType = legacyCardiganRequested ? 'sweater' : requestedGarment;
   const gauge = input.gauge ? (normalizeGauge(input.gauge) ?? DEFAULT_GARMENT_GAUGE) : (baseRaw?.gauge ?? DEFAULT_GARMENT_GAUGE);
-  const starter = baseRaw ?? defaultGarmentLayout({ garment, gauge });
+  const starter =
+    baseRaw ??
+    defaultGarmentLayout({
+      garment,
+      gauge,
+      frontStyle: legacyCardiganRequested ? 'cardigan' : undefined,
+    });
   const targetSize = resolveSize(garment, input.size, starter.targetSize);
 
   const rib = {
@@ -830,17 +848,43 @@ export function fitGarmentDeterministic(input: DeterministicFitInput): Determini
     crownWedges: input.beanie?.crownWedges ?? starter.beanie.crownWedges,
     showCrownZone: input.beanie?.showCrownZone ?? starter.beanie.showCrownZone,
   };
-  const sweater = {
-    construction: input.sweater?.construction ?? starter.sweater.construction,
-    showSeamGuides: input.sweater?.showSeamGuides ?? starter.sweater.showSeamGuides,
-    neckWidthRatio: input.sweater?.neckWidthRatio ?? starter.sweater.neckWidthRatio,
-    armholeDropRatio: input.sweater?.armholeDropRatio ?? starter.sweater.armholeDropRatio,
-  };
-  const cardigan = {
-    construction: input.cardigan?.construction ?? starter.cardigan.construction,
-    showSeamGuides: input.cardigan?.showSeamGuides ?? starter.cardigan.showSeamGuides,
-    neckWidthRatio: input.cardigan?.neckWidthRatio ?? starter.cardigan.neckWidthRatio,
-    armholeDropRatio: input.cardigan?.armholeDropRatio ?? starter.cardigan.armholeDropRatio,
+  const frontStyle: SweaterFrontStyle =
+    input.sweater?.frontStyle ??
+    (legacyCardiganRequested || (input.cardigan && starter.sweater.frontStyle === 'cardigan') ? 'cardigan' : starter.sweater.frontStyle);
+  const useLegacyCardiganConfig =
+    input.cardigan !== undefined && frontStyle === 'cardigan' && input.sweater?.construction === undefined;
+  const legacyCardiganConstruction = input.cardigan?.construction;
+  const sweater: SweaterOptions = {
+    construction:
+      input.sweater?.construction ??
+      (useLegacyCardiganConfig
+        ? legacyCardiganConstruction === 'v-neck'
+          ? 'drop'
+          : legacyCardiganConstruction
+        : undefined) ??
+      starter.sweater.construction,
+    frontStyle,
+    neckline:
+      input.sweater?.neckline ??
+      (useLegacyCardiganConfig && legacyCardiganConstruction === 'v-neck'
+        ? 'v-neck'
+        : starter.sweater.frontStyle === frontStyle
+          ? starter.sweater.neckline
+          : 'crew'),
+    hemFinish: input.sweater?.hemFinish ?? starter.sweater.hemFinish,
+    cuffFinish: input.sweater?.cuffFinish ?? starter.sweater.cuffFinish,
+    showSeamGuides:
+      input.sweater?.showSeamGuides ??
+      (useLegacyCardiganConfig ? input.cardigan?.showSeamGuides : undefined) ??
+      starter.sweater.showSeamGuides,
+    neckWidthRatio:
+      input.sweater?.neckWidthRatio ??
+      (useLegacyCardiganConfig ? input.cardigan?.neckWidthRatio : undefined) ??
+      starter.sweater.neckWidthRatio,
+    armholeDropRatio:
+      input.sweater?.armholeDropRatio ??
+      (useLegacyCardiganConfig ? input.cardigan?.armholeDropRatio : undefined) ??
+      starter.sweater.armholeDropRatio,
   };
   const sleeveStyle: GarmentSleeveStyle = input.sleeveStyle ?? starter.sleeveStyle;
   const normalizeSleeveCm = (value: number | null | undefined, fallback: number | null): number | null => {
@@ -872,7 +916,6 @@ export function fitGarmentDeterministic(input: DeterministicFitInput): Determini
     rib,
     beanie,
     sweater,
-    cardigan,
     sleeveStyle,
     sleeveSize,
     measurements,
@@ -895,12 +938,11 @@ export function fitGarmentDeterministic(input: DeterministicFitInput): Determini
     grid = resolveGarmentGridCore(workingLayout);
   }
 
-  const isTop = garment === 'sweater' || garment === 'cardigan';
-  const topConfig = garment === 'cardigan' ? cardigan : sweater;
+  const isTop = garment === 'sweater';
   const safeTop =
     garment === 'beanie'
       ? Math.min(Math.max(0, grid.usableRows - 1), grid.crownRounds + 1)
-      : isTop && topConfig.construction === 'yoke'
+      : isTop && sweater.construction === 'yoke'
         ? Math.max(2, grid.sweaterGuides?.neckDepthRows ?? 4)
         : 2;
   const safeBottom = grid.usableRows;
@@ -927,7 +969,7 @@ export function fitGarmentDeterministic(input: DeterministicFitInput): Determini
           ? strategy
           : garment === 'beanie' && i === 0 && srcW <= Math.floor(grid.cols / 2)
             ? 'band'
-            : isTop && topConfig.construction === 'yoke' && i === 0
+            : isTop && sweater.construction === 'yoke' && i === 0
               ? 'yoke'
               : 'center';
 
@@ -1078,7 +1120,7 @@ export function fitGarmentDeterministic(input: DeterministicFitInput): Determini
       warnings.push(`"${label}" overlaps beanie crown decrease rounds (top ${grid.crownRounds} rows).`);
     }
     if (!avoidsSweaterShaping) {
-      warnings.push(`"${label}" intersects ${garment} ${topConfig.construction} shaping guides.`);
+      warnings.push(`"${label}" intersects ${garment} ${sweater.construction} shaping guides.`);
     }
   }
 
@@ -1136,6 +1178,8 @@ export function renderGarmentSVG(
   const showLegend = opts.showLegend !== false;
   const { grid, doc } = composed;
   const { cols, rows } = grid;
+  const displayName = garmentDisplayName(layout);
+  const cardigan = isCardiganLayout(layout);
 
   if (view === 'flat') {
     const cell = Math.max(4, Math.min(28, Math.round(opts.cellSize ?? Math.min(18, 720 / Math.max(1, cols)))));
@@ -1162,7 +1206,7 @@ export function renderGarmentSVG(
     if (showTitle) {
       parts.push(`<text x="${pad}" y="${pad + 20}" font-size="18" font-weight="700" fill="#1c2a2e">${esc(composed.title)}</text>`);
       parts.push(
-        `<text x="${pad}" y="${pad + 37}" font-size="11" fill="#55666b">${esc(layout.garment.toUpperCase())} · ${cols} st × ${rows} rows · ${grid.actualWidthCm} × ${grid.actualHeightCm} cm · ${layout.rib.type.replace('x', '×')} rib (${layout.rib.rows} rows)</text>`,
+        `<text x="${pad}" y="${pad + 37}" font-size="11" fill="#55666b">${esc(displayName.toUpperCase())} · ${cols} st × ${rows} rows · ${grid.actualWidthCm} × ${grid.actualHeightCm} cm · ${layout.rib.type.replace('x', '×')} rib (${layout.rib.rows} rows)</text>`,
       );
     }
     parts.push(`<rect x="${ox}" y="${oy}" width="${gw}" height="${gh}" fill="${layout.baseYarnHex}"/>`);
@@ -1235,7 +1279,7 @@ export function renderGarmentSVG(
     ];
     if (showTitle) {
       parts.push(`<text x="28" y="36" font-size="20" font-weight="700" fill="#1c2a2e">${esc(composed.title)} — Schematic</text>`);
-      parts.push(`<text x="28" y="56" font-size="12" fill="#55666b">${esc(layout.garment.toUpperCase())} · ${cols} st × ${rows} rows · Gauge ${layout.gauge.stitches} st × ${layout.gauge.rows} rows / ${layout.gauge.swatchWidthCm}×${layout.gauge.swatchHeightCm} cm</text>`);
+      parts.push(`<text x="28" y="56" font-size="12" fill="#55666b">${esc(displayName.toUpperCase())} · ${cols} st × ${rows} rows · Gauge ${layout.gauge.stitches} st × ${layout.gauge.rows} rows / ${layout.gauge.swatchWidthCm}×${layout.gauge.swatchHeightCm} cm</text>`);
     }
 
     if (layout.garment === 'beanie') {
@@ -1250,9 +1294,11 @@ export function renderGarmentSVG(
       parts.push(`<text x="${x0 + w + 18}" y="${topY + crownH / 2 + 4}" font-size="12" fill="#b45309" font-weight="600">Crown: ${grid.crownRounds} rnds (${layout.beanie.crownWedges} wedges)</text>`);
       parts.push(`<text x="${x0 + w + 18}" y="${topY + bodyH - ribH / 2 + 4}" font-size="12" fill="#0f766e" font-weight="600">${layout.rib.type.replace('x', '×')} rib: ${layout.rib.rows} rnds</text>`);
       parts.push(`<text x="${cx}" y="${topY + bodyH + 28}" font-size="13" font-weight="700" text-anchor="middle" fill="#1c2a2e">${grid.actualWidthCm} cm circ. (${cols} st) · ${grid.actualHeightCm} cm tall (${rows} rnds)</text>`);
-    } else if (layout.garment === 'sweater' || layout.garment === 'cardigan') {
-      const topConfig = layout.garment === 'cardigan' ? layout.cardigan : layout.sweater;
+    } else if (layout.garment === 'sweater') {
+      const topConfig = layout.sweater;
       const sleeveless = layout.sleeveStyle === 'sleeveless';
+      const rolledHem = topConfig.hemFinish === 'rolled';
+      const rolledCuff = topConfig.cuffFinish === 'rolled';
       const sleeveSize = resolveSleeveSize(layout);
       const w = 280;
       const x0 = cx - w / 2;
@@ -1263,16 +1309,24 @@ export function renderGarmentSVG(
       const neckH = Math.max(24, Math.round(((sg?.neckDepthRows ?? 6) / Math.max(1, rows)) * bodyH));
       const armH = Math.round(((sg?.armholeBottomRow ?? Math.round(rows * 0.34)) / Math.max(1, rows)) * bodyH);
       parts.push(`<rect x="${x0}" y="${topY}" width="${w}" height="${bodyH}" rx="4" fill="${layout.baseYarnHex}" stroke="#1c2a2e" stroke-width="2"/>`);
-      // Neck scoop
-      parts.push(`<path d="M ${cx - neckW / 2} ${topY} Q ${cx} ${topY + neckH * 1.4} ${cx + neckW / 2} ${topY}" fill="${bg}" stroke="#1c2a2e" stroke-width="2"/>`);
+      // Neck scoop (V-neck when selected, otherwise rounded crew neckline)
+      if (topConfig.neckline === 'v-neck') {
+        parts.push(`<path d="M ${cx - neckW / 2} ${topY} L ${cx} ${topY + neckH * 1.5} L ${cx + neckW / 2} ${topY}" fill="${bg}" stroke="#1c2a2e" stroke-width="2"/>`);
+      } else {
+        parts.push(`<path d="M ${cx - neckW / 2} ${topY} Q ${cx} ${topY + neckH * 1.4} ${cx + neckW / 2} ${topY}" fill="${bg}" stroke="#1c2a2e" stroke-width="2"/>`);
+      }
+      if (cardigan) {
+        const frontStartY = topConfig.neckline === 'v-neck' ? topY + neckH * 1.5 : topY + neckH * 0.9;
+        parts.push(`<line x1="${cx}" y1="${frontStartY}" x2="${cx}" y2="${topY + bodyH - ribH}" stroke="#b45309" stroke-dasharray="5,4" stroke-width="1.4"/>`);
+      }
       // Rib hem
       parts.push(`<line x1="${x0}" y1="${topY + bodyH - ribH}" x2="${x0 + w}" y2="${topY + bodyH - ribH}" stroke="#0f766e" stroke-dasharray="5,4" stroke-width="1.5"/>`);
       // Armhole line
       parts.push(`<line x1="${x0}" y1="${topY + armH}" x2="${x0 + w}" y2="${topY + armH}" stroke="#b45309" stroke-dasharray="4,4" stroke-width="1.2"/>`);
       parts.push(`<text x="${x0 + w + 16}" y="${topY + armH + 4}" font-size="12" fill="#b45309">${sleeveless ? 'Sleeveless armhole' : `${topConfig.construction} shaping`} (${sg?.armholeBottomRow ?? 0} rows)</text>`);
-      parts.push(`<text x="${x0 + w + 16}" y="${topY + bodyH - ribH / 2 + 4}" font-size="12" fill="#0f766e">${layout.rib.type.replace('x', '×')} hem (${layout.rib.rows} rows)</text>`);
+      parts.push(`<text x="${x0 + w + 16}" y="${topY + bodyH - ribH / 2 + 4}" font-size="12" fill="#0f766e">${rolledHem ? 'Rolled hem' : `${layout.rib.type.replace('x', '×')} hem`} (${layout.rib.rows} rows)</text>`);
       if (!sleeveless) {
-        parts.push(`<text x="${x0 + w + 16}" y="${topY + armH + 22}" font-size="11" fill="#55666b">Sleeve panel: ${sleeveSize.lengthCm} × ${sleeveSize.widthCm} cm (make 2)</text>`);
+        parts.push(`<text x="${x0 + w + 16}" y="${topY + armH + 22}" font-size="11" fill="#55666b">Sleeve panel: ${sleeveSize.lengthCm} × ${sleeveSize.widthCm} cm (make 2${rolledCuff ? ', rolled cuffs' : ''})</text>`);
       }
       parts.push(`<text x="${cx}" y="${topY + bodyH + 28}" font-size="13" font-weight="700" text-anchor="middle" fill="#1c2a2e">${grid.actualWidthCm} cm wide (${cols} st) × ${grid.actualHeightCm} cm tall (${rows} rows)</text>`);
     } else {
@@ -1304,11 +1358,11 @@ export function renderGarmentSVG(
   const x0 = cx - silW / 2;
   const y0 = padTop;
 
-  const isSleevelessTop = (layout.garment === 'sweater' || layout.garment === 'cardigan') && layout.sleeveStyle === 'sleeveless';
+  const isSleevelessTop = layout.garment === 'sweater' && layout.sleeveStyle === 'sleeveless';
   const clipPath =
     layout.garment === 'beanie'
       ? `M ${x0} ${y0 + silH} L ${x0} ${y0 + silH * 0.34} Q ${x0} ${y0} ${cx} ${y0} Q ${x0 + silW} ${y0} ${x0 + silW} ${y0 + silH * 0.34} L ${x0 + silW} ${y0 + silH} Z`
-      : layout.garment === 'sweater' || layout.garment === 'cardigan'
+      : layout.garment === 'sweater'
         ? isSleevelessTop
           ? `M ${x0 + silW * 0.26} ${y0} Q ${cx} ${y0 + 34} ${x0 + silW * 0.74} ${y0} L ${x0 + silW * 0.9} ${y0 + silH * 0.18} L ${x0 + silW * 0.83} ${y0 + silH * 0.28} L ${x0 + silW} ${y0 + silH * 0.34} L ${x0 + silW} ${y0 + silH} L ${x0} ${y0 + silH} L ${x0} ${y0 + silH * 0.34} L ${x0 + silW * 0.17} ${y0 + silH * 0.28} L ${x0 + silW * 0.1} ${y0 + silH * 0.18} Z`
           : `M ${x0 + silW * 0.22} ${y0} Q ${cx} ${y0 + 36} ${x0 + silW * 0.78} ${y0} L ${x0 + silW} ${y0 + silH * 0.16} L ${x0 + silW} ${y0 + silH} L ${x0} ${y0 + silH} L ${x0} ${y0 + silH * 0.16} Z`
@@ -1327,7 +1381,7 @@ export function renderGarmentSVG(
   if (showTitle) {
     parts.push(`<text x="28" y="34" font-size="20" font-weight="700" fill="#1c2a2e">${esc(composed.title)}</text>`);
     parts.push(
-      `<text x="28" y="54" font-size="12" fill="#55666b">${esc(layout.garment.toUpperCase())}${isSleevelessTop ? ' · SLEEVELESS' : ''} · ${cols} st × ${rows} rows · ${grid.actualWidthCm} × ${grid.actualHeightCm} cm · ${composed.warnings.length} note${composed.warnings.length === 1 ? '' : 's'}</text>`,
+      `<text x="28" y="54" font-size="12" fill="#55666b">${esc(displayName.toUpperCase())}${isSleevelessTop ? ' · SLEEVELESS' : ''} · ${cols} st × ${rows} rows · ${grid.actualWidthCm} × ${grid.actualHeightCm} cm · ${composed.warnings.length} note${composed.warnings.length === 1 ? '' : 's'}</text>`,
     );
   }
 
@@ -1386,6 +1440,14 @@ export interface GarmentInstructionStep {
 export interface GarmentInstructionsDoc {
   title: string;
   garment: GarmentType;
+  /** Sweater front style; null for non-sweater garments. */
+  frontStyle: SweaterFrontStyle | null;
+  /** Sweater neckline; null for non-sweater garments. */
+  neckline: SweaterNeckline | null;
+  /** Sweater bottom-edge finish; null for non-sweater garments. */
+  hemFinish: SweaterEdgeFinish | null;
+  /** Sweater cuff finish; null for non-sweater garments. */
+  cuffFinish: SweaterEdgeFinish | null;
   finishedSize: { widthCm: number; heightCm: number; cols: number; rows: number };
   measurements: ReturnType<typeof resolveGarmentMeasurements>;
   cardiganButtons: ReturnType<typeof resolveCardiganButtons> | null;
@@ -1550,6 +1612,10 @@ export function generateGarmentInstructions(
 ): GarmentInstructionsDoc {
   const exp = buildGarmentExport(composed, layout, title);
   const { grid } = composed;
+  const top = layout.sweater;
+  const cardigan = isCardiganLayout(layout);
+  const rolledHem = layout.garment === 'sweater' && top.hemFinish === 'rolled';
+  const rolledCuff = layout.garment === 'sweater' && top.cuffFinish === 'rolled';
   const ribLabel = layout.rib.type.replace('x', '×');
   const unit = layout.garment === 'beanie' || layout.garment === 'mittens' ? 'rounds' : 'rows';
   const steps: GarmentInstructionStep[] = [];
@@ -1564,8 +1630,10 @@ export function generateGarmentInstructions(
   if (layout.rib.rows > 0) {
     steps.push({
       order: order++,
-      section: 'Ribbing',
-      text: `Work ${layout.rib.rows} ${unit} in ${ribLabel} ribbing.`,
+      section: rolledHem ? 'Bottom edge' : 'Ribbing',
+      text: rolledHem
+        ? `Work ${layout.rib.rows} ${unit} in stockinette for the rolled bottom edge; the edge will curl naturally.`
+        : `Work ${layout.rib.rows} ${unit} in ${ribLabel} ribbing.`,
     });
   }
 
@@ -1592,23 +1660,23 @@ export function generateGarmentInstructions(
       section: 'Crown decreases',
       text: `Shape crown over ${grid.crownRounds} rounds (${grid.crownDecreaseRounds} decrease rounds across ${layout.beanie.crownWedges} wedges). Break yarn, thread through remaining stitches, pull tight and weave in ends.`,
     });
-  } else if ((layout.garment === 'sweater' || layout.garment === 'cardigan') && grid.sweaterGuides) {
+  } else if (layout.garment === 'sweater' && grid.sweaterGuides) {
     const sg = grid.sweaterGuides;
     steps.push({
       order: order++,
       section: 'Upper shaping',
-      text: `Shape ${sg.construction} construction starting at row ${grid.rows - sg.armholeBottomRow + 1} (armhole depth ${sg.armholeBottomRow} rows, neckline depth ${sg.neckDepthRows} rows across stitches ${sg.neckLeftCol + 1}–${sg.neckRightCol + 1}).`,
+      text: `Shape ${sg.construction} construction${top.neckline === 'v-neck' ? ' with a V-neckline' : ''}${cardigan ? ' with an open button-front' : ''} starting at row ${grid.rows - sg.armholeBottomRow + 1} (armhole depth ${sg.armholeBottomRow} rows, neckline depth ${sg.neckDepthRows} rows across stitches ${sg.neckLeftCol + 1}–${sg.neckRightCol + 1}).`,
     });
   }
 
   const measurements = resolveGarmentMeasurements(layout);
-  if (layout.garment === 'sweater' || layout.garment === 'cardigan') {
+  if (layout.garment === 'sweater') {
     steps.push({
       order: order++,
       section: 'Measurements',
       text: `Finished body: waist ${measurements.waistCm} cm, bottom ${measurements.bottomWidthCm} cm, center back length ${measurements.centerBackLengthCm} cm, shoulder full width ${measurements.shoulderFullWidthCm} cm (shoulder seam ${measurements.shoulderSeamCm} cm, shoulder drop ${measurements.shoulderDropCm} cm). Armhole ${measurements.armholeCm} cm, neck ${measurements.neckSizeCm} cm (front drop ${measurements.frontDropCm} cm, back drop ${measurements.backDropCm} cm).${layout.sleeveStyle === 'sleeveless' ? '' : ` Cuff ${measurements.cuffWidthCm} × ${measurements.cuffHeightCm} cm.`}`,
     });
-    if (layout.garment === 'cardigan') {
+    if (cardigan) {
       const buttons = resolveCardiganButtons(layout);
       steps.push({
         order: order++,
@@ -1630,7 +1698,7 @@ export function generateGarmentInstructions(
       steps.push({
         order: order++,
         section: 'Sleeves (make 2)',
-        text: `Work two matching flat sleeve panels ${sv.lengthCm} cm long × ${sv.widthCm} cm wide (~${sleeveSt} st × ${sleeveRows} rows) from cuff to armhole${layout.rib.cuffRows > 0 ? `, beginning with ${layout.rib.cuffRows} rows of ${ribLabel} cuff ribbing` : ''}. Mirror shaping for the second sleeve.`,
+        text: `Work two matching flat sleeve panels ${sv.lengthCm} cm long × ${sv.widthCm} cm wide (~${sleeveSt} st × ${sleeveRows} rows) from cuff to armhole${layout.rib.cuffRows > 0 ? (rolledCuff ? `, beginning with ${layout.rib.cuffRows} rows of stockinette for rolled cuffs that curl naturally` : `, beginning with ${layout.rib.cuffRows} rows of ${ribLabel} cuff ribbing`) : ''}. Mirror shaping for the second sleeve.`,
       });
     }
   }
@@ -1644,6 +1712,10 @@ export function generateGarmentInstructions(
   return {
     title,
     garment: layout.garment,
+    frontStyle: layout.garment === 'sweater' ? top.frontStyle : null,
+    neckline: layout.garment === 'sweater' ? top.neckline : null,
+    hemFinish: layout.garment === 'sweater' ? top.hemFinish : null,
+    cuffFinish: layout.garment === 'sweater' ? top.cuffFinish : null,
     finishedSize: {
       widthCm: grid.actualWidthCm,
       heightCm: grid.actualHeightCm,
@@ -1651,7 +1723,7 @@ export function generateGarmentInstructions(
       rows: grid.rows,
     },
     measurements,
-    cardiganButtons: layout.garment === 'cardigan' ? resolveCardiganButtons(layout) : null,
+    cardiganButtons: cardigan ? resolveCardiganButtons(layout) : null,
     gauge: layout.gauge,
     floatThreshold: layout.floatThreshold,
     materials: exp.yarnList.map((y) => ({
@@ -1679,14 +1751,18 @@ export function garmentInstructionsToMarkdown(ins: GarmentInstructionsDoc): stri
   const lines: string[] = [];
   lines.push(`# ${escapeMarkdown(ins.title)}`);
   lines.push('');
-  lines.push(`- **Garment:** ${escapeMarkdown(ins.garment)}`);
+  const garmentLabel = ins.garment === 'sweater' && ins.frontStyle === 'cardigan' ? 'cardigan' : ins.garment;
+  lines.push(`- **Garment:** ${escapeMarkdown(garmentLabel)}`);
   lines.push(`- **Finished size:** ${ins.finishedSize.widthCm} × ${ins.finishedSize.heightCm} cm (${ins.finishedSize.cols} st × ${ins.finishedSize.rows} rows)`);
   const m = ins.measurements;
   lines.push(
     `- **Body measurements:** waist ${m.waistCm} cm · bottom ${m.bottomWidthCm} cm · shoulder ${m.shoulderFullWidthCm} cm (seam ${m.shoulderSeamCm} cm, drop ${m.shoulderDropCm} cm) · center back ${m.centerBackLengthCm} cm · armhole ${m.armholeCm} cm · neck ${m.neckSizeCm} cm (front drop ${m.frontDropCm} cm, back drop ${m.backDropCm} cm)`,
   );
-  if (ins.garment === 'sweater' || ins.garment === 'cardigan') {
+  if (ins.garment === 'sweater') {
     lines.push(`- **Cuff:** ${m.cuffWidthCm} × ${m.cuffHeightCm} cm`);
+  }
+  if (ins.garment === 'sweater' && (ins.hemFinish === 'rolled' || ins.cuffFinish === 'rolled')) {
+    lines.push(`- **Edge finishes:** bottom ${ins.hemFinish} · cuffs ${ins.cuffFinish}`);
   }
   if (ins.cardiganButtons) {
     const b = ins.cardiganButtons;
@@ -1768,7 +1844,7 @@ export function renderGarmentOfflineHTML(
 <body>
   <div class="card">
     <h1>${esc(title)}</h1>
-    <div class="meta">${esc(layout.garment.toUpperCase())} · ${composed.grid.cols} st × ${composed.grid.rows} rows · ${composed.grid.actualWidthCm} × ${composed.grid.actualHeightCm} cm · Gauge ${layout.gauge.stitches} st × ${layout.gauge.rows} rows / ${layout.gauge.swatchWidthCm}×${layout.gauge.swatchHeightCm} cm · Float warn &gt; ${layout.floatThreshold} st</div>
+    <div class="meta">${esc(garmentDisplayName(layout).toUpperCase())} · ${composed.grid.cols} st × ${composed.grid.rows} rows · ${composed.grid.actualWidthCm} × ${composed.grid.actualHeightCm} cm · Gauge ${layout.gauge.stitches} st × ${layout.gauge.rows} rows / ${layout.gauge.swatchWidthCm}×${layout.gauge.swatchHeightCm} cm · Float warn &gt; ${layout.floatThreshold} st</div>
     ${mockupSvg}
   </div>
   <div class="card">

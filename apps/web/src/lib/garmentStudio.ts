@@ -19,11 +19,13 @@ import {
   type GarmentStripeBand,
   type GarmentType,
   type MotifPlacementInput,
-  type CardiganConstruction,
   type GarmentPartColors,
   type GarmentSleeveStyle,
   type PaletteColor,
   type SweaterConstruction,
+  type SweaterEdgeFinish,
+  type SweaterFrontStyle,
+  type SweaterNeckline,
 } from '@stitchgrid/core';
 
 export const SWEATER_CONSTRUCTION_OPTIONS: Array<{
@@ -63,16 +65,34 @@ export const SWEATER_SIZE_PRESETS: GarmentSizePreset[] = [
   { id: 'xxl', label: 'XXL', widthCm: 64, heightCm: 69, note: 'Front/back panel' },
 ];
 
-export const CARDIGAN_CONSTRUCTION_OPTIONS: Array<{
-  id: CardiganConstruction;
+export const SWEATER_FRONT_OPTIONS: Array<{
+  id: SweaterFrontStyle;
   label: string;
   shortLabel: string;
   description: string;
 }> = [
-  { id: 'drop', label: 'Open button-front (drop shoulder)', shortLabel: 'Button', description: 'Open front with button band & dropped shoulders' },
-  { id: 'v-neck', label: 'V-neck cardigan', shortLabel: 'V-neck', description: 'Deep open V-neck front with gentle armhole shaping' },
-  { id: 'raglan', label: 'Raglan cardigan', shortLabel: 'Raglan', description: 'Diagonal raglan decrease lines from underarm to neck' },
-  { id: 'yoke', label: 'Circular yoke cardigan', shortLabel: 'Yoke', description: 'Banded yoke decreases across open cardigan front' },
+  { id: 'pullover', label: 'Pullover', shortLabel: 'Pullover', description: 'Closed front knitted in one piece' },
+  { id: 'cardigan', label: 'Cardigan', shortLabel: 'Cardigan', description: 'Open button-front with placket and buttons' },
+];
+
+export const SWEATER_NECKLINE_OPTIONS: Array<{
+  id: SweaterNeckline;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  { id: 'crew', label: 'Crew neck', shortLabel: 'Crew', description: 'Classic rounded neckline' },
+  { id: 'v-neck', label: 'V-neck', shortLabel: 'V-neck', description: 'Deeper V-shaped front neckline' },
+];
+
+export const SWEATER_EDGE_FINISH_OPTIONS: Array<{
+  id: SweaterEdgeFinish;
+  label: string;
+  shortLabel: string;
+  description: string;
+}> = [
+  { id: 'ribbed', label: 'Ribbed', shortLabel: 'Ribbed', description: 'Ribbed band that draws in the edge' },
+  { id: 'rolled', label: 'Rolled', shortLabel: 'Rolled', description: 'Stockinette edge that curls outward naturally' },
 ];
 
 export const SLEEVE_STYLE_OPTIONS: Array<{
@@ -96,7 +116,7 @@ export const SLEEVE_STYLE_OPTIONS: Array<{
 ];
 
 export function isTailoredTopGarment(garment: string): boolean {
-  return garment === 'sweater' || garment === 'cardigan';
+  return garment === 'sweater';
 }
 
 export function isSleevelessTop(layout: Pick<GarmentLayoutState, 'garment' | 'sleeveStyle'>): boolean {
@@ -151,7 +171,7 @@ export function getSleevePanelInfo(layout: GarmentLayoutState): {
 }
 
 export interface SweaterSeamGuide {
-  construction: SweaterConstruction | CardiganConstruction;
+  construction: SweaterConstruction;
   neckLeftCol: number;
   neckRightCol: number;
   neckDepthRows: number;
@@ -854,7 +874,7 @@ export function composeGarmentStudio(
                 crownCells.push([targetR, cIn]);
               }
               // Sweater neckline / armhole / raglan / set-in / yoke shaping overlap check
-              if ((layout.garment === 'sweater' || layout.garment === 'cardigan') && grid.sweaterGuides) {
+              if (layout.garment === 'sweater' && grid.sweaterGuides) {
                 const zone = isCellInSweaterShapingZone(targetR, cIn, cols, grid.sweaterGuides);
                 if (zone) {
                   seamCells.push([targetR, cIn]);
@@ -1019,7 +1039,7 @@ export function composeGarmentStudio(
     } else if (zones.has('yoke')) {
       title = `“${sc.label}” sits in yoke decrease band (${sc.count} st)`;
       detail = 'Colorwork spanning circular yoke decrease rounds can distort unless spaced between decrease rounds.';
-    } else if (zones.has('armhole') && (layout.garment === 'cardigan' ? layout.cardigan : layout.sweater).construction === 'set-in') {
+    } else if (zones.has('armhole') && layout.sweater.construction === 'set-in') {
       title = `“${sc.label}” crosses set-in armhole curve (${sc.count} st)`;
       detail = 'Stitches extend past the curved set-in armhole shaping.';
     } else if (zones.has('shoulder')) {

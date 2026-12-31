@@ -9,14 +9,21 @@ import {
   Plus,
   Sparkles,
 } from 'lucide-react';
-import { resolveCardiganButtons, resolveGarmentMeasurements, resolveSleeveSize, type ChartRecord, type GarmentLayoutState } from '@stitchgrid/core';
+import {
+  garmentDisplayName,
+  isCardiganLayout,
+  resolveCardiganButtons,
+  resolveGarmentMeasurements,
+  resolveSleeveSize,
+  type ChartRecord,
+  type GarmentLayoutState,
+} from '@stitchgrid/core';
 import { KnitwearStage } from '@/components/editor/KnitwearStage';
 import { GarmentLivePreviewModal } from '@/components/garment/GarmentLivePreviewModal';
 import { GarmentAiFitPanel } from '@/components/garment/GarmentAiFitPanel';
 import { getTubeDimensions, isBackViewShift, normalizeBorShift } from '@/components/garment/WrapTubeDiagram';
 import { SmoothCollapse } from '@/components/SmoothCollapse';
 import {
-  CARDIGAN_CONSTRUCTION_OPTIONS,
   SWEATER_CONSTRUCTION_OPTIONS,
   type ComposedGarmentResult,
   type GarmentWarning,
@@ -187,7 +194,7 @@ export function GarmentRightRail({
   const debouncedBorShiftCols = useDebouncedValue(activeLayout.wrapX ? activeLayout.borShiftCols : 0, 180);
   const resolvedMeasurements = useMemo(() => resolveGarmentMeasurements(activeLayout), [activeLayout]);
   const resolvedCardiganButtons = useMemo(
-    () => (activeLayout.garment === 'cardigan' ? resolveCardiganButtons(activeLayout) : null),
+    () => (isCardiganLayout(activeLayout) ? resolveCardiganButtons(activeLayout) : null),
     [activeLayout],
   );
   const resolvedSleeveSize = useMemo(() => resolveSleeveSize(activeLayout), [activeLayout]);
@@ -203,14 +210,10 @@ export function GarmentRightRail({
   const isBackFocused = layout.wrapX && isBackViewShift(normShift, fullCols);
 
   const previewMeta = (() => {
-    const sleeveTag = (garmentMode === 'sweater' || garmentMode === 'cardigan') && layout.sleeveStyle === 'sleeveless'
-      ? ' · Sleeveless'
-      : '';
+    const sleeveTag = garmentMode === 'sweater' && layout.sleeveStyle === 'sleeveless' ? ' · Sleeveless' : '';
     const base =
       garmentMode === 'sweater'
-        ? `Sweater · ${SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop'}${sleeveTag}`
-        : garmentMode === 'cardigan'
-          ? `Cardigan · ${CARDIGAN_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.cardigan.construction)?.shortLabel ?? 'Button'}${sleeveTag}`
+        ? `${garmentDisplayName(layout)} · ${SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop'}${layout.sweater.neckline === 'v-neck' ? ' · V-neck' : ''}${sleeveTag}`
         : garmentMode === 'beanie'
           ? `Beanie · ${BEANIE_CONSTRUCTION_OPTIONS.find((o) => o.id === beanieConstruction)?.shortLabel ?? 'Cuffed'}`
           : garmentMode === 'mittens'
@@ -259,7 +262,10 @@ export function GarmentRightRail({
               quality="live"
               baseYarn={debouncedBaseYarn}
               placement="exact"
-              construction={garmentMode === 'cardigan' ? activeLayout.cardigan.construction : activeLayout.sweater.construction}
+              construction={activeLayout.sweater.construction}
+              frontStyle={activeLayout.sweater.frontStyle}
+              hemFinish={activeLayout.sweater.hemFinish}
+              cuffFinish={activeLayout.sweater.cuffFinish}
               sleeveStyle={activeLayout.sleeveStyle}
               measurements={debouncedMeasurements}
               cardiganButtons={debouncedCardiganButtons}

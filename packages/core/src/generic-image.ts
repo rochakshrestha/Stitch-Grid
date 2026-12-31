@@ -1,10 +1,14 @@
 import { finalizePalette, normalizeHex } from './chart.ts';
+import * as iq from 'image-q';
+import type { Lab65 } from 'culori';
 import {
+  ciede2000Distance,
   consolidateGradientBuckets,
   gradientLabDistSq,
   labDistSq,
   packBucketEdge,
   rgbToLab,
+  rgbToLab65,
   type Lab,
 } from './clarity-color.ts';
 import {
@@ -20,7 +24,7 @@ import {
 } from './import.ts';
 import { LIMITS } from './types.ts';
 
-export type DitherMode = 'none' | 'floyd-steinberg' | 'bayer';
+export type DitherMode = 'none' | 'floyd-steinberg' | 'atkinson' | 'sierra' | 'bayer';
 
 export interface GenericImageOptions {
   /** Desired chart columns (optional; derived from height + aspect when omitted). */
@@ -56,6 +60,38 @@ const BAYER_4X4 = [
   [3, 11, 1, 9],
   [15, 7, 13, 5],
 ];
+
+const ERROR_DIFFUSION_KERNELS: Record<
+  Exclude<DitherMode, 'none' | 'bayer'>,
+  Array<[number, number, number]>
+> = {
+  'floyd-steinberg': [
+    [1, 0, 7 / 16],
+    [-1, 1, 3 / 16],
+    [0, 1, 5 / 16],
+    [1, 1, 1 / 16],
+  ],
+  atkinson: [
+    [1, 0, 1 / 8],
+    [2, 0, 1 / 8],
+    [-1, 1, 1 / 8],
+    [0, 1, 1 / 8],
+    [1, 1, 1 / 8],
+    [0, 2, 1 / 8],
+  ],
+  sierra: [
+    [1, 0, 5 / 32],
+    [2, 0, 3 / 32],
+    [-2, 1, 2 / 32],
+    [-1, 1, 4 / 32],
+    [0, 1, 5 / 32],
+    [1, 1, 4 / 32],
+    [2, 1, 2 / 32],
+    [-1, 2, 2 / 32],
+    [0, 2, 3 / 32],
+    [1, 2, 2 / 32],
+  ],
+};
 
 function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
@@ -546,15 +582,15 @@ export function convertGenericImage(source: RgbaImage, options: GenericImageOpti
       );
 
   const palRgb: Rgb[] = palette.map((c) => hexToRgb(c.hex));
-  const palLab: Lab[] = palRgb.map(([r, g, b]) => rgbToLab(r, g, b));
+  const palLab65: Lab65[] = palRgb.map(([r, g, b]) => rgbToLab65(r, g, b));
 
   const nearestPaletteIndex = (r: number, g: number, b: number): number => {
-    if (palLab.length === 0) return -1;
-    const lab = rgbToLab(clampByte(r), clampByte(g), clampByte(b));
+    if (palLab65.length === 0) return -1;
+    const lab = rgbToLab65(clampByte(r), clampByte(g), clampByte(b));
     let best = 0;
     let bestD = Number.POSITIVE_INFINITY;
-    for (let i = 0; i < palLab.length; i++) {
-      const d = labDistSq(lab, palLab[i]!);
+    for (let i = 0; i < palLab65.length; i++) {
+      const d = ciede2000Distance(lab, palLab65[i]!);
       if (d < bestD) {
         bestD = d;
         best = i;
@@ -568,6 +604,84 @@ export function convertGenericImage(source: RgbaImage, options: GenericImageOpti
   if (clarity > 0 && dither === 'none') {
     smoothGradientCells(work, isEmpty, cols, rows, clarity);
   }
+
+  // High-quality error-diffusion dithering via image-q (Floyd–Steinberg, Atkinson, Sierra).
+  // When the chart has transparent/background-empty cells, use a mask-aware pass instead:
+  // image-q treats empty pixels as opaque black and would diffuse their error into neighbours.
+  const iqDitherCells = new Int32Array(cols * rows).fill(-1);
+  let useIqDither = false;
+  const isErrorDiffusion = dither === 'floyd-steinberg' || dither === 'atkinson' || dither === 'sierra';
+  if (isErrorDiffusion) {
+    let hasEmptyCells = false;
+    for (let i = 0; i < cols * rows; i++) {
+      if (isEmpty[i]) {
+        hasEmptyCells = true;
+        break;
+      }
+    }
+    if (!hasEmptyCells) {
+      try {
+        const rgba = new Uint8Array(cols * rows * 4);
+        for (let i = 0; i < cols * rows; i++) {
+          const o = i * 4;
+          rgba[o] = clampByte(work[o]!);
+          rgba[o + 1] = clampByte(work[o + 1]!);
+          rgba[o + 2] = clampByte(work[o + 2]!);
+          rgba[o + 3] = 255;
+        }
+        const pointContainer = iq.utils.PointContainer.fromUint8Array(rgba, cols, rows);
+        const iqPalette = new iq.utils.Palette();
+        for (const [pr, pg, pb] of palRgb) iqPalette.add(iq.utils.Point.createByRGBA(pr, pg, pb, 255));
+        const dithered = iq.applyPaletteSync(pointContainer, iqPalette, {
+          colorDistanceFormula: 'ciede2000',
+          imageQuantization: dither,
+        });
+        const out = dithered.toUint8Array();
+        for (let i = 0; i < cols * rows; i++) {
+          const o = i * 4;
+          iqDitherCells[i] = nearestPaletteIndex(out[o]!, out[o + 1]!, out[o + 2]!);
+        }
+        useIqDither = true;
+      } catch {
+        useIqDither = false;
+      }
+    }
+    if (!useIqDither) {
+      const kernel = ERROR_DIFFUSION_KERNELS[dither];
+      const scratch = new Float32Array(work);
+      for (let r = 0; r < rows; r++) {
+        const dir = r % 2 === 0 ? 1 : -1;
+        const start = dir === 1 ? 0 : cols - 1;
+        const end = dir === 1 ? cols : -1;
+        for (let c = start; c !== end; c += dir) {
+          const idx = r * cols + c;
+          if (isEmpty[idx]) continue;
+          const o = idx * 4;
+          const pr = clamp(scratch[o]!, 0, 255);
+          const pg = clamp(scratch[o + 1]!, 0, 255);
+          const pb = clamp(scratch[o + 2]!, 0, 255);
+          const palIdx = nearestPaletteIndex(pr, pg, pb);
+          iqDitherCells[idx] = palIdx;
+          const chosen = palRgb[palIdx] ?? [0, 0, 0];
+          const er = pr - chosen[0];
+          const eg = pg - chosen[1];
+          const eb = pb - chosen[2];
+          for (const [dx, dy, weight] of kernel) {
+            const nc = c + dx * dir;
+            const nr = r + dy;
+            if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) continue;
+            const ni = nr * cols + nc;
+            if (isEmpty[ni]) continue;
+            const no = ni * 4;
+            scratch[no] = scratch[no]! + er * weight;
+            scratch[no + 1] = scratch[no + 1]! + eg * weight;
+            scratch[no + 2] = scratch[no + 2]! + eb * weight;
+          }
+        }
+      }
+      useIqDither = true;
+    }
+  }
   const cells: number[][] = [];
   const colorCounts = new Array<number>(palette.length).fill(0);
   let filledCells = 0;
@@ -580,6 +694,15 @@ export function convertGenericImage(source: RgbaImage, options: GenericImageOpti
         rowCells.push(-1);
         continue;
       }
+      if (useIqDither) {
+        const palIdx = iqDitherCells[idx]!;
+        const safeIdx = palIdx >= 0 ? palIdx : 0;
+        rowCells.push(safeIdx);
+        colorCounts[safeIdx]! += 1;
+        filledCells += 1;
+        continue;
+      }
+
       const o = idx * 4;
       let pr = work[o]!;
       let pg = work[o + 1]!;
@@ -596,26 +719,6 @@ export function convertGenericImage(source: RgbaImage, options: GenericImageOpti
       rowCells.push(palIdx);
       colorCounts[palIdx]! += 1;
       filledCells += 1;
-
-      if (dither === 'floyd-steinberg') {
-        const chosen = palRgb[palIdx]!;
-        const er = pr - chosen[0];
-        const eg = pg - chosen[1];
-        const eb = pb - chosen[2];
-        const distribute = (nc: number, nr: number, w: number) => {
-          if (nc < 0 || nc >= cols || nr < 0 || nr >= rows) return;
-          const ni = nr * cols + nc;
-          if (isEmpty[ni]) return;
-          const no = ni * 4;
-          work[no] = clamp(work[no]! + er * w, 0, 255);
-          work[no + 1] = clamp(work[no + 1]! + eg * w, 0, 255);
-          work[no + 2] = clamp(work[no + 2]! + eb * w, 0, 255);
-        };
-        distribute(c + 1, r, 7 / 16);
-        distribute(c - 1, r + 1, 3 / 16);
-        distribute(c, r + 1, 5 / 16);
-        distribute(c + 1, r + 1, 1 / 16);
-      }
     }
     cells.push(rowCells);
   }

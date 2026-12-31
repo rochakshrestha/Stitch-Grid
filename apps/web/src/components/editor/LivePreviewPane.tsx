@@ -1,6 +1,6 @@
 import { Link } from '@tanstack/react-router';
 import { Maximize2, Shirt, X } from 'lucide-react';
-import type { ChartRecord } from '@stitchgrid/core';
+import type { ChartRecord, SweaterFrontStyle } from '@stitchgrid/core';
 import { cn } from '@/lib/utils';
 import { useKnitPreviewOptions } from '@/lib/knitOptions';
 import { KNIT_PLACEMENT_OPTIONS, YARN_STYLE_LABELS, YARN_SWATCHES, type YarnStyle } from '@/lib/knitTile';
@@ -10,7 +10,9 @@ import { GARMENT_OPTIONS, type Garment } from './KnitwearSvg';
 interface LivePreviewPaneProps {
   doc: ChartRecord;
   garment: Garment;
+  sweaterFront: SweaterFrontStyle;
   onGarmentChange: (g: Garment) => void;
+  onSweaterFrontChange: (front: SweaterFrontStyle) => void;
   onExpand: () => void;
   onHide: () => void;
   /** True while a stroke / shape is being dragged (preview is showing un-committed cells). */
@@ -18,7 +20,16 @@ interface LivePreviewPaneProps {
 }
 
 /** Docked live knit preview that updates in real time as the chart is edited (zoom + pan supported). */
-export function LivePreviewPane({ doc, garment, onGarmentChange, onExpand, onHide, live }: LivePreviewPaneProps) {
+export function LivePreviewPane({
+  doc,
+  garment,
+  sweaterFront,
+  onGarmentChange,
+  onSweaterFrontChange,
+  onExpand,
+  onHide,
+  live,
+}: LivePreviewPaneProps) {
   const [opts, updateOpts] = useKnitPreviewOptions();
 
   return (
@@ -60,12 +71,31 @@ export function LivePreviewPane({ doc, garment, onGarmentChange, onExpand, onHid
             </button>
           ))}
         </div>
+        {garment === 'sweater' && (
+          <div className="mt-1.5 grid grid-cols-2 gap-0.5 rounded-lg bg-paper p-0.5" role="group" aria-label="Sweater front style">
+            {(['pullover', 'cardigan'] as SweaterFrontStyle[]).map((front) => (
+              <button
+                key={front}
+                type="button"
+                onClick={() => onSweaterFrontChange(front)}
+                aria-pressed={sweaterFront === front}
+                className={cn(
+                  'touch-manipulation rounded-md px-2 py-1 text-[10.5px] font-semibold transition active:scale-[0.98] cursor-pointer',
+                  sweaterFront === front ? 'bg-teal text-white' : 'text-ink-soft hover:text-ink',
+                )}
+              >
+                {front === 'pullover' ? 'Pullover' : 'Cardigan'}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="thin-scroll flex-1 overflow-y-auto p-3 [-webkit-overflow-scrolling:touch]">
         <KnitwearStage
           doc={doc}
           garment={garment}
+          frontStyle={sweaterFront}
           quality="live"
           yarnStyle={opts.yarnStyle}
           baseYarn={opts.baseYarn}
@@ -78,7 +108,9 @@ export function LivePreviewPane({ doc, garment, onGarmentChange, onExpand, onHid
             <span className={cn('absolute inline-flex h-full w-full rounded-full bg-teal/50', live && 'animate-ping')} />
             <span className="relative inline-flex h-2 w-2 rounded-full bg-teal" />
           </span>
-          {live ? 'Painting live…' : `Live on your knitted ${garment}`}
+          {live
+            ? 'Painting live…'
+            : `Live on your knitted ${garment === 'sweater' && sweaterFront === 'cardigan' ? 'cardigan' : garment}`}
         </div>
 
         <Link

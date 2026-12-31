@@ -29,6 +29,7 @@ import {
   type ResampledGrid,
 } from '@stitchgrid/core';
 import { Brand } from '@/components/Brand';
+import { Knit3DPreview } from '@/components/three/Knit3DPreview';
 import { cn } from '@/lib/utils';
 
 /* ------------------------------------------------------------------ */
@@ -302,7 +303,7 @@ function GridPreview({
 }
 
 /* ------------------------------------------------------------------ */
-/* Round view: seamless tube shown on a stylized 3D-ish beanie         */
+/* Round view: interactive WebGL beanie                                 */
 /* ------------------------------------------------------------------ */
 
 function BeanieRoundPreview({
@@ -312,6 +313,7 @@ function BeanieRoundPreview({
   crownRows,
   brimRows,
   rotationDeg,
+  onRotationChange,
   className,
   label,
 }: {
@@ -321,128 +323,22 @@ function BeanieRoundPreview({
   crownRows: number;
   brimRows: number;
   rotationDeg: number;
+  onRotationChange?: (deg: number) => void;
   className?: string;
   label?: string;
 }) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const BW = 840;
-    const BH = 760;
-    canvas.width = BW;
-    canvas.height = BH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.clearRect(0, 0, BW, BH);
-
-    const H = cells.length;
-    const W = H > 0 ? Math.max(0, ...cells.map((r) => r.length)) : 0;
-    if (H === 0 || W === 0) return;
-
-    const paletteCss = palette.map((p) => `rgb(${hexToRgba(p.hex).join(' ')})`);
-    const baseCss = `rgb(${hexToRgba(baseColorHex).join(' ')})`;
-
-    const cx = BW / 2;
-    const yTop = 102;
-    const totalPx = 532;
-    const rowPx = totalPx / H;
-    const bodyR = 252;
-    const brimR = bodyR * 1.055;
-
-    // Map chart columns onto the visible front half of the tube. The chart's middle
-    // (round join at the back) faces the camera by default; rotating shifts columns mod W.
-    const visibleSpan = W / 2;
-    const spin = (rotationDeg / 360) * W;
-    const centerCol = W / 2 + spin;
-    const startF = centerCol - visibleSpan / 2;
-    const endF = centerCol + visibleSpan / 2;
-    const visible: Array<{ c: number; sin0: number; sin1: number }> = [];
-    const jStart = Math.floor(startF);
-    const jEnd = Math.ceil(endF);
-    for (let j = jStart; j < jEnd; j++) {
-      const s0Raw = (j - startF) / visibleSpan;
-      const s1Raw = (j + 1 - startF) / visibleSpan;
-      const s0 = Math.max(0, Math.min(1, s0Raw));
-      const s1 = Math.max(0, Math.min(1, s1Raw));
-      if (s1 - s0 <= 1e-6) continue;
-      const sin0 = Math.sin((s0 - 0.5) * Math.PI);
-      const sin1 = Math.sin((s1 - 0.5) * Math.PI);
-      visible.push({ c: ((j % W) + W) % W, sin0, sin1 });
-    }
-
-    const radiusForRow = (r: number): number => {
-      if (r < crownRows) {
-        const u = (r + 0.75) / Math.max(1, crownRows);
-        return bodyR * Math.sqrt(Math.max(0.02, 1 - (1 - Math.min(1, u)) ** 2));
-      }
-      if (r >= H - brimRows) return brimR;
-      return bodyR;
-    };
-
-    // Paint every visible stitch of every row.
-    for (let r = 0; r < H; r++) {
-      const radius = radiusForRow(r);
-      const y = yTop + r * rowPx;
-      const row = cells[r]!;
-      for (const cell of visible) {
-        const v = row[cell.c] ?? -1;
-        ctx.fillStyle = v >= 0 && v < paletteCss.length ? paletteCss[v]! : baseCss;
-        const x0 = cx + radius * cell.sin0;
-        const x1 = cx + radius * cell.sin1;
-        // Tiny overlap hides hairline seams between adjacent stitches.
-        ctx.fillRect(x0, y - 0.2, Math.max(0.7, x1 - x0 + 0.45), rowPx + 0.5);
-      }
-    }
-
-    // Cylindrical shading + rib texture, painted only over existing beanie pixels.
-    ctx.save();
-    ctx.globalCompositeOperation = 'source-atop';
-
-    const hg = ctx.createLinearGradient(cx - bodyR * 1.08, 0, cx + bodyR * 1.08, 0);
-    hg.addColorStop(0, 'rgba(15, 30, 25, 0.32)');
-    hg.addColorStop(0.16, 'rgba(15, 30, 25, 0.09)');
-    hg.addColorStop(0.35, 'rgba(255, 255, 255, 0.08)');
-    hg.addColorStop(0.52, 'rgba(255, 255, 255, 0.16)');
-    hg.addColorStop(0.7, 'rgba(255, 255, 255, 0.02)');
-    hg.addColorStop(0.86, 'rgba(15, 30, 25, 0.14)');
-    hg.addColorStop(1, 'rgba(15, 30, 25, 0.38)');
-    ctx.fillStyle = hg;
-    ctx.fillRect(0, 0, BW, BH);
-
-    const vg = ctx.createLinearGradient(0, yTop, 0, yTop + totalPx);
-    vg.addColorStop(0, 'rgba(255, 255, 255, 0.07)');
-    vg.addColorStop(0.72, 'rgba(0, 0, 0, 0)');
-    vg.addColorStop(1, 'rgba(15, 30, 25, 0.13)');
-    ctx.fillStyle = vg;
-    ctx.fillRect(0, 0, BW, BH);
-
-    if (brimRows > 0) {
-      const brimStartY = yTop + (H - brimRows) * rowPx;
-      const brimH = yTop + totalPx - brimStartY;
-      for (let i = 0; i < visible.length; i++) {
-        if (i % 2 !== 0) continue;
-        const cell = visible[i]!;
-        const x0 = cx + brimR * cell.sin0;
-        const x1 = cx + brimR * cell.sin1;
-        ctx.fillStyle = 'rgba(15, 30, 25, 0.055)';
-        ctx.fillRect(x0, brimStartY, Math.max(0.8, x1 - x0), brimH + 1);
-      }
-      ctx.fillStyle = 'rgba(15, 30, 25, 0.18)';
-      ctx.fillRect(cx - brimR, brimStartY - 1, brimR * 2, 2);
-    }
-
-    ctx.restore();
-  }, [cells, palette, baseColorHex, crownRows, brimRows, rotationDeg]);
-
   return (
-    <canvas
-      ref={canvasRef}
-      role="img"
-      aria-label={label}
-      className={cn('block h-auto w-auto max-w-full', className)}
-      style={{ filter: 'drop-shadow(0 24px 26px rgba(29, 47, 45, 0.22))' }}
+    <Knit3DPreview
+      cells={cells}
+      palette={palette}
+      baseColorHex={baseColorHex}
+      shape="beanie"
+      crownRows={crownRows}
+      brimRows={brimRows}
+      rotationDeg={rotationDeg}
+      onRotationChange={onRotationChange}
+      className={className}
+      label={label ?? 'Interactive 3D beanie preview — drag to rotate'}
     />
   );
 }
@@ -1314,8 +1210,9 @@ export function GarmentFitPrototype() {
                         crownRows={fit.crownRows}
                         brimRows={fit.brimRows}
                         rotationDeg={rotationDeg}
+                        onRotationChange={setRotationDeg}
                         className="max-h-[520px]"
-                        label={`Round beanie view rotated ${rotationDeg} degrees — seamless in the round`}
+                        label={`Round beanie view rotated ${Math.round(rotationDeg)} degrees — seamless in the round`}
                       />
                     )
                   ) : (

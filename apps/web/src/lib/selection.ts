@@ -1,4 +1,5 @@
 import type { ChartOp, ChartRecord, PaletteColor } from '@stitchgrid/core';
+import { differenceCiede2000 } from 'culori';
 
 /** Rectangular marquee selection (rows/cols are 1-based, inclusive). */
 export interface RectSelection {
@@ -734,35 +735,16 @@ export function colorDistance(a: string, b: string): number {
   return Math.sqrt((r1 - r2) ** 2 + (g1 - g2) ** 2 + (b1 - b2) ** 2);
 }
 
-/** Convert a palette hex color to CIE L*a*b* (D65 reference white). */
-function labOfHex(hex: string): [number, number, number] {
-  const [r8, g8, b8] = rgbOfHex(hex);
-  const lin = (v: number) => {
-    const s = v / 255;
-    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  };
-  const r = lin(r8);
-  const g = lin(g8);
-  const b = lin(b8);
-  const x = (r * 0.4124564 + g * 0.3575761 + b * 0.1804375) / 0.95047;
-  const y = r * 0.2126729 + g * 0.7151522 + b * 0.072175;
-  const z = (r * 0.0193339 + g * 0.119192 + b * 0.9503041) / 1.08883;
-  const f = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
-  const fx = f(x);
-  const fy = f(y);
-  const fz = f(z);
-  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
-}
+const ciede2000 = differenceCiede2000();
 
-/** Perceptual CIE76 ΔE distance in CIELAB space (0 = identical, ~0–100 practical range). */
+/** Perceptual CIEDE2000 ΔE distance (0 = identical; modern replacement for CIE76). */
 export function perceptualColorDistance(a: string, b: string): number {
-  const [l1, a1, b1] = labOfHex(a);
-  const [l2, a2, b2] = labOfHex(b);
-  return Math.sqrt((l1 - l2) ** 2 + (a1 - a2) ** 2 + (b1 - b2) ** 2);
+  const distance = ciede2000(a, b);
+  return Number.isFinite(distance) ? distance : 0;
 }
 
 /**
- * The base color id plus any palette colors perceptually close to it (CIELAB ΔE ≤ threshold).
+ * The base color id plus any palette colors perceptually close to it (CIEDE2000 ΔE ≤ threshold).
  * `threshold` is clamped to 0–100; 0 selects only the exact base color.
  */
 export function similarColorIds(palette: PaletteColor[], baseId: string, threshold = SIMILAR_COLOR_THRESHOLD): string[] {
@@ -792,6 +774,39 @@ export function cellsOfColorIds(doc: ChartRecord, colorIds: string[]): string[] 
     }
   }
   return out;
+}
+
+/**
+ * Plan an A↔B swap restricted to the cells in `sel`.
+ * `cells` is the active layer's palette-index grid. Returns selected 1-based cell keys
+ * mapped to the palette index they should receive; cells of other colors are ignored.
+ */
+export function planSelectionColorSwap(
+  cells: number[][],
+  sel: Selection,
+  aIdx: number,
+  bIdx: number,
+): Map<string, number> {
+  const changes = new Map<string, number>();
+  if (aIdx === bIdx || aIdx < 0 || bIdx < 0) return changes;
+  const keys: string[] = isCellsSelection(sel)
+    ? sel.cells
+    : (() => {
+        const bounds = selectionBounds(sel);
+        if (!bounds) return [];
+        const out: string[] = [];
+        for (let r = bounds.row1; r <= bounds.row2; r++) {
+          for (let c = bounds.col1; c <= bounds.col2; c++) out.push(keyOf(r, c));
+        }
+        return out;
+      })();
+  for (const key of keys) {
+    const [r, c] = parseKey(key);
+    const idx = cells[r - 1]?.[c - 1] ?? -1;
+    if (idx === aIdx) changes.set(key, bIdx);
+    else if (idx === bIdx) changes.set(key, aIdx);
+  }
+  return changes;
 }
 
 /** 4-connected region of the same palette color around (row, col). */

@@ -10,6 +10,11 @@
   },
   "dependencies": {
     "@resvg/resvg-js": "^2.6.2",
+    "culori": "^4.0.2",
+    "image-q": "^4.0.0",
     "qrcode-generator": "^2.0.4"
+  },
+  "devDependencies": {
+    "@types/culori": "^4.0.1"
   }
 }

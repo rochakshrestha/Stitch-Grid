@@ -52,7 +52,7 @@ All coordinates are **1-based**; rectangles clamp to the grid, `set` cells must 
   "ops": [
     { "type": "set", "cells": [[5, 8, "purple"], [5, 9, "purple"], [6, 9, null]] },
     { "type": "rect", "row1": 3, "col1": 3, "row2": 6, "col2": 8, "color": "blue", "outline": false },
-    { "type": "fill", "row": 10, "col": 10, "color": "yellow" },
+    { "type": "fill", "row": 10, "col": 10, "color": "yellow" }, // optional: connectivity 4|8, mode "connected"|"all", matchColors [...], sampleAllLayers, clip rect/cells
     { "type": "line", "row1": 1, "col1": 1, "row2": 1, "col2": 20, "color": "green" },
     { "type": "clear", "row1": 1, "col1": 1, "row2": 2, "col2": 4 },
     { "type": "stamp", "row": 4, "col": 5, "pattern": ["x.x", ".x.", "xxx"], "mapping": { "x": "red" } },

@@ -25,6 +25,7 @@ import {
   Undo2,
   Unlock,
 } from 'lucide-react';
+import { computeFillCells } from '@stitchgrid/core';
 import { colorDistance } from '@/lib/selection';
 import { cn, contrastText } from '@/lib/utils';
 
@@ -519,17 +520,8 @@ export function ContextMenuPlayground() {
                     const target = grid[menu.row]![menu.col]!;
                     if (target === activeColor) return;
                     const next = cloneGrid(grid);
-                    const queue: Array<[number, number]> = [[menu.row, menu.col]];
-                    const seen = new Set<string>();
-                    while (queue.length > 0) {
-                      const [cr, cc] = queue.pop()!;
-                      const key = `${cr}:${cc}`;
-                      if (seen.has(key) || cr < 0 || cc < 0 || cr >= GRID_SIZE || cc >= GRID_SIZE) continue;
-                      if (next[cr]![cc] !== target) continue;
-                      seen.add(key);
-                      next[cr]![cc] = activeColor;
-                      queue.push([cr + 1, cc], [cr - 1, cc], [cr, cc + 1], [cr, cc - 1]);
-                    }
+                    const region = computeFillCells(next, menu.row, menu.col);
+                    for (const [cr, cc] of region) next[cr]![cc] = activeColor;
                     setGrid(next);
                   })
                 }

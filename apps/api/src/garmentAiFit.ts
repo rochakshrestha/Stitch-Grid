@@ -307,11 +307,10 @@ export async function suggestGarmentAiFit(req: AiFitRequest): Promise<AiFitRespo
     gridOverrides: baseLayout.gridOverrides,
     beanie: baseLayout.garment === 'beanie' ? baseLayout.beanie : undefined,
     sweater: baseLayout.garment === 'sweater' ? baseLayout.sweater : undefined,
-    cardigan: baseLayout.garment === 'cardigan' ? baseLayout.cardigan : undefined,
     sleeveStyle: baseLayout.sleeveStyle,
     sleeveSize: baseLayout.sleeveSize,
     measurements: baseLayout.measurements,
-    cardiganButtons: baseLayout.cardiganButtons,
+    cardiganButtons: baseLayout.garment === 'sweater' && baseLayout.sweater.frontStyle === 'cardigan' ? baseLayout.cardiganButtons : undefined,
     metrics: {
       cols: context.cols,
       rows: context.rows,

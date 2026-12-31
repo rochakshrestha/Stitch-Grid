@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type CSS
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
+import { toast as sonnerToast } from 'sonner';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -101,6 +102,7 @@ import {
   type GaugeSpec,
   type PaletteColor,
   type RepeatDetectionResult,
+  type SweaterFrontStyle,
 } from '@stitchgrid/core';
 import { api, instructionsUrl, isVersionConflict, offlineChartUrl, renderUrl } from '@/lib/api';
 import { EditorCanvas, type ClipboardData, type EditorCanvasHandle, type SymmetryMode, type Tool } from '@/components/editor/EditorCanvas';
@@ -130,13 +132,12 @@ import { loadEditorViewOptions, saveEditorViewOptions, type EditorViewOptions } 
 import { buildLayerHighlight, LAYER_HIGHLIGHT_DURATION_MS } from '@/lib/layer-highlight';
 import {
   candidateToDetection,
-  findRepeatCandidates,
   planCandidateSplit,
-  summarizeLayerRepeats,
   type FindRepeatsReport,
   type RepeatCandidate,
   type RepeatLayerSummary,
 } from '@/lib/repeat-finder';
+import { findRepeatCandidatesAsync, summarizeLayerRepeatsAsync } from '@/lib/heavy-worker';
 import { formatFinishedSize } from '@/lib/gauge';
 import { KnitPreviewModal } from '@/components/editor/KnitPreviewModal';
 import { TabletPreviewWorkspace } from '@/components/editor/TabletPreviewWorkspace';
@@ -161,6 +162,7 @@ import {
   insertLineOps,
   parseKey,
   planNonOverwritingMove,
+  planSelectionColorSwap,
   removeLineOps,
   scaleSelectionRect,
   selectionBounds,
@@ -183,6 +185,14 @@ import {
 } from '@/lib/selection';
 import { BrandMark } from '@/components/Brand';
 import { editorShortcutGroups, formatShortcutChord } from '@/lib/shortcuts';
+import {
+  mirroredFillTargets,
+  planFill,
+  type FillBoundary,
+  type FillConnectivity,
+  type FillMode,
+  type FillSettings,
+} from '@/lib/fill';
 import { CRAFT_META, cn, copyText } from '@/lib/utils';
 import { clampCellSize, zoomCellSizeByWheel } from '@/lib/zoom';
 
@@ -311,11 +321,6 @@ const TOOLS: Array<{ id: Tool; icon: typeof Pencil; label: string; key: string; 
   { id: 'rect', icon: Square, label: 'Rectangle', key: 'R', altTip: `${ALT_KEY_LABEL}-click: Pick color (I)` },
   { id: 'eyedrop', icon: Pipette, label: 'Pick color', key: 'I', altTip: `${ALT_KEY_LABEL}-click: Pick color (I)` },
 ];
-
-interface Toast {
-  text: string;
-  kind: 'info' | 'success' | 'error';
-}
 
 function EditorPage() {
   const { chartId } = Route.useParams();
@@ -525,6 +530,7 @@ function EditorPage() {
   const [importError, setImportError] = useState<string | null>(null);
   const [knitOpen, setKnitOpen] = useState(false);
   const [knitGarment, setKnitGarment] = useState<Garment>('sweater');
+  const [knitSweaterFront, setKnitSweaterFront] = useState<SweaterFrontStyle>('pullover');
   const [tabletWorkspace, setTabletWorkspace] = useState<'chart' | 'preview'>('chart');
   useEffect(() => {
     let mq: MediaQueryList;
@@ -586,6 +592,48 @@ function EditorPage() {
     return 'rect';
   });
   const [selectOp, setSelectOp] = useState<SelectCombineOp>('replace');
+  const [fillBoundary, setFillBoundary] = useState<FillBoundary>(() => {
+    try {
+      return window.localStorage.getItem('stitchgrid:fill-boundary') === 'active' ? 'active' : 'visible';
+    } catch {
+      return 'visible';
+    }
+  });
+  const [fillConnectivity, setFillConnectivity] = useState<FillConnectivity>(() => {
+    try {
+      return window.localStorage.getItem('stitchgrid:fill-connectivity') === '8' ? 8 : 4;
+    } catch {
+      return 4;
+    }
+  });
+  const [fillMode, setFillMode] = useState<FillMode>(() => {
+    try {
+      return window.localStorage.getItem('stitchgrid:fill-mode') === 'all' ? 'all' : 'connected';
+    } catch {
+      return 'connected';
+    }
+  });
+  const [fillTolerance, setFillTolerance] = useState<number>(() => {
+    try {
+      const saved = window.localStorage.getItem('stitchgrid:fill-tolerance');
+      if (saved !== null) {
+        const n = Number(saved);
+        if (Number.isFinite(n)) return Math.max(0, Math.min(SIMILAR_COLOR_MAX, Math.round(n)));
+      }
+    } catch {
+      /* ignore */
+    }
+    return 0;
+  });
+  const fillSettings = useMemo<FillSettings>(
+    () => ({
+      boundary: fillBoundary,
+      connectivity: fillConnectivity,
+      mode: fillMode,
+      tolerance: fillTolerance,
+    }),
+    [fillBoundary, fillConnectivity, fillMode, fillTolerance],
+  );
   const [selectionBarVertical, setSelectionBarVertical] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('stitchgrid:selection-bar-vertical') === '1';
@@ -614,7 +662,6 @@ function EditorPage() {
   const [hoverCell, setHoverCell] = useState<{ row: number; col: number } | null>(null);
   const [commandOpen, setCommandOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [toast, setToast] = useState<Toast | null>(null);
   const [conflict, setConflict] = useState<{ message: string; latestVersion?: number; latest: ChartRecord | null; canRetry: boolean } | null>(null);
   const [presence, setPresence] = useState<Array<{ id: string; name: string }>>([]);
   const [, bumpHist] = useReducer((x: number) => x + 1, 0);
@@ -638,7 +685,6 @@ function EditorPage() {
       : `web-${Math.random().toString(36).slice(2)}`,
   );
   const pendingRef = useRef(0);
-  const toastTimerRef = useRef<number | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const fittedRef = useRef<string | null>(null);
   const cellSizeRef = useRef(cellSize);
@@ -745,18 +791,11 @@ function EditorPage() {
     setViewOptions((prev) => ({ ...prev, ...patch }));
   }, []);
 
-  const notify = useCallback((text: string, kind: Toast['kind'] = 'info') => {
-    setToast({ text, kind });
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), kind === 'error' ? 4200 : 2600);
+  const notify = useCallback((text: string, kind: 'info' | 'success' | 'error' = 'info') => {
+    if (kind === 'error') sonnerToast.error(text, { duration: 4200 });
+    else if (kind === 'success') sonnerToast.success(text);
+    else sonnerToast(text);
   }, []);
-
-  useEffect(
-    () => () => {
-      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    },
-    [],
-  );
 
   const handleConflict = useCallback(
     async (err: unknown, retry?: () => void) => {
@@ -930,6 +969,7 @@ function EditorPage() {
       setRepeatAutoMeta(null);
       return;
     }
+    let cancelled = false;
     const timer = window.setTimeout(() => {
       const latest = docRef.current;
       if (!latest) return;
@@ -937,24 +977,35 @@ function EditorPage() {
         const resolved = resolveChartLayers(latest);
         const requested = activeLayerIdRef.current;
         const layerId = resolved.layers.some((l) => l.id === requested) ? requested : resolved.activeLayerId;
-        const report = findRepeatCandidates(latest, { layerId });
-        const best = report.candidates[0] ?? null;
-        if (best) {
-          setRepeatAuto(candidateToDetection(report, best));
-          setRepeatAutoMeta({
-            kindLabel: best.kind === 'exact' ? undefined : best.label,
-            alternateCount: report.candidates.length,
+        void findRepeatCandidatesAsync(latest, { layerId })
+          .then((report) => {
+            if (cancelled) return;
+            const best = report.candidates[0] ?? null;
+            if (best) {
+              setRepeatAuto(candidateToDetection(report, best));
+              setRepeatAutoMeta({
+                kindLabel: best.kind === 'exact' ? undefined : best.label,
+                alternateCount: report.candidates.length,
+              });
+            } else {
+              setRepeatAuto(null);
+              setRepeatAutoMeta(null);
+            }
+          })
+          .catch(() => {
+            if (cancelled) return;
+            setRepeatAuto(null);
+            setRepeatAutoMeta(null);
           });
-        } else {
-          setRepeatAuto(null);
-          setRepeatAutoMeta(null);
-        }
       } catch {
         setRepeatAuto(null);
         setRepeatAutoMeta(null);
       }
     }, 450);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [doc, activeLayerId]);
 
   /* ---------------------------- Saving & history ---------------------------- */
@@ -1507,14 +1558,17 @@ function EditorPage() {
     if (t !== 'select') {
       // Keep a pixel-set selection when switching to the wand so Shift/Alt clicks can add/subtract.
       const keepCells = t === 'wand' && selectionRef.current && isCellsSelection(selectionRef.current);
-      if (!keepCells) setSelection(null);
+      // Fill clips to an active rectangular or pixel-set selection, so keep it when activating G.
+      const keepForFill = t === 'fill' && Boolean(selectionRef.current);
+      if (!keepCells && !keepForFill) setSelection(null);
       setPasteMode(false);
       setPasteNewLayer(false);
     }
   }, []);
 
-  /** Picking a color should put you in a tool that actually paints with it. */
+  /** Picking a color keeps an active selection; otherwise switch to a tool that paints with it. */
   const activateColorTool = useCallback(() => {
+    if (selectionRef.current) return;
     if (touchPanMode || !COLOR_PAINT_TOOLS.has(tool)) {
       selectTool('draw');
     }
@@ -2092,6 +2146,71 @@ function EditorPage() {
     notify(`Filled ${sel.cells.length} selected cells with ${color.name}.`);
   }, [applyCellSet, notify, selectedColorId]);
 
+  /** Swap two colors only inside the current selection on the active layer. */
+  const swapSelectionColors = useCallback(
+    (aId: string, bId: string): boolean => {
+      const cur = docRef.current;
+      const sel = selectionRef.current;
+      if (!cur || !sel) {
+        notify('Select an area or cells first to swap colors in a selection.', 'info');
+        return false;
+      }
+      if (aId === bId) return false;
+      const aIdx = cur.palette.findIndex((c) => c.id === aId);
+      const bIdx = cur.palette.findIndex((c) => c.id === bId);
+      const a = cur.palette[aIdx];
+      const b = cur.palette[bIdx];
+      if (!a || !b) return false;
+      const plan = planSelectionColorSwap(activeCellsOf(cur, activeLayerIdRef.current), sel, aIdx, bIdx);
+      if (plan.size === 0) {
+        notify(`No selected cells use ${a.name} or ${b.name} on the active layer.`, 'info');
+        return false;
+      }
+      const changes = new Map<string, string | null>();
+      for (const [key, idx] of plan) {
+        const color = cur.palette[idx];
+        if (color) changes.set(key, color.id);
+      }
+      if (!applyCellSet(changes, `Swap ${a.name} & ${b.name} in selection`)) return false;
+      if (isCellsSelection(sel)) {
+        const swappedId = (id: string) => (id === aId ? bId : id === bId ? aId : id);
+        const nextColorId = sel.colorId ? swappedId(sel.colorId) : undefined;
+        const nextColorIds = sel.colorIds?.map(swappedId);
+        const nextColor = nextColorId ? cur.palette.find((c) => c.id === nextColorId) : undefined;
+        setSelection({
+          ...sel,
+          ...(nextColorId ? { colorId: nextColorId } : {}),
+          ...(nextColorIds ? { colorIds: nextColorIds } : {}),
+          ...((sel.mode === 'color' || sel.mode === 'similar') && nextColor ? { label: nextColor.name } : {}),
+        });
+      }
+      notify(`Swapped ${a.name} ↔ ${b.name} in ${plan.size} selected ${plan.size === 1 ? 'cell' : 'cells'}.`, 'success');
+      return true;
+    },
+    [applyCellSet, notify],
+  );
+
+  /** Shared right-click / programmatic fill entry point using the exact Fill tool planner. */
+  const applyFillAt = useCallback(
+    (row: number, col: number, colorId: string): boolean => {
+      const cur = docRef.current;
+      if (!cur) return false;
+      const targets = mirroredFillTargets(row, col, cur.width, cur.height, symmetry);
+      const plan = planFill(cur, activeLayerIdRef.current, targets, colorId, selectionRef.current, fillSettings);
+      if (plan.ops.length === 0) {
+        if (plan.noopReason === 'outside-selection') {
+          notify('Fill is limited to the active selection — click inside it or press Esc to clear.', 'info');
+        } else if (plan.noopReason === 'already-filled') {
+          notify('Nothing to fill — that area already uses the active color.', 'info');
+        }
+        return false;
+      }
+      applyOpsAndSave(plan.ops, plan.ops.length > 1 ? 'Mirrored fill' : 'Fill');
+      return true;
+    },
+    [applyOpsAndSave, fillSettings, notify, symmetry],
+  );
+
   const deleteCellsSelection = useCallback(() => {
     const sel = selectionRef.current;
     if (!sel || !isCellsSelection(sel)) return;
@@ -2554,6 +2673,38 @@ function EditorPage() {
     }
   }, [wandTolerance]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('stitchgrid:fill-boundary', fillBoundary);
+    } catch {
+      /* ignore */
+    }
+  }, [fillBoundary]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('stitchgrid:fill-connectivity', String(fillConnectivity));
+    } catch {
+      /* ignore */
+    }
+  }, [fillConnectivity]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('stitchgrid:fill-mode', fillMode);
+    } catch {
+      /* ignore */
+    }
+  }, [fillMode]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('stitchgrid:fill-tolerance', String(fillTolerance));
+    } catch {
+      /* ignore */
+    }
+  }, [fillTolerance]);
+
   /** Insert as many blank rows above / columns left or right of the selection as it spans. */
   const addRowOrColumn = useCallback(
     (axis: 'row' | 'col', side: 'before' | 'after' = 'before') => {
@@ -2794,12 +2945,13 @@ function EditorPage() {
     setRepeatMinSimilarity(1);
     setRepeatSelectedCandidateId(null);
     setRepeatHoveredCopy(null);
-    try {
-      const report = findRepeatCandidates(cur, { layerId });
-      setRepeatReview(candidateToDetection(report, report.candidates[0] ?? null));
-    } catch {
-      setRepeatReview(null);
-    }
+    void findRepeatCandidatesAsync(cur, { layerId })
+      .then((report) => {
+        setRepeatReview(candidateToDetection(report, report.candidates[0] ?? null));
+      })
+      .catch(() => {
+        setRepeatReview(null);
+      });
     setRepeatDialogOpen(true);
   }, []);
 
@@ -3110,6 +3262,17 @@ function EditorPage() {
         },
       },
       {
+        hotkey: 'F',
+        callback: (e) => {
+          if (pasteMode) return;
+          const sel = selectionRef.current;
+          if (!sel) return;
+          e.preventDefault();
+          if (isCellsSelection(sel)) fillCellsSelection();
+          else fillSelection();
+        },
+      },
+      {
         hotkey: '=',
         callback: (e) => {
           if (pasteMode) return;
@@ -3370,28 +3533,56 @@ function EditorPage() {
   );
   const layerHighlight = layerHighlightPulse ? layerHighlightScope : null;
 
-  const repeatReport = useMemo<FindRepeatsReport | null>(() => {
-    if (!repeatDialogOpen || !doc) return null;
-    try {
-      const resolved = resolveChartLayers(doc);
-      const targetLayerId =
-        repeatTargetLayerId && resolved.layers.some((l) => l.id === repeatTargetLayerId)
-          ? repeatTargetLayerId
-          : resolved.layers.some((l) => l.id === activeLayerId)
-            ? activeLayerId
-            : resolved.activeLayerId;
-      const selBounds = selection && !isCellsSelection(selection) ? selection : null;
-      return findRepeatCandidates(doc, {
-        layerId: targetLayerId,
-        bounds: repeatScope === 'selection' && selBounds ? selBounds : null,
-        allowTransforms: repeatAllowTransforms,
-        ignoreBackground: repeatIgnoreBg,
-        minPartialFraction: repeatMinPartial,
-        minSimilarity: repeatMinSimilarity,
-      });
-    } catch {
-      return null;
+  const [repeatReport, setRepeatReport] = useState<FindRepeatsReport | null>(null);
+  const [repeatLayerSummaries, setRepeatLayerSummaries] = useState<RepeatLayerSummary[]>([]);
+
+  // Heavy repeat scanning runs in a Comlink Web Worker so large charts never stall typing/panning.
+  useEffect(() => {
+    if (!repeatDialogOpen || !doc) {
+      setRepeatReport(null);
+      setRepeatLayerSummaries([]);
+      return;
     }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      try {
+        const resolved = resolveChartLayers(doc);
+        const targetLayerId =
+          repeatTargetLayerId && resolved.layers.some((l) => l.id === repeatTargetLayerId)
+            ? repeatTargetLayerId
+            : resolved.layers.some((l) => l.id === activeLayerId)
+              ? activeLayerId
+              : resolved.activeLayerId;
+        const selBounds = selection && !isCellsSelection(selection) ? selection : null;
+        void findRepeatCandidatesAsync(doc, {
+          layerId: targetLayerId,
+          bounds: repeatScope === 'selection' && selBounds ? selBounds : null,
+          allowTransforms: repeatAllowTransforms,
+          ignoreBackground: repeatIgnoreBg,
+          minPartialFraction: repeatMinPartial,
+          minSimilarity: repeatMinSimilarity,
+        })
+          .then((report) => {
+            if (!cancelled) setRepeatReport(report);
+          })
+          .catch(() => {
+            if (!cancelled) setRepeatReport(null);
+          });
+        void summarizeLayerRepeatsAsync(doc, repeatAllowTransforms)
+          .then((summaries) => {
+            if (!cancelled) setRepeatLayerSummaries(summaries);
+          })
+          .catch(() => {
+            if (!cancelled) setRepeatLayerSummaries([]);
+          });
+      } catch {
+        if (!cancelled) setRepeatReport(null);
+      }
+    }, 0);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [
     repeatDialogOpen,
     doc,
@@ -3404,11 +3595,6 @@ function EditorPage() {
     repeatMinPartial,
     repeatMinSimilarity,
   ]);
-
-  const repeatLayerSummaries = useMemo<RepeatLayerSummary[]>(() => {
-    if (!repeatDialogOpen || !doc) return [];
-    return summarizeLayerRepeats(doc, repeatAllowTransforms);
-  }, [repeatDialogOpen, doc, repeatAllowTransforms]);
 
   const activeRepeatCandidate: RepeatCandidate | null = useMemo(() => {
     const list = repeatReport?.candidates ?? [];
@@ -3572,7 +3758,9 @@ function EditorPage() {
           ? 'Click a cell to place the copied section · Esc cancels'
           : 'Drag to select a section, or click / drag the row & column numbers to select whole lines',
     wand: `Click a cell to select its stitches · Shift-click adds · ${ALT_KEY_LABEL}-click subtracts — pick a mode above the canvas`,
-    fill: 'Click to flood-fill a connected area',
+    fill: selection
+      ? 'Click to flood-fill inside the active selection'
+      : 'Click to flood-fill · hover previews the region · options above',
     line: 'Drag to draw a straight line',
     rect: 'Drag to draw a filled rectangle',
     eyedrop: 'Click a cell to pick its color',
@@ -3693,7 +3881,7 @@ function EditorPage() {
         </>
       )}
       <ToolbarSep vertical={selectionBarVertical} />
-      <SelectionAction icon={PaintBucket} label="Fill" hint={`with ${currentColor.name}`} showLabel={selectionBarLabels} onClick={fillSelection} />
+      <SelectionAction icon={PaintBucket} label="Fill" hint={`with ${currentColor.name} · F`} showLabel={selectionBarLabels} onClick={fillSelection} />
       <SelectionAction icon={Frame} label="Border" hint={`1-cell outline in ${currentColor.name}`} showLabel={selectionBarLabels} onClick={addBorder} />
       <SelectionAction icon={Crop} label="Crop" hint="crop the chart to this section" showLabel={selectionBarLabels} onClick={cropToSelection} />
       <SelectionAction icon={ScanSearch} label="Matches" hint="select every copy of this pattern in the chart" showLabel={selectionBarLabels} onClick={patternSelectMatches} />
@@ -3775,7 +3963,7 @@ function EditorPage() {
           <ToolbarSep vertical={selectionBarVertical} />
         </>
       )}
-      <SelectionAction icon={PaintBucket} label="Fill" hint={`with ${currentColor.name}`} showLabel={selectionBarLabels} onClick={fillCellsSelection} />
+      <SelectionAction icon={PaintBucket} label="Fill" hint={`with ${currentColor.name} · F`} showLabel={selectionBarLabels} onClick={fillCellsSelection} />
       <SelectionAction icon={Layers} label="Move to layer" hint="move selected stitches to a new layer" showLabel={selectionBarLabels} onClick={moveSelectionToNewLayer} />
       <SelectionAction icon={SquareStack} label="Copy to layer" hint="copy selected stitches to a new layer" showLabel={selectionBarLabels} onClick={copySelectionToNewLayer} />
       <SelectionAction icon={Crop} label="Crop" hint="crop the chart to these cells" showLabel={selectionBarLabels} onClick={cropCellsSelection} />
@@ -3835,7 +4023,7 @@ function EditorPage() {
       }
       items.push(
         { kind: 'separator', id: 'sep-region' },
-        { kind: 'item', id: 'fill', label: `Fill with ${currentColor.name}`, icon: PaintBucket, onSelect: fillSelection },
+        { kind: 'item', id: 'fill', label: `Fill with ${currentColor.name}`, icon: PaintBucket, shortcut: 'F', onSelect: fillSelection },
         { kind: 'item', id: 'border', label: `Outline border (${currentColor.name})`, icon: Frame, onSelect: addBorder },
         { kind: 'item', id: 'repeat', label: 'Repeat & tile…', icon: LayoutGrid, onSelect: () => setRepeatOpen(true) },
         { kind: 'item', id: 'double', label: 'Double to new layer (2× stitches)', icon: Expand, disabled: !canDouble, onSelect: () => scaleSelection(2) },
@@ -3885,7 +4073,7 @@ function EditorPage() {
       }
       items.push(
         { kind: 'separator', id: 'sep-region' },
-        { kind: 'item', id: 'fill', label: `Fill with ${currentColor.name}`, icon: PaintBucket, onSelect: fillCellsSelection },
+        { kind: 'item', id: 'fill', label: `Fill with ${currentColor.name}`, icon: PaintBucket, shortcut: 'F', onSelect: fillCellsSelection },
         { kind: 'item', id: 'crop', label: 'Crop chart to cells', icon: Crop, onSelect: cropCellsSelection },
         { kind: 'separator', id: 'sep-refine' },
         { kind: 'item', id: 'invert', label: 'Invert selection', icon: Contrast, shortcut: '⌘⇧I', onSelect: invertSelection },
@@ -3917,7 +4105,7 @@ function EditorPage() {
         label: `Fill area with ${currentColor.name}`,
         icon: PaintBucket,
         disabled: clickedColor?.id === currentColor.id,
-        onSelect: () => applyOpsAndSave([{ type: 'fill', row: cell.row, col: cell.col, color: currentColor.id }], 'Fill'),
+        onSelect: () => applyFillAt(cell.row, cell.col, currentColor.id),
       });
       items.push({ kind: 'separator', id: 'sep-clip' });
     }
@@ -4874,7 +5062,13 @@ function EditorPage() {
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         {tabletWorkspace === 'preview' && (
           <div className="absolute inset-0 z-30 flex flex-col">
-            <TabletPreviewWorkspace doc={doc} garment={knitGarment} onGarmentChange={setKnitGarment} />
+            <TabletPreviewWorkspace
+              doc={doc}
+              garment={knitGarment}
+              sweaterFront={knitSweaterFront}
+              onGarmentChange={setKnitGarment}
+              onSweaterFrontChange={setKnitSweaterFront}
+            />
           </div>
         )}
         {!verticalRailDock && toolDock === 'top' && (
@@ -4898,6 +5092,8 @@ function EditorPage() {
           onOps={applyOpsAndSave}
           onSelectColorStitches={handlePaletteSelectColor}
           onNotify={notify}
+          hasSelection={Boolean(selection)}
+          onSwapInSelection={swapSelectionColors}
         />
 
         {/* Canvas viewport */}
@@ -5134,6 +5330,96 @@ function EditorPage() {
             </div>
           )}
 
+          {/* Fill options strip */}
+          {tool === 'fill' && (
+            <div className="pointer-events-none flex shrink-0 items-start justify-center px-3 pt-3">
+              <div className="card thin-scroll pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl bg-cream/95 p-1.5 shadow-pop backdrop-blur">
+                <span className="mx-1.5 flex shrink-0 items-center gap-1.5 text-[12px] font-semibold text-ink">
+                  <PaintBucket className="h-3.5 w-3.5 text-teal" /> Fill
+                </span>
+                {(
+                  [
+                    ['visible', 'Visible'],
+                    ['active', 'Active layer'],
+                  ] as const
+                ).map(([b, label]) => (
+                  <button
+                    key={b}
+                    type="button"
+                    onClick={() => setFillBoundary(b)}
+                    aria-pressed={fillBoundary === b}
+                    title={
+                      b === 'visible'
+                        ? 'Use all visible layers as the fill boundary, write the result to the active layer'
+                        : 'Use only the active layer as the fill boundary'
+                    }
+                    className={cn(
+                      'shrink-0 rounded-lg px-2.5 py-1.5 text-[12px] font-semibold transition cursor-pointer',
+                      fillBoundary === b ? 'bg-ink text-cream shadow-[0_2px_0_#0a1517]' : 'text-ink-soft hover:bg-white hover:text-ink',
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <span className="mx-1 h-5 w-px shrink-0 bg-ink/10" aria-hidden="true" />
+                {(
+                  [
+                    ['connected', 'Connected'],
+                    ['all', 'All matching'],
+                  ] as const
+                ).map(([m, label]) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setFillMode(m)}
+                    aria-pressed={fillMode === m}
+                    title={m === 'all' ? 'Fill every matching cell in the selection/grid, not just the connected region' : 'Fill only the connected region'}
+                    className={cn(
+                      'shrink-0 rounded-lg px-2.5 py-1.5 text-[12px] font-semibold transition cursor-pointer',
+                      fillMode === m ? 'bg-ink text-cream shadow-[0_2px_0_#0a1517]' : 'text-ink-soft hover:bg-white hover:text-ink',
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <span className="mx-1 h-5 w-px shrink-0 bg-ink/10" aria-hidden="true" />
+                {([4, 8] as const).map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setFillConnectivity(n)}
+                    aria-pressed={fillConnectivity === n}
+                    title={n === 4 ? '4-way connectivity (diagonal gaps block the fill)' : '8-way connectivity (fill also crosses diagonal gaps)'}
+                    className={cn(
+                      'shrink-0 rounded-lg px-2.5 py-1.5 text-[12px] font-semibold transition cursor-pointer',
+                      fillConnectivity === n ? 'bg-ink text-cream shadow-[0_2px_0_#0a1517]' : 'text-ink-soft hover:bg-white hover:text-ink',
+                    )}
+                  >
+                    {n}-way
+                  </button>
+                ))}
+                <label className="flex shrink-0 items-center gap-1.5 rounded-lg bg-white/75 px-2 py-1 text-[11px] font-semibold text-ink-soft">
+                  Tolerance
+                  <input
+                    type="range"
+                    min={0}
+                    max={SIMILAR_COLOR_MAX}
+                    step={1}
+                    value={fillTolerance}
+                    onChange={(e) => setFillTolerance(Number(e.target.value))}
+                    aria-label="Fill color similarity tolerance"
+                    className="h-1 w-20 cursor-pointer accent-[#0f766e]"
+                  />
+                  <span className="w-5 text-right tabular-nums text-ink">{fillTolerance}</span>
+                </label>
+                <span className="mx-1.5 hidden shrink-0 text-[11px] whitespace-nowrap text-ink-soft xl:inline">
+                  Writes to {activeLayer.name}
+                  {selection ? ' · clipped to selection' : ' · hover preview'}
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* Locked / hidden active layer safety banner */}
           {!pasteMode && (activeLayer.locked || !activeLayer.visible) && (
             <div className="pointer-events-none flex shrink-0 items-start justify-center px-3 pt-3">
@@ -5219,7 +5505,9 @@ function EditorPage() {
               selectShape={selectShape}
               selectOp={selectOp}
               activeLayerId={visibleActiveLayerId}
+              fillSettings={fillSettings}
               onOps={applyOpsAndSave}
+              onNotify={notify}
               onPickColor={handlePickColor}
               onHover={setHoverCell}
               onSelectionChange={handleSelectionChange}
@@ -5415,6 +5703,8 @@ function EditorPage() {
               onOps={applyOpsAndSave}
               onSelectColorStitches={handlePaletteSelectColor}
               onNotify={notify}
+              hasSelection={Boolean(selection)}
+              onSwapInSelection={swapSelectionColors}
             />
           </div>
         </div>
@@ -5960,7 +6250,9 @@ function EditorPage() {
         onClose={() => setKnitOpen(false)}
         doc={doc}
         garment={knitGarment}
+        sweaterFront={knitSweaterFront}
         onGarmentChange={setKnitGarment}
+        onSweaterFrontChange={setKnitSweaterFront}
       />
       <ShortcutsHelpDialog
         open={helpOpen}
@@ -6311,17 +6603,6 @@ function EditorPage() {
               </button>
             </div>
           </div>
-        </div>
-      )}
-      {toast && (
-        <div
-          role="status"
-          className={cn(
-            'animate-pop fixed bottom-12 left-1/2 z-[60] max-w-[90vw] -translate-x-1/2 rounded-xl px-4 py-2.5 text-center text-[13px] font-semibold shadow-pop',
-            toast.kind === 'error' ? 'bg-coral-dark text-white' : toast.kind === 'success' ? 'bg-teal-dark text-white' : 'bg-ink text-cream',
-          )}
-        >
-          {toast.text}
         </div>
       )}
     </div>

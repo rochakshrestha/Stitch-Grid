@@ -27,6 +27,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import {
+  garmentDisplayName,
   type ChartRecord,
   type GarmentLayoutState,
   type GarmentMotifItem,
@@ -92,7 +93,6 @@ import { cn } from '@/lib/utils';
 const GARMENT_SWITCH_OPTIONS: Array<{ id: StudioGarmentMode; label: string }> = [
   { id: 'beanie', label: 'Beanie' },
   { id: 'sweater', label: 'Sweater' },
-  { id: 'cardigan', label: 'Cardigan' },
   { id: 'mittens', label: 'Mittens' },
   { id: 'free', label: 'Free' },
 ];
@@ -654,13 +654,12 @@ export function GarmentStudioWorkspace({
         commitLayout({ ...cur, borShiftCols: nextShift }, { recordHistory: false, debounceMs: 200 });
         return;
       }
-      if (key === '1' || key === '2' || key === '3' || key === '4' || key === '5') {
+      if (key === '1' || key === '2' || key === '3' || key === '4') {
         const modeByKey: Record<string, StudioGarmentMode> = {
           '1': 'beanie',
           '2': 'sweater',
-          '3': 'cardigan',
-          '4': 'mittens',
-          '5': 'free',
+          '3': 'mittens',
+          '4': 'free',
         };
         const targetMode = modeByKey[key]!;
         if (cur.garment !== targetMode) {
@@ -805,6 +804,7 @@ export function GarmentStudioWorkspace({
       estimateGarmentYarnWeight({
         garmentMode: layout.garment,
         sleeveStyle: layout.sleeveStyle,
+        sweaterFrontStyle: layout.sweater.frontStyle,
         swatchWidthCm: layout.gauge.swatchWidthCm,
         swatchHeightCm: layout.gauge.swatchHeightCm,
         swatchWeightG: layout.swatchWeightG,
@@ -892,7 +892,7 @@ export function GarmentStudioWorkspace({
           wrapX: typeof saved?.wrapX === 'boolean' ? saved.wrapX : true,
           borShiftCols: 0,
         });
-      } else if (nextMode === 'sweater' || nextMode === 'cardigan') {
+      } else if (nextMode === 'sweater') {
         commitLayout({
           ...cur,
           garment: nextMode,
@@ -1499,16 +1499,7 @@ export function GarmentStudioWorkspace({
             const parts: string[] = [];
             if (ov.excessCols > 0) parts.push(`+${ov.excessCols} st wider`);
             if (ov.excessRows > 0) parts.push(`+${ov.excessRows} rows taller`);
-            const garmentLabel =
-              effectiveGarment === 'beanie'
-                ? 'Beanie'
-                : effectiveGarment === 'sweater'
-                  ? 'Sweater'
-                  : effectiveGarment === 'cardigan'
-                    ? 'Cardigan'
-                    : effectiveGarment === 'mittens'
-                      ? 'Mittens'
-                      : 'Free size';
+            const garmentLabel = garmentDisplayName(layout);
             return (
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f0d3a8] bg-[#fff8ec] px-3.5 py-2 text-[11.5px] text-[#7c3f0c]">
                 <div className="flex min-w-0 items-center gap-2">
@@ -1743,16 +1734,7 @@ export function GarmentStudioWorkspace({
       {(() => {
         const activeMotif = layout.motifs.find((m) => m.id === layout.selectedMotifId) ?? null;
         const warnCount = composed.warnings.filter((w) => w.severity === 'warn').length;
-        const garmentLabel =
-          effectiveGarment === 'sweater'
-            ? 'Sweater'
-            : effectiveGarment === 'cardigan'
-              ? 'Cardigan'
-              : effectiveGarment === 'beanie'
-                ? 'Beanie'
-                : effectiveGarment === 'mittens'
-                  ? 'Mittens'
-                  : 'Panel';
+        const garmentLabel = effectiveGarment === 'free' ? 'Panel' : garmentDisplayName(layout);
         const rowUnit = effectiveGarment === 'beanie' || effectiveGarment === 'mittens' ? 'rnds' : 'rows';
         const rowWord = effectiveGarment === 'beanie' || effectiveGarment === 'mittens' ? 'Rnd' : 'Row';
         return (

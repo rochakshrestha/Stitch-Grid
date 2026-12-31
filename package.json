@@ -16,12 +16,14 @@
     "mcp": "bun apps/mcp/src/index.ts",
     "seed": "bun scripts/seed-demo.ts",
     "demo": "bun apps/mcp/scripts/demo-agent.ts",
-    "test": "bun test packages/core apps/api apps/mcp apps/web",
+    "test": "bun test packages/core apps/api apps/mcp apps/web/src",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "pair": "bun scripts/pair-device.ts"
+    "pair": "bun scripts/pair-device.ts",
+    "test:e2e": "bun run --cwd apps/web test:e2e"
   },
   "devDependencies": {
     "@types/bun": "^1.5.0",
+    "@types/node": "26.6.12",
     "typescript": "^7.1.2"
   },
   "dependencies": {

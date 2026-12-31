@@ -3,11 +3,18 @@ import { gaugeMetrics, normalizeGauge } from './gauge.ts';
 import type { GaugeSpec } from './types.ts';
 import type { RibType } from './beanie.ts';
 
-export type GarmentType = 'beanie' | 'sweater' | 'cardigan' | 'mittens' | 'free';
+export type GarmentType = 'beanie' | 'sweater' | 'mittens' | 'free';
+/** Legacy garment value accepted by read/migration helpers and mapped to a cardigan-front sweater. */
+export type LegacyGarmentType = 'cardigan';
+export type GarmentTypeInput = GarmentType | LegacyGarmentType;
 export type GarmentYarnStyle = 'merino' | 'chunky' | 'mohair';
 export type GarmentPresetZone = 'custom' | 'center' | 'yoke' | 'hem' | 'band' | 'pocket';
 export type SweaterConstruction = 'drop' | 'raglan' | 'set-in' | 'yoke';
-export type CardiganConstruction = 'drop' | 'v-neck' | 'raglan' | 'yoke';
+/** Front closure of a sweater: closed pullover or open button-front cardigan. */
+export type SweaterFrontStyle = 'pullover' | 'cardigan';
+export type SweaterNeckline = 'crew' | 'v-neck';
+/** Edge finish for the sweater bottom hem and sleeve cuffs. "rolled" uses curling stockinette instead of ribbing. */
+export type SweaterEdgeFinish = 'ribbed' | 'rolled';
 export type GarmentSleeveStyle = 'sleeves' | 'sleeveless';
 export type GarmentPanel = 'body' | 'sleeves';
 export type GarmentPart = 'hem' | 'cuff' | 'neck';
@@ -158,6 +165,17 @@ export interface ResolvedCardiganButtons {
   buttonCount: number;
 }
 
+export interface SweaterOptions {
+  construction: SweaterConstruction;
+  frontStyle: SweaterFrontStyle;
+  neckline: SweaterNeckline;
+  hemFinish: SweaterEdgeFinish;
+  cuffFinish: SweaterEdgeFinish;
+  showSeamGuides: boolean;
+  neckWidthRatio: number;
+  armholeDropRatio: number;
+}
+
 export interface GarmentLayoutState {
   garment: GarmentType;
   baseYarnHex: string;
@@ -173,9 +191,9 @@ export interface GarmentLayoutState {
   };
   rib: {
     type: RibType;
-    /** Primary/bottom rib rows (hem, brim, cuff or custom rib). */
+    /** Primary/bottom rib rows (or rolled bottom-edge depth when sweater.hemFinish is "rolled"). */
     rows: number;
-    /** Sweater/cardigan sleeve cuff rib rows. */
+    /** Sweater/cardigan sleeve cuff rib rows (or rolled cuff depth when sweater.cuffFinish is "rolled"). */
     cuffRows: number;
     /** Sweater/cardigan neckband rib rows. */
     neckRows: number;
@@ -184,18 +202,7 @@ export interface GarmentLayoutState {
     crownWedges: number;
     showCrownZone: boolean;
   };
-  sweater: {
-    construction: SweaterConstruction;
-    showSeamGuides: boolean;
-    neckWidthRatio: number;
-    armholeDropRatio: number;
-  };
-  cardigan: {
-    construction: CardiganConstruction;
-    showSeamGuides: boolean;
-    neckWidthRatio: number;
-    armholeDropRatio: number;
-  };
+  sweater: SweaterOptions;
   /** Sweater/cardigan sleeve option: knitted sleeves or sleeveless vest finish. */
   sleeveStyle: GarmentSleeveStyle;
   /** Optional sweater/cardigan sleeve panel dimensions. null = derive from targetSize. */
@@ -237,6 +244,8 @@ export interface GarmentSummary {
   id: string;
   title: string;
   garment: GarmentType;
+  /** Present for sweaters: "cardigan" is an open button-front sweater, not a separate garment type. */
+  frontStyle: SweaterFrontStyle | null;
   baseYarnHex: string;
   widthCm: number;
   heightCm: number;
@@ -246,13 +255,15 @@ export interface GarmentSummary {
   updatedAt: string;
 }
 
-const VALID_GARMENTS: GarmentType[] = ['beanie', 'sweater', 'cardigan', 'mittens', 'free'];
+const VALID_GARMENTS: GarmentType[] = ['beanie', 'sweater', 'mittens', 'free'];
 
 const VALID_YARN_STYLES: GarmentYarnStyle[] = ['merino', 'chunky', 'mohair'];
 const VALID_ZONES: GarmentPresetZone[] = ['custom', 'center', 'yoke', 'hem', 'band', 'pocket'];
 const VALID_RIBS: RibType[] = ['1x1', '2x2', '3x2'];
 const VALID_CONSTRUCTIONS: SweaterConstruction[] = ['drop', 'raglan', 'set-in', 'yoke'];
-const VALID_CARDIGAN_CONSTRUCTIONS: CardiganConstruction[] = ['drop', 'v-neck', 'raglan', 'yoke'];
+const VALID_FRONT_STYLES: SweaterFrontStyle[] = ['pullover', 'cardigan'];
+const VALID_NECKLINES: SweaterNeckline[] = ['crew', 'v-neck'];
+const VALID_EDGE_FINISHES: SweaterEdgeFinish[] = ['ribbed', 'rolled'];
 const VALID_SLEEVE_STYLES: GarmentSleeveStyle[] = ['sleeves', 'sleeveless'];
 
 export const DEFAULT_GARMENT_GAUGE: GaugeSpec = {
@@ -312,16 +323,74 @@ function normalizeBaseYarnSwatches(value: unknown): BaseYarnSwatch[] {
   return clean.length > 0 ? clean : DEFAULT_BASE_YARN_SWATCHES.map((s) => ({ ...s }));
 }
 
+/**
+ * Upgrade legacy layouts where `garment: "cardigan"` and a parallel `cardigan`
+ * options block were stored. The canonical model keeps one sweater garment and
+ * expresses a cardigan as `sweater.frontStyle: "cardigan"`.
+ *
+ * Invalid values are preserved so strict schema validation can still report them.
+ */
+export function upgradeLegacyGarmentLayoutInput(input: unknown): unknown {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return input;
+  const raw = input as Record<string, unknown>;
+  const isLegacyCardigan = raw.garment === 'cardigan';
+  const sweaterRaw =
+    raw.sweater && typeof raw.sweater === 'object' && !Array.isArray(raw.sweater)
+      ? (raw.sweater as Record<string, unknown>)
+      : {};
+  const cardiganRaw =
+    raw.cardigan && typeof raw.cardigan === 'object' && !Array.isArray(raw.cardigan)
+      ? (raw.cardigan as Record<string, unknown>)
+      : {};
+  const useCardiganBlock = isLegacyCardigan && Object.keys(cardiganRaw).length > 0;
+  const activeRaw = useCardiganBlock ? cardiganRaw : sweaterRaw;
+
+  const out: Record<string, unknown> = { ...raw };
+  if (isLegacyCardigan) out.garment = 'sweater';
+
+  const sweater: Record<string, unknown> = { ...activeRaw };
+  if (sweaterRaw.frontStyle !== undefined) {
+    sweater.frontStyle = sweaterRaw.frontStyle;
+  } else if (isLegacyCardigan) {
+    sweater.frontStyle = 'cardigan';
+  }
+  if (sweaterRaw.neckline !== undefined) {
+    sweater.neckline = sweaterRaw.neckline;
+  } else if (isLegacyCardigan && activeRaw.construction === 'v-neck') {
+    sweater.neckline = 'v-neck';
+  }
+  if (activeRaw.construction === 'v-neck') {
+    sweater.construction = 'drop';
+  } else if (useCardiganBlock && activeRaw.construction !== undefined) {
+    sweater.construction = activeRaw.construction;
+  }
+
+  out.sweater = sweater;
+  delete out.cardigan;
+  return out;
+}
+
 export function defaultGarmentLayout(opts?: {
-  garment?: GarmentType;
+  garment?: GarmentTypeInput;
+  frontStyle?: SweaterFrontStyle;
+  neckline?: SweaterNeckline;
   gauge?: GaugeSpec | null;
 }): GarmentLayoutState {
-  const garment: GarmentType = normalizeGarmentType(opts?.garment);
+  const legacyCardigan = opts?.garment === 'cardigan';
+  const garment: GarmentType = legacyCardigan ? 'sweater' : normalizeGarmentType(opts?.garment);
+  const frontStyle: SweaterFrontStyle = legacyCardigan
+    ? 'cardigan'
+    : (VALID_FRONT_STYLES as string[]).includes(String(opts?.frontStyle))
+      ? (opts!.frontStyle as SweaterFrontStyle)
+      : 'pullover';
+  const neckline: SweaterNeckline = (VALID_NECKLINES as string[]).includes(String(opts?.neckline))
+    ? (opts!.neckline as SweaterNeckline)
+    : 'crew';
   const gauge = opts?.gauge ? (normalizeGauge(opts.gauge) ?? DEFAULT_GARMENT_GAUGE) : DEFAULT_GARMENT_GAUGE;
   const targetSize =
     garment === 'beanie'
       ? { widthCm: 54, heightCm: 22 }
-      : garment === 'sweater' || garment === 'cardigan'
+      : garment === 'sweater'
         ? { widthCm: 52, heightCm: 62 }
         : garment === 'mittens'
           ? { widthCm: 21, heightCm: 21 }
@@ -329,7 +398,7 @@ export function defaultGarmentLayout(opts?: {
   const rib =
     garment === 'beanie'
       ? { type: '2x2' as const, rows: 10, cuffRows: 0, neckRows: 0 }
-      : garment === 'sweater' || garment === 'cardigan'
+      : garment === 'sweater'
         ? { type: '1x1' as const, rows: 12, cuffRows: 10, neckRows: 4 }
         : garment === 'mittens'
           ? { type: '1x1' as const, rows: 8, cuffRows: 8, neckRows: 0 }
@@ -343,8 +412,16 @@ export function defaultGarmentLayout(opts?: {
     gridOverrides: { cols: null, rows: null },
     rib,
     beanie: { crownWedges: 8, showCrownZone: true },
-    sweater: { construction: 'drop', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
-    cardigan: { construction: 'drop', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
+    sweater: {
+      construction: 'drop',
+      frontStyle,
+      neckline,
+      hemFinish: 'ribbed',
+      cuffFinish: 'ribbed',
+      showSeamGuides: true,
+      neckWidthRatio: 0.34,
+      armholeDropRatio: 0.34,
+    },
     sleeveStyle: 'sleeves',
     sleeveSize: { lengthCm: null, widthCm: null },
     measurements: { ...EMPTY_GARMENT_MEASUREMENTS },
@@ -359,6 +436,27 @@ export function defaultGarmentLayout(opts?: {
     motifs: [],
     selectedMotifId: null,
   };
+}
+
+/** True when a sweater is an open button-front cardigan. */
+export function isCardiganLayout(layout: Pick<GarmentLayoutState, 'garment' | 'sweater'>): boolean {
+  return layout.garment === 'sweater' && layout.sweater.frontStyle === 'cardigan';
+}
+
+/** User-facing garment label; cardigans are open-front sweaters rather than a separate garment type. */
+export function garmentDisplayName(layout: Pick<GarmentLayoutState, 'garment' | 'sweater'>): string {
+  if (layout.garment === 'sweater') return isCardiganLayout(layout) ? 'Cardigan' : 'Sweater';
+  if (layout.garment === 'beanie') return 'Beanie';
+  if (layout.garment === 'mittens') return 'Mittens';
+  return 'Free size';
+}
+
+/** User-facing garment label from a normalized garment type and optional front style. */
+export function garmentTypeLabel(garment: GarmentType, frontStyle?: SweaterFrontStyle | null): string {
+  if (garment === 'sweater') return frontStyle === 'cardigan' ? 'Cardigan' : 'Sweater';
+  if (garment === 'beanie') return 'Beanie';
+  if (garment === 'mittens') return 'Mittens';
+  return 'Free size';
 }
 
 /** Resolve sweater/cardigan sleeve dimensions in cm, deriving defaults from body target size. */
@@ -445,7 +543,7 @@ export function resolveGarmentMeasurements(layout: GarmentLayoutState): Resolved
   const width = layout.targetSize.widthCm;
   const height = layout.targetSize.heightCm;
   const bodyWidth = layout.wrapX ? width / 2 : width;
-  const top = layout.garment === 'cardigan' ? layout.cardigan : layout.sweater;
+  const top = layout.sweater;
   const construction = top.construction;
   const neckSizeAuto = clampCm(Math.max(6, bodyWidth * top.neckWidthRatio));
   const shoulderFactor =
@@ -458,7 +556,7 @@ export function resolveGarmentMeasurements(layout: GarmentLayoutState): Resolved
     layout.sleeveStyle === 'sleeveless' ? 0 : clampCm(Math.max(0, layout.rib.cuffRows * metrics.rowHeightCm));
   const armholeAuto = clampCm(Math.max(8, height * top.armholeDropRatio));
   const frontDropAuto = clampCm(
-    Math.max(2, construction === 'v-neck' ? height * 0.26 : height * 0.11),
+    Math.max(2, top.neckline === 'v-neck' ? height * 0.26 : height * 0.11),
   );
   const backDropAuto = clampCm(Math.max(1.5, height * 0.045));
   const shoulderDropAuto = clampCm(
@@ -519,7 +617,7 @@ export function resolveCardiganButtons(layout: GarmentLayoutState): ResolvedCard
 }
 
 export interface ResolvedSweaterSeamMetrics {
-  construction: SweaterConstruction | CardiganConstruction;
+  construction: SweaterConstruction;
   neckLeftCol: number;
   neckRightCol: number;
   neckDepthRows: number;
@@ -542,7 +640,7 @@ export function resolveSweaterSeamMetrics(
   rows: number,
 ): ResolvedSweaterSeamMetrics {
   const metrics = gaugeMetrics(layout.gauge);
-  const top = layout.garment === 'cardigan' ? layout.cardigan : layout.sweater;
+  const top = layout.sweater;
   const construction = top.construction ?? 'drop';
   const m = resolveGarmentMeasurements(layout);
   const neckCols = Math.max(2, Math.min(cols * 0.8, m.neckSizeCm * metrics.stitchesPerCm));
@@ -675,7 +773,7 @@ export function normalizeGarmentLayout(input: unknown): GarmentLayoutState {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new ChartError('garment layout must be an object.');
   }
-  const raw = input as Record<string, unknown>;
+  const raw = upgradeLegacyGarmentLayoutInput(input) as Record<string, unknown>;
   const garment: GarmentType = normalizeGarmentType(raw.garment);
   const base = defaultGarmentLayout({ garment });
 
@@ -722,24 +820,27 @@ export function normalizeGarmentLayout(input: unknown): GarmentLayoutState {
   const construction: SweaterConstruction = (VALID_CONSTRUCTIONS as string[]).includes(String(sweaterRaw.construction))
     ? (sweaterRaw.construction as SweaterConstruction)
     : base.sweater.construction;
-  const sweater = {
+  const frontStyle: SweaterFrontStyle = (VALID_FRONT_STYLES as string[]).includes(String(sweaterRaw.frontStyle))
+    ? (sweaterRaw.frontStyle as SweaterFrontStyle)
+    : base.sweater.frontStyle;
+  const neckline: SweaterNeckline = (VALID_NECKLINES as string[]).includes(String(sweaterRaw.neckline))
+    ? (sweaterRaw.neckline as SweaterNeckline)
+    : base.sweater.neckline;
+  const hemFinish: SweaterEdgeFinish = (VALID_EDGE_FINISHES as string[]).includes(String(sweaterRaw.hemFinish))
+    ? (sweaterRaw.hemFinish as SweaterEdgeFinish)
+    : base.sweater.hemFinish;
+  const cuffFinish: SweaterEdgeFinish = (VALID_EDGE_FINISHES as string[]).includes(String(sweaterRaw.cuffFinish))
+    ? (sweaterRaw.cuffFinish as SweaterEdgeFinish)
+    : base.sweater.cuffFinish;
+  const sweater: SweaterOptions = {
     construction,
+    frontStyle,
+    neckline,
+    hemFinish,
+    cuffFinish,
     showSeamGuides: sweaterRaw.showSeamGuides !== false,
     neckWidthRatio: Math.round(clampNumber(sweaterRaw.neckWidthRatio, base.sweater.neckWidthRatio, 0.15, 0.6) * 100) / 100,
     armholeDropRatio: Math.round(clampNumber(sweaterRaw.armholeDropRatio, base.sweater.armholeDropRatio, 0.15, 0.55) * 100) / 100,
-  };
-
-  const cardiganRaw = (raw.cardigan && typeof raw.cardigan === 'object' ? raw.cardigan : {}) as Record<string, unknown>;
-  const cardiganConstruction: CardiganConstruction = (VALID_CARDIGAN_CONSTRUCTIONS as string[]).includes(
-    String(cardiganRaw.construction),
-  )
-    ? (cardiganRaw.construction as CardiganConstruction)
-    : base.cardigan.construction;
-  const cardigan = {
-    construction: cardiganConstruction,
-    showSeamGuides: cardiganRaw.showSeamGuides !== false,
-    neckWidthRatio: Math.round(clampNumber(cardiganRaw.neckWidthRatio, base.cardigan.neckWidthRatio, 0.15, 0.6) * 100) / 100,
-    armholeDropRatio: Math.round(clampNumber(cardiganRaw.armholeDropRatio, base.cardigan.armholeDropRatio, 0.15, 0.55) * 100) / 100,
   };
 
   const sleeveStyle: GarmentSleeveStyle = (VALID_SLEEVE_STYLES as string[]).includes(String(raw.sleeveStyle))
@@ -785,7 +886,6 @@ export function normalizeGarmentLayout(input: unknown): GarmentLayoutState {
     rib,
     beanie,
     sweater,
-    cardigan,
     sleeveStyle,
     sleeveSize,
     measurements,

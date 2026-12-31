@@ -12,7 +12,7 @@ This page documents every feature added in the recent editor, palette, layering,
 | **Editor toolbar & View menu** | Decluttered header clusters, grouped left tool rail with zoom `%` Fit readout, `SlidersHorizontal` View options menu, and a mobile `More` menu. |
 | **Canvas context menu** | Right-click any cell or active selection for viewport-clamped, shortcut-annotated actions. |
 | **Selection → new layer** | **Move** or **Copy** selected stitches straight onto a new layer from the selection bar, right-click menu, or Layers panel. |
-| **Palette & color cleanup** | Inline edit popover (name, hex, symbol), Replace / Merge & drop, Swap across all layers, Merge near-duplicate shades, and one-click Remove unused colors. |
+| **Palette & color cleanup** | Inline edit popover (name, hex, symbol), Replace / Merge & drop, Swap across all layers or inside the active selection, Merge near-duplicate shades, and one-click Remove unused colors. |
 | **Layer management** | Inline rename, up/down reordering, per-layer stitch counts, **layer groups**, **Merge down**, **Flatten all / visible** layers, and canvas highlighting for the selected layer or group. |
 | **Mirror symmetry drawing** | Live L↔R, T↕B, and 4-way symmetry across Draw, Erase, Fill, Line, and Rectangle with dashed center axes and ghost previews. |
 | **Row & column guide** | Subtle hover crosshair band and highlighted gutter row/column numbers (toggleable in View options). |
@@ -74,6 +74,21 @@ Available on tablet and desktop (`sm` and up), sized compactly so it fits comfor
 
 ---
 
+### Fill tool (`G`)
+
+Activate **Fill area** (`G`) to flood-fill with the active color. A hover preview shows the exact region that will change before you click, and the options strip above the canvas controls:
+
+| Option | Behavior |
+| --- | --- |
+| **Visible / Active layer** | **Visible** (default) reads boundaries from all visible layers and writes the filled region to the active layer — ideal for coloring inside line art. **Active layer** limits both reads and writes to the active layer. |
+| **Connected / All matching** | **Connected** fills one 4/8-connected region. **All matching** recolors every matching cell in the chart (or selection), ignoring connectivity. |
+| **4-way / 8-way** | 4-way blocks diagonal leaks; 8-way crosses diagonal gaps. |
+| **Tolerance** | 0 matches the exact palette color only; higher values also match perceptually similar palette shades (same CIELAB distance scale as the wand). |
+
+An active rectangular or wand selection clips the fill, **Esc** clears it, and repeated fills or clicks already matching the active color show an info notice instead of silently doing nothing. The right-click **Fill area with…** action uses the same planner, including mirror symmetry and selection clipping.
+
+---
+
 ## 5. Right-click canvas context menu
 
 Right-click anywhere on the canvas to open a viewport-clamped floating menu with shortcut hints, section headers, and click-away / `Esc` / scroll / resize dismissal.
@@ -82,7 +97,7 @@ Right-click anywhere on the canvas to open a viewport-clamped floating menu with
 - **Layers:** Move to new layer, Copy to new layer
 - **Clipboard:** Copy (`⌘C`), Cut (`⌘X`), Duplicate (`⌘D`), Paste (`⌘V`), Paste to new layer
 - **Transforms:** Mirror horizontally (`H`), Mirror vertically (`V`), Rotate left / Rotate right (when square/rotatable)
-- **Region actions:** Fill with active color, Outline border with active color, Repeat & tile…, Select matching patterns, Crop chart to selection
+- **Region actions:** Fill with active color (`F`), Outline border with active color, Repeat & tile…, Select matching patterns, Crop chart to selection
 - **Cleanup:** Delete selection / row(s) / column(s) (`⌫`), Deselect (`Esc`)
 
 ### When a pixel-set / magic-wand selection is active
@@ -90,7 +105,7 @@ Right-click anywhere on the canvas to open a viewport-clamped floating menu with
 - **Clipboard:** Copy (`⌘C`), Cut (`⌘X`), Duplicate (`⌘D`), Paste (`⌘V`), Paste to new layer
 - **Wand refinement:** Exact color only / Add similar colors (for color/similar selections)
 - **Transforms:** Mirror horizontally (`H`), Mirror vertically (`V`), Rotate left / Rotate right (non-pattern selections)
-- **Region actions:** Fill with active color, Crop chart to cells
+- **Region actions:** Fill with active color (`F`), Crop chart to cells
 - **Cleanup:** Delete selected cells (`⌫`), Deselect (`Esc`)
 
 ### When no selection is active (right-click a cell)
@@ -138,6 +153,7 @@ Click the **active swatch** again (or click any swatch's pencil button) to open 
 | **Replace** | Recolors all stitches of this color into a chosen target color across **all layers**, while keeping the swatch. |
 | **Merge & drop** | Recolors all stitches into the target color across **all layers** and removes the source swatch in one undoable batch. |
 | **Swap stitches** | Exchanges stitch assignments between two colors across **all layers**. |
+| **Swap in selection** | Exchanges the two colors only inside the active rectangular or pixel-set selection on the active layer, leaving the rest of the chart unchanged. |
 | **Remove color** | Deletes the swatch and reports the exact number of cleared stitches (always preserves at least 1 palette color). |
 
 ### Sticky palette footer tools

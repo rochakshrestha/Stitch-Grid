@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { Download, Shirt, SlidersHorizontal, X } from 'lucide-react';
-import type { ChartRecord } from '@stitchgrid/core';
+import type { ChartRecord, SweaterFrontStyle } from '@stitchgrid/core';
 import { cn } from '@/lib/utils';
 import { useKnitPreviewOptions } from '@/lib/knitOptions';
 import { KNIT_PLACEMENT_OPTIONS, YARN_STYLE_LABELS, YARN_SWATCHES, type YarnStyle } from '@/lib/knitTile';
@@ -10,7 +10,9 @@ import { GARMENT_OPTIONS, type Garment } from './KnitwearSvg';
 interface TabletPreviewWorkspaceProps {
   doc: ChartRecord;
   garment: Garment;
+  sweaterFront: SweaterFrontStyle;
   onGarmentChange: (g: Garment) => void;
+  onSweaterFrontChange: (front: SweaterFrontStyle) => void;
 }
 
 /**
@@ -18,7 +20,13 @@ interface TabletPreviewWorkspaceProps {
  * mode switcher pattern: knitwear stage fills the body, garment dock floats at the bottom,
  * and preview options expand inline over the stage instead of opening a modal.
  */
-export function TabletPreviewWorkspace({ doc, garment, onGarmentChange }: TabletPreviewWorkspaceProps) {
+export function TabletPreviewWorkspace({
+  doc,
+  garment,
+  sweaterFront,
+  onGarmentChange,
+  onSweaterFrontChange,
+}: TabletPreviewWorkspaceProps) {
   const [opts, updateOpts] = useKnitPreviewOptions();
   const [optionsOpen, setOptionsOpen] = useState(false);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -34,7 +42,7 @@ export function TabletPreviewWorkspace({ doc, garment, onGarmentChange }: Tablet
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${slug}-${garment}-${opts.yarnStyle}-knit-preview.svg`;
+    a.download = `${slug}-${garment === 'sweater' && sweaterFront === 'cardigan' ? 'cardigan' : garment}-${opts.yarnStyle}-knit-preview.svg`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -49,6 +57,7 @@ export function TabletPreviewWorkspace({ doc, garment, onGarmentChange }: Tablet
             svgRef={svgRef}
             doc={doc}
             garment={garment}
+            frontStyle={sweaterFront}
             quality="modal"
             yarnStyle={opts.yarnStyle}
             baseYarn={opts.baseYarn}
@@ -163,6 +172,27 @@ export function TabletPreviewWorkspace({ doc, garment, onGarmentChange }: Tablet
               </button>
             ))}
           </div>
+          {garment === 'sweater' && (
+            <>
+              <span className="mx-1 hidden h-6 w-px shrink-0 bg-line sm:block" aria-hidden="true" />
+              <div className="flex items-center gap-0.5" role="group" aria-label="Sweater front style">
+                {(['pullover', 'cardigan'] as SweaterFrontStyle[]).map((front) => (
+                  <button
+                    key={front}
+                    type="button"
+                    onClick={() => onSweaterFrontChange(front)}
+                    aria-pressed={sweaterFront === front}
+                    className={cn(
+                      'h-11 shrink-0 touch-manipulation rounded-xl px-3 text-xs font-semibold transition active:scale-[0.98] cursor-pointer',
+                      sweaterFront === front ? 'bg-teal text-white shadow-[0_2px_0_#164f4a]' : 'text-ink-soft hover:bg-paper hover:text-ink',
+                    )}
+                  >
+                    {front === 'pullover' ? 'Pullover' : 'Cardigan'}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
           <span className="mx-1 hidden h-6 w-px shrink-0 bg-line sm:block" aria-hidden="true" />
           <button
             type="button"

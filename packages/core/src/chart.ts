@@ -1,5 +1,6 @@
 import { CRAFTS, CRAFT_IDS, SYMBOL_POOL, getDefaultPalette, isCraftId } from './presets.ts';
 import { normalizeGauge } from './gauge.ts';
+import { computeFillCells, type FloodFillConnectivity, type FloodFillMode } from './fill.ts';
 import { ChartError, LIMITS } from './types.ts';
 import type { ChartDoc, ChartLayer, ChartLayerGroup, CraftId, GaugeSpec, PaletteColor, PatternSettings, StitchSpec } from './types.ts';
 
@@ -521,11 +522,31 @@ type LayerTarget = {
   allLayers?: boolean;
 };
 
+/** Optional mask limiting a fill to a rectangle or a list of 1-based "row,col" cell keys. */
+export type FillClip =
+  | { row1: number; col1: number; row2: number; col2: number }
+  | { cells: string[] };
+
 export type ChartOp =
   | ({ type: 'set'; cells: Array<[number, number, string | null]> } & LayerTarget)
   | ({ type: 'clear'; row1: number; col1: number; row2: number; col2: number } & LayerTarget)
   | ({ type: 'rect'; row1: number; col1: number; row2: number; col2: number; color: string; outline?: boolean } & LayerTarget)
-  | ({ type: 'fill'; row: number; col: number; color: string } & LayerTarget)
+  | ({
+      type: 'fill';
+      row: number;
+      col: number;
+      color: string;
+      /** Match 4-connected cells (default) or every matching cell in the clip. */
+      mode?: FloodFillMode;
+      /** Neighbour connectivity for connected fills (default 4). */
+      connectivity?: FloodFillConnectivity;
+      /** Use the visible composite as the fill boundary while writing the result to the target layer. */
+      sampleAllLayers?: boolean;
+      /** Extra palette color ids/references treated as matching the start color (similar-color fill). */
+      matchColors?: string[];
+      /** Restrict which cells can be filled (selection clipping). */
+      clip?: FillClip;
+    } & LayerTarget)
   | ({ type: 'line'; row1: number; col1: number; row2: number; col2: number; color: string } & LayerTarget)
   | ({ type: 'stamp'; row: number; col: number; pattern: string[]; mapping?: Record<string, string | null> } & LayerTarget)
   | ({ type: 'replaceColor'; from: string; to: string | null } & LayerTarget)
@@ -565,6 +586,7 @@ export type ChartOp =
   | { type: 'paletteAdd'; color: PaletteInputColor }
   | { type: 'paletteUpdate'; id: string; name?: string; hex?: string; symbol?: string; stitch?: StitchSpec | null }
   | { type: 'paletteRemove'; id: string }
+  | { type: 'paletteReorder'; id: string; toIndex: number }
   | { type: 'layerAdd'; id?: string; name?: string; groupId?: string | null }
   | { type: 'layerDuplicate'; id?: string; name?: string }
   | { type: 'layerRename'; id?: string; name: string }
@@ -714,6 +736,83 @@ function makeLayersContiguous(work: Work, layerIds: Set<string>) {
   work.layers = rest;
 }
 
+function fillClipPredicate(work: Work, clip: unknown): ((row: number, col: number) => boolean) | undefined {
+  if (clip === undefined || clip === null) return undefined;
+  if (typeof clip !== 'object' || Array.isArray(clip)) {
+    throw new ChartError('fill: "clip" must be a rectangle or { cells: ["row,col", ...] }.');
+  }
+  const raw = clip as Record<string, unknown>;
+  if (Array.isArray(raw.cells)) {
+    const keys = new Set<string>();
+    for (const entry of raw.cells) {
+      if (typeof entry !== 'string') throw new ChartError('fill: clip.cells must be an array of "row,col" strings.');
+      const parts = entry.split(',');
+      const row = Number(parts[0]);
+      const col = Number(parts[1]);
+      if (parts.length !== 2 || !Number.isInteger(row) || !Number.isInteger(col)) {
+        throw new ChartError(`fill: invalid clip cell "${entry}" (expected "row,col").`);
+      }
+      keys.add(`${row},${col}`);
+    }
+    return (row, col) => keys.has(`${row + 1},${col + 1}`);
+  }
+  const row1 = intOrThrow(raw.row1, 'fill clip row1');
+  const col1 = intOrThrow(raw.col1, 'fill clip col1');
+  const row2 = intOrThrow(raw.row2, 'fill clip row2');
+  const col2 = intOrThrow(raw.col2, 'fill clip col2');
+  const r1 = Math.min(row1, row2);
+  const r2 = Math.max(row1, row2);
+  const c1 = Math.min(col1, col2);
+  const c2 = Math.max(col1, col2);
+  return (row, col) => row + 1 >= r1 && row + 1 <= r2 && col + 1 >= c1 && col + 1 <= c2;
+}
+
+function applyFillToLayer(
+  work: Work,
+  op: Extract<ChartOp, { type: 'fill' }>,
+  targetCells: number[][],
+  sourceCells: number[][],
+): void {
+  const row = intOrThrow(op.row, 'row');
+  const col = intOrThrow(op.col, 'col');
+  assertCell(work.doc, row, col);
+  const idx = resolveColorIndex(work.palette, op.color);
+  const connectivity = op.connectivity ?? 4;
+  if (connectivity !== 4 && connectivity !== 8) {
+    throw new ChartError('fill: "connectivity" must be 4 or 8.');
+  }
+  const mode = op.mode ?? 'connected';
+  if (mode !== 'connected' && mode !== 'all') {
+    throw new ChartError('fill: "mode" must be "connected" or "all".');
+  }
+  const within = fillClipPredicate(work, op.clip);
+  const startValue = sourceCells[row - 1]?.[col - 1] ?? -1;
+  if (startValue === idx) return;
+
+  const matchIdx = new Set<number>();
+  if (startValue >= 0) matchIdx.add(startValue);
+  if (op.matchColors !== undefined) {
+    if (!Array.isArray(op.matchColors)) {
+      throw new ChartError('fill: "matchColors" must be an array of palette color ids.');
+    }
+    for (const ref of op.matchColors) {
+      if (typeof ref !== 'string') throw new ChartError('fill: matchColors entries must be color id strings.');
+      matchIdx.add(resolveColorIndex(work.palette, ref));
+    }
+  }
+  const matches =
+    startValue < 0
+      ? (value: number) => value < 0
+      : (value: number) => matchIdx.has(value);
+  const region = computeFillCells(sourceCells, row - 1, col - 1, {
+    connectivity,
+    mode,
+    matches,
+    ...(within ? { within } : {}),
+  });
+  for (const [r, c] of region) targetCells[r]![c] = idx;
+}
+
 function applyOne(work: Work, op: ChartOp, opIndex: number): void {
   if (!op || typeof op !== 'object' || typeof (op as { type?: unknown }).type !== 'string') {
     throw new ChartError(`Op #${opIndex + 1} must be an object with a "type" field.`);
@@ -725,6 +824,14 @@ function applyOne(work: Work, op: ChartOp, opIndex: number): void {
       work.cells = layer.cells;
       applyOneRaw(work, op, opIndex);
       layer.cells = work.cells;
+    }
+    return;
+  }
+  if (op.type === 'fill') {
+    const targets = resolveEditTargets(work, op);
+    const composite = op.sampleAllLayers ? flattenLayers(work.layers, work.doc.width, work.doc.height) : null;
+    for (const layer of targets) {
+      applyFillToLayer(work, op, layer.cells, composite ?? layer.cells);
     }
     return;
   }
@@ -787,23 +894,6 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
           if (op.outline && r !== r1 && r !== r2 && c !== c1 && c !== c2) continue;
           work.cells[r - 1]![c - 1] = idx;
         }
-      }
-      return;
-    }
-    case 'fill': {
-      const row = intOrThrow(op.row, 'row');
-      const col = intOrThrow(op.col, 'col');
-      assertCell(work.doc, row, col);
-      const idx = resolveColorIndex(work.palette, op.color);
-      const target = work.cells[row - 1]![col - 1];
-      if (target === idx) return;
-      const stack: Array<[number, number]> = [[row - 1, col - 1]];
-      while (stack.length) {
-        const [r, c] = stack.pop()!;
-        if (r < 0 || r >= height || c < 0 || c >= width) continue;
-        if (work.cells[r]![c] !== target) continue;
-        work.cells[r]![c] = idx;
-        stack.push([r + 1, c], [r - 1, c], [r, c + 1], [r, c - 1]);
       }
       return;
     }
@@ -1234,6 +1324,43 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
       }
       return;
     }
+    case 'paletteReorder': {
+      const from = resolveColorIndex(work.palette, op.id ?? '');
+      const to = intOrThrow(op.toIndex, 'toIndex');
+      if (to < 0 || to >= work.palette.length) {
+        throw new ChartError(`paletteReorder: toIndex must be between 0 and ${work.palette.length - 1}.`);
+      }
+      if (from === to) return;
+      const oldIds = work.palette.map((c) => c.id);
+      const [moved] = work.palette.splice(from, 1);
+      work.palette.splice(to, 0, moved!);
+      // Cell values are palette indices, so remap every layer to follow the moved swatch.
+      const idToNew = new Map(work.palette.map((c, i) => [c.id, i]));
+      for (const layer of work.layers) {
+        for (let r = 0; r < height; r++) {
+          for (let c = 0; c < width; c++) {
+            const v = layer.cells[r]![c]!;
+            if (v >= 0 && v < oldIds.length) {
+              const id = oldIds[v]!;
+              const mapped = idToNew.get(id);
+              if (mapped !== undefined) layer.cells[r]![c] = mapped;
+            }
+          }
+        }
+      }
+      // Keep the active doc cells in sync until applyOps flattens layers.
+      for (let r = 0; r < height; r++) {
+        for (let c = 0; c < width; c++) {
+          const v = work.cells[r]![c]!;
+          if (v >= 0 && v < oldIds.length) {
+            const id = oldIds[v]!;
+            const mapped = idToNew.get(id);
+            if (mapped !== undefined) work.cells[r]![c] = mapped;
+          }
+        }
+      }
+      return;
+    }
     case 'layerAdd': {
       if (work.layers.length >= LIMITS.maxLayers) {
         throw new ChartError(`layerAdd: a chart can have at most ${LIMITS.maxLayers} layers.`);
@@ -1393,7 +1520,7 @@ function applyOneRaw(work: Work, op: ChartOp, opIndex: number): void {
     default: {
       const t = (op as { type: string }).type;
       throw new ChartError(
-        `Unknown op type "${t}". Supported ops: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, tileRegion, scaleRegion, resize, paletteAdd, paletteUpdate, paletteRemove, layerAdd, layerDuplicate, layerRename, layerUpdate, layerRemove, layerReorder, layerActivate, layerGroupCreate, layerGroupRename, layerGroupRemove, layerGroupAssign, layerGroupUnassign.`,
+        `Unknown op type "${t}". Supported ops: set, clear, rect, fill, line, stamp, replaceColor, swapColors, shift, flip, moveRegion, flipRegion, rotateRegion, tileRegion, scaleRegion, resize, paletteAdd, paletteUpdate, paletteRemove, paletteReorder, layerAdd, layerDuplicate, layerRename, layerUpdate, layerRemove, layerReorder, layerActivate, layerGroupCreate, layerGroupRename, layerGroupRemove, layerGroupAssign, layerGroupUnassign.`,
       );
     }
   }

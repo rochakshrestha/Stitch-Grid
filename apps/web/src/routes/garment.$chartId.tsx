@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, createFileRoute } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
-import type { GarmentLayoutState } from '@stitchgrid/core';
+import { garmentDisplayName, type GarmentLayoutState } from '@stitchgrid/core';
 import { api } from '@/lib/api';
 import { seedInitialGarmentLayout } from '@/lib/garmentStudio';
 import { GarmentStudioWorkspace } from '@/components/garment/GarmentStudioWorkspace';
@@ -70,6 +70,17 @@ function GarmentStudioChartPage() {
       base.garment !== legacyMeta.garmentMode
     ) {
       initial = { ...initial, garment: legacyMeta.garmentMode };
+      migrated = true;
+    } else if (
+      legacyMeta.garmentMode === 'sweater' &&
+      legacyMeta.frontStyle === 'cardigan' &&
+      (base.garment !== 'sweater' || base.sweater.frontStyle !== 'cardigan')
+    ) {
+      initial = {
+        ...initial,
+        garment: 'sweater',
+        sweater: { ...initial.sweater, frontStyle: 'cardigan' },
+      };
       migrated = true;
     }
     if (base.swatchWeightG === null && legacyMeta.swatchWeightG !== null) {
@@ -147,7 +158,7 @@ function GarmentStudioChartPage() {
       onSaveAsProject={async (currentLayout) =>
         api.createGarment({
           fromChartId: chartId,
-          title: `${primaryDoc.title} (${currentLayout.garment})`,
+          title: `${primaryDoc.title} (${garmentDisplayName(currentLayout).toLowerCase()})`,
           state: currentLayout,
         })
       }

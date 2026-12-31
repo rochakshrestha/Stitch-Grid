@@ -1,12 +1,15 @@
 import { finalizePalette, normalizeHex } from './chart.ts';
 import {
+  ciede2000Distance,
   consolidateGradientBuckets,
   gradientLabDistSq,
   labDistSq,
   packBucketEdge,
   rgbToLab,
+  rgbToLab65,
   type Lab,
 } from './clarity-color.ts';
+import type { Lab65 } from 'culori';
 import { ChartError, LIMITS } from './types.ts';
 import type { PaletteColor } from './types.ts';
 import { detectPartsFromGridBands } from './graph-grid.ts';
@@ -926,11 +929,13 @@ function detectColorClusters(
 interface PaletteMatcher {
   paletteRgb: Rgb[];
   paletteLab: Lab[];
+  paletteLab65: Lab65[];
   lut: Int16Array | null;
 }
 
 function createPaletteMatcher(paletteRgb: Rgb[]): PaletteMatcher {
   const paletteLab = paletteRgb.map(([r, g, b]) => rgbToLab(r, g, b));
+  const paletteLab65 = paletteRgb.map(([r, g, b]) => rgbToLab65(r, g, b));
   let minRgbDistSq = Infinity;
   for (let i = 0; i < paletteRgb.length; i++) {
     for (let j = i + 1; j < paletteRgb.length; j++) {
@@ -946,7 +951,7 @@ function createPaletteMatcher(paletteRgb: Rgb[]): PaletteMatcher {
     }
   }
   const lut = paletteRgb.length > 0 && minRgbDistSq > 256 ? new Int16Array(32768).fill(-2) : null;
-  return { paletteRgb, paletteLab, lut };
+  return { paletteRgb, paletteLab, paletteLab65, lut };
 }
 
 function pixelToCellVote(
@@ -965,17 +970,17 @@ function pixelToCellVote(
   const g = data[i + 1]!;
   const b = data[i + 2]!;
   if (bg && colorDistSq(r, g, b, bg.rgb[0], bg.rgb[1], bg.rgb[2]) <= bgTolSq) return -1;
-  const { paletteLab, lut } = matcher;
-  if (paletteLab.length === 0) return -1;
+  const { paletteLab65, lut } = matcher;
+  if (paletteLab65.length === 0) return -1;
   if (lut) {
     const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
     const cached = lut[key]!;
     if (cached >= 0) return cached;
-    const lab = rgbToLab(r, g, b);
+    const lab = rgbToLab65(r, g, b);
     let best = 0;
     let bestD = Infinity;
-    for (let k = 0; k < paletteLab.length; k++) {
-      const d = labDistSq(lab, paletteLab[k]!);
+    for (let k = 0; k < paletteLab65.length; k++) {
+      const d = ciede2000Distance(lab, paletteLab65[k]!);
       if (d < bestD) {
         bestD = d;
         best = k;
@@ -984,11 +989,11 @@ function pixelToCellVote(
     lut[key] = best;
     return best;
   }
-  const lab = rgbToLab(r, g, b);
+  const lab = rgbToLab65(r, g, b);
   let best = 0;
   let bestD = Infinity;
-  for (let k = 0; k < paletteLab.length; k++) {
-    const d = labDistSq(lab, paletteLab[k]!);
+  for (let k = 0; k < paletteLab65.length; k++) {
+    const d = ciede2000Distance(lab, paletteLab65[k]!);
     if (d < bestD) {
       bestD = d;
       best = k;

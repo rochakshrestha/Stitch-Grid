@@ -128,6 +128,7 @@ export const editorShortcutGroups: ShortcutGroup[] = [
       { label: 'Cut selection', keys: ['Mod+X'] },
       { label: 'Paste selection', keys: ['Mod+V'] },
       { label: 'Duplicate selection', keys: ['Mod+D'] },
+      { label: 'Fill selection with current color', keys: ['F'] },
       { label: 'Delete selection', keys: ['Delete', 'Backspace'] },
       { label: 'Deselect / cancel paste', keys: ['Escape'] },
     ],
@@ -217,7 +218,7 @@ export const garmentShortcutGroups: ShortcutGroup[] = [
   {
     title: 'Garment & panels',
     items: [
-      { label: 'Switch to Beanie / Sweater / Cardigan / Mittens / Free', keys: ['1', '2', '3', '4', '5'] },
+      { label: 'Switch to Beanie / Sweater / Mittens / Free', keys: ['1', '2', '3', '4'] },
       { label: 'Toggle setup & motifs panel', keys: ['M'] },
       { label: 'Toggle preview & checks panel', keys: ['P'] },
       { label: 'Show this shortcuts panel', keys: ['?', 'Mod+/'] },

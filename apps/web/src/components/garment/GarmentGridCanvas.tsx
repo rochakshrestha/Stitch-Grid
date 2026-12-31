@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
 import { Copy, ExternalLink, FlipHorizontal2, FlipVertical2, Lock, Move, Pencil, Trash2, Unlock } from 'lucide-react';
 import {
+  garmentDisplayName,
   motifHeightForWidth,
   placementColumnSegments,
   resolveCardiganButtons,
@@ -9,7 +10,6 @@ import {
   type GarmentMotifItem,
 } from '@stitchgrid/core';
 import {
-  CARDIGAN_CONSTRUCTION_OPTIONS,
   SWEATER_CONSTRUCTION_OPTIONS,
   buildScaledMotifCells,
   raglanLeftColAtRow,
@@ -404,10 +404,8 @@ export function GarmentGridCanvas({
 
   const constructionLabel =
     garmentMode === 'sweater'
-      ? `${SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.label ?? 'Drop shoulder'}${layout.sleeveStyle === 'sleeveless' ? ' · Sleeveless' : ''}`
-      : garmentMode === 'cardigan'
-        ? `${CARDIGAN_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.cardigan.construction)?.label ?? 'Open button-front'}${layout.sleeveStyle === 'sleeveless' ? ' · Sleeveless' : ''}`
-        : garmentMode === 'beanie'
+      ? `${garmentDisplayName(layout)} · ${SWEATER_CONSTRUCTION_OPTIONS.find((o) => o.id === layout.sweater.construction)?.shortLabel ?? 'Drop'}${layout.sweater.neckline === 'v-neck' ? ' · V-neck' : ''}${layout.sleeveStyle === 'sleeveless' ? ' · Sleeveless' : ''}`
+      : garmentMode === 'beanie'
         ? (BEANIE_CONSTRUCTION_OPTIONS.find((o) => o.id === beanieConstruction)?.label ?? 'Folded cuff')
         : garmentMode === 'mittens'
           ? (MITTEN_CONSTRUCTION_OPTIONS.find((o) => o.id === mittenConstruction)?.label ?? 'Fingerless')
@@ -733,15 +731,11 @@ export function GarmentGridCanvas({
           if (ribW >= 20 && gridH >= 28) {
             const badgeBg = brimColor || 'rgba(24,88,83,0.9)';
             const badgeFg = brimColor ? contrastText(brimColor) : '#ffffff';
-            drawBadge(
-              ctx,
-              `Cuff · ${layout.rib.type.replace('x', '×')} · ${layout.rib.rows} rnds`,
-              ox + 4,
-              oy + 4,
-              'left',
-              badgeBg,
-              badgeFg,
-            );
+            const rolledCuff = garmentMode === 'sweater' && layout.sweater.cuffFinish === 'rolled';
+            const cuffLabel = rolledCuff
+              ? `Rolled cuff · ${layout.rib.rows} rows`
+              : `Cuff · ${layout.rib.type.replace('x', '×')} · ${layout.rib.rows} rnds`;
+            drawBadge(ctx, cuffLabel, ox + 4, oy + 4, 'left', badgeBg, badgeFg);
           }
           ctx.restore();
         } else {
@@ -769,15 +763,20 @@ export function GarmentGridCanvas({
         ctx.stroke();
         ctx.setLineDash([]);
         if (ribH >= 15) {
+          const rolledHem = garmentMode === 'sweater' && layout.sweater.hemFinish === 'rolled';
           const trimLabel =
             garmentMode === 'beanie'
               ? 'Brim'
-              : garmentMode === 'sweater' || garmentMode === 'cardigan'
-                ? 'Hem'
+              : garmentMode === 'sweater'
+                ? rolledHem
+                  ? 'Rolled hem'
+                  : 'Hem'
                 : garmentMode === 'mittens'
                   ? 'Cuff'
                   : 'Rib';
-          const badgeText = `${trimLabel} · ${layout.rib.type.replace('x', '×')} · ${layout.rib.rows} rnds${ribCm > 0 ? ` (~${ribCm} cm)` : ''}`;
+          const badgeText = rolledHem
+            ? `${trimLabel} · ${layout.rib.rows} rows${ribCm > 0 ? ` (~${ribCm} cm)` : ''}`
+            : `${trimLabel} · ${layout.rib.type.replace('x', '×')} · ${layout.rib.rows} rnds${ribCm > 0 ? ` (~${ribCm} cm)` : ''}`;
           const badgeBg = brimColor || 'rgba(24,88,83,0.9)';
           const badgeFg = brimColor ? contrastText(brimColor) : '#ffffff';
           drawBadge(ctx, badgeText, ox + 6, ribY + 3, 'left', badgeBg, badgeFg);
@@ -1030,10 +1029,10 @@ export function GarmentGridCanvas({
         ctx.restore();
       }
 
-      // Sweater / cardigan construction-specific shaping guides
-      if ((garmentMode === 'sweater' || garmentMode === 'cardigan') && grid.sweaterGuides) {
+      // Sweater construction-specific shaping guides (cardigan is an open-front sweater style)
+      if (garmentMode === 'sweater' && grid.sweaterGuides) {
         const sg = grid.sweaterGuides;
-        const isCardigan = garmentMode === 'cardigan';
+        const isCardigan = layout.sweater.frontStyle === 'cardigan';
         ctx.save();
 
         const drawNeckline = () => {
@@ -1044,7 +1043,7 @@ export function GarmentGridCanvas({
           ctx.strokeStyle = '#c24c2b';
           ctx.setLineDash([4, 3]);
           ctx.lineWidth = 2;
-          if (sg.construction === 'v-neck') {
+          if (layout.sweater.neckline === 'v-neck') {
             const vh = Math.max(nh, cellH * 3);
             ctx.beginPath();
             ctx.moveTo(nx, oy);
@@ -1218,7 +1217,7 @@ export function GarmentGridCanvas({
 
           drawNeckline();
           if (sg.armholeBottomRow * cellH >= 24) {
-            drawBadge(ctx, sg.construction === 'v-neck' ? 'V-neck' : 'Drop shoulder', ox + 6, oy + 6, 'left', 'rgba(194,76,43,0.92)', '#ffffff');
+            drawBadge(ctx, 'Drop shoulder', ox + 6, oy + 6, 'left', 'rgba(194,76,43,0.92)', '#ffffff');
           }
         }
 
@@ -1410,16 +1409,7 @@ export function GarmentGridCanvas({
     // 6a. Polished excess / overflow motif preview + garment-size crop overlay sitting ON TOP
     if (hasOverflow) {
       const rowWord = garmentMode === 'beanie' || garmentMode === 'mittens' ? 'rnds' : 'rows';
-      const garmentName =
-        garmentMode === 'beanie'
-          ? 'Beanie'
-          : garmentMode === 'sweater'
-            ? 'Sweater'
-            : garmentMode === 'cardigan'
-              ? 'Cardigan'
-              : garmentMode === 'mittens'
-                ? 'Mittens'
-                : 'Free size';
+      const garmentName = garmentDisplayName(layout);
 
       ctx.save();
       const overflowHatch = getHatch('rgba(22, 30, 36, 0.045)', 'rgba(248, 250, 252, 0.25)');

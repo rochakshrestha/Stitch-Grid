@@ -1,4 +1,4 @@
-import type { CardiganConstruction, ChartRecord, GarmentPartColors, GarmentSleeveStyle, ResolvedCardiganButtons, ResolvedGarmentMeasurements, RibType, SweaterConstruction } from '@stitchgrid/core';
+import type { ChartRecord, GarmentPartColors, GarmentSleeveStyle, ResolvedCardiganButtons, ResolvedGarmentMeasurements, RibType, SweaterConstruction, SweaterEdgeFinish, SweaterFrontStyle } from '@stitchgrid/core';
 import {
   KNIT_BASE_YARN,
   getActiveStitchAspect,
@@ -222,6 +222,36 @@ function buildTrimRibCanvas(
     );
   }
   return getCachedRib(cols, rows, pw, ph, trimColor, style, ribType);
+}
+
+function buildTrimPlainCanvas(
+  doc: ChartRecord,
+  cols: number,
+  rows: number,
+  pw: number,
+  ph: number,
+  baseYarn: string,
+  trimColor: string,
+  style: YarnStyle,
+  srcRowStart: number,
+  srcRowEnd: number,
+  viewSide: 'front' | 'back',
+  borShiftCols?: number,
+  isExact = false,
+): HTMLCanvasElement {
+  if (isExact && hasPatternInRowRange(doc, srcRowStart, srcRowEnd, baseYarn)) {
+    return renderStockinetteGridCanvas(
+      cols,
+      rows,
+      pw,
+      ph,
+      (r, c) =>
+        sampleExactZoneHex(doc, r, c, cols, rows, srcRowStart, srcRowEnd, baseYarn, trimColor, viewSide, borShiftCols),
+      trimColor,
+      style,
+    );
+  }
+  return getCachedPlainFabric(cols, rows, pw, ph, trimColor, style);
 }
 
 function sampleExactStockinetteHex(
@@ -568,7 +598,7 @@ function drawSweater(
   style: YarnStyle,
   placement: KnitPlacement,
   quality: 'live' | 'modal',
-  construction: SweaterConstruction | CardiganConstruction = 'set-in',
+  construction: SweaterConstruction = 'set-in',
   ribType: RibType = '1x1',
   ribRows = 12,
   viewSide: 'front' | 'back' = 'front',
@@ -585,6 +615,8 @@ function drawSweater(
   wrapX = false,
   bodyWidthCm?: number,
   bodyHeightCm?: number,
+  hemFinish: SweaterEdgeFinish = 'ribbed',
+  cuffFinish: SweaterEdgeFinish = 'ribbed',
 ) {
   const hemColor = partColors?.hem || brimColor || baseYarn;
   const cuffColor = partColors?.cuff || brimColor || baseYarn;
@@ -708,25 +740,46 @@ function drawSweater(
   const ribPw = Math.max(10, Math.round(ribPh * 0.88));
   const hemRibRows = Math.max(4, Math.min(30, ribRows > 0 ? Math.round(ribRows) : 8));
   const hemRibCols = placement === 'exact' ? Math.max(24, Math.min(120, doc.width)) : 54;
-  const hemRib = buildTrimRibCanvas(
-    doc,
-    hemRibCols,
-    hemRibRows,
-    ribPw,
-    ribPh,
-    baseYarn,
-    hemColor,
-    style,
-    ribType,
-    stockinetteRows,
-    doc.height,
-    viewSide,
-    borShiftCols,
-    placement === 'exact' && effectiveRibRows > 0,
-  );
+  const hemExact = placement === 'exact' && effectiveRibRows > 0;
+  const hemBand =
+    hemFinish === 'rolled'
+      ? buildTrimPlainCanvas(
+          doc,
+          hemRibCols,
+          hemRibRows,
+          ribPw,
+          ribPh,
+          baseYarn,
+          hemColor,
+          style,
+          stockinetteRows,
+          doc.height,
+          viewSide,
+          borShiftCols,
+          hemExact,
+        )
+      : buildTrimRibCanvas(
+          doc,
+          hemRibCols,
+          hemRibRows,
+          ribPw,
+          ribPh,
+          baseYarn,
+          hemColor,
+          style,
+          ribType,
+          stockinetteRows,
+          doc.height,
+          viewSide,
+          borShiftCols,
+          hemExact,
+        );
   const cuffRibRowsCount = Math.max(4, Math.min(30, Math.round(cuffRows ?? 10)));
   const neckRibRowsCount = Math.max(4, Math.min(24, Math.round(neckRows ?? 8)));
-  const cuffRib = getCachedRib(26, cuffRibRowsCount, ribPw, ribPh, cuffColor, style, ribType);
+  const cuffBand =
+    cuffFinish === 'rolled'
+      ? getCachedPlainFabric(26, cuffRibRowsCount, ribPw, ribPh, cuffColor, style)
+      : getCachedRib(26, cuffRibRowsCount, ribPw, ribPh, cuffColor, style, ribType);
   const neckRib = getCachedRib(18, neckRibRowsCount, ribPw, ribPh, neckColor, style, ribType);
 
   // Organic garment paths
@@ -920,7 +973,15 @@ function drawSweater(
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(rot);
-    drawCylindricalFabric(ctx, cuffRib, -42, -26, 84, 52, 0.34, 0);
+    drawCylindricalFabric(ctx, cuffBand, -42, -26, 84, 52, 0.34, 0);
+    if (cuffFinish === 'rolled') {
+      ctx.strokeStyle = rgba(WARM_KEY, 0.34);
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-36, 18);
+      ctx.quadraticCurveTo(0, 23, 36, 18);
+      ctx.stroke();
+    }
     // Cast-on bottom edge shadow + wrist lighting
     const cg = ctx.createLinearGradient(-42, 0, 42, 0);
     cg.addColorStop(0, rgba(SHADOW_INK, shadowDir > 0 ? 0.16 : 0.3));
@@ -1037,7 +1098,15 @@ function drawSweater(
     ctx.save();
     hemPath(ctx);
     ctx.clip();
-    drawCylindricalFabric(ctx, hemRib, 200, hemDrawTop, 240, hemDrawH, 0.28, 5, 1.1);
+    drawCylindricalFabric(ctx, hemBand, 200, hemDrawTop, 240, hemDrawH, 0.28, hemFinish === 'rolled' ? 0 : 5, hemFinish === 'rolled' ? 0 : 1.1);
+    if (hemFinish === 'rolled') {
+      ctx.strokeStyle = rgba(WARM_KEY, 0.34);
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(206, 496);
+      ctx.quadraticCurveTo(320, 506, 434, 496);
+      ctx.stroke();
+    }
     const hemCyl = ctx.createLinearGradient(200, 0, 440, 0);
     hemCyl.addColorStop(0, rgba(SHADOW_INK, 0.28));
     hemCyl.addColorStop(0.18, rgba(SHADOW_INK, 0.06));
@@ -2199,7 +2268,13 @@ export function renderGarmentDataUrl(
     baseYarn?: string;
     yarnStyle?: YarnStyle;
     placement?: KnitPlacement;
-    construction?: SweaterConstruction | CardiganConstruction;
+    construction?: SweaterConstruction;
+    /** Sweater front closure: pullover or open button-front cardigan. */
+    frontStyle?: SweaterFrontStyle;
+    /** Sweater bottom-edge finish: ribbed or rolled stockinette. */
+    hemFinish?: SweaterEdgeFinish;
+    /** Sweater cuff finish: ribbed or rolled stockinette. */
+    cuffFinish?: SweaterEdgeFinish;
     sleeveStyle?: GarmentSleeveStyle;
     measurements?: ResolvedGarmentMeasurements;
     cardiganButtons?: ResolvedCardiganButtons | null;
@@ -2242,7 +2317,7 @@ export function renderGarmentDataUrl(
   drawStudioBackdrop(ctx, neutral);
 
   const trimColor = opts.partColors?.hem || opts.brimColor || null;
-  if (garment === 'sweater' || garment === 'cardigan') {
+  if (garment === 'sweater') {
     drawSweater(
       ctx,
       doc,
@@ -2259,7 +2334,7 @@ export function renderGarmentDataUrl(
       opts.partColors,
       opts.cuffRibRows,
       opts.neckRibRows,
-      garment === 'cardigan',
+      opts.frontStyle === 'cardigan',
       opts.sleeveStyle === 'sleeveless',
       opts.measurements,
       opts.cardiganButtons,
@@ -2267,6 +2342,8 @@ export function renderGarmentDataUrl(
       opts.wrapX,
       opts.widthCm,
       opts.heightCm,
+      opts.hemFinish,
+      opts.cuffFinish,
     );
   } else if (garment === 'mittens') {
     drawMittens(ctx, doc, baseYarn, yarnStyle, placement, quality, opts.ribType, opts.ribRows, opts.viewSide, opts.mittenConstruction, opts.partColors?.cuff || trimColor, opts.borShiftCols, opts.mittenOptions, opts.widthCm, opts.heightCm);

@@ -27,8 +27,17 @@ describe('Option 1: garment schema, validation, and llms.txt', () => {
     const res = await req('/api/garments/schema');
     expect(res.status).toBe(200);
     const body = (await res.json()) as Record<string, unknown>;
-    expect(body.schemaVersion).toBe(1);
+    expect(body.schemaVersion).toBe(2);
     expect(body.schema).toBeDefined();
+    const schema = body.schema as {
+      properties: {
+        garment: { enum: string[] };
+        sweater: { properties: Record<string, { enum?: string[] }> };
+      };
+    };
+    expect(schema.properties.garment.enum).toEqual(['beanie', 'sweater', 'mittens', 'free']);
+    expect(schema.properties.sweater.properties.hemFinish?.enum).toEqual(['ribbed', 'rolled']);
+    expect(schema.properties.sweater.properties.cuffFinish?.enum).toEqual(['ribbed', 'rolled']);
     expect(body.examples).toBeDefined();
     expect(body.sizePresets).toBeDefined();
   });
@@ -73,6 +82,57 @@ describe('Option 1: garment schema, validation, and llms.txt', () => {
       body: JSON.stringify({ title: 'Stale Write' }),
     });
     expect(conflict.status).toBe(409);
+  });
+
+  test('cardigan is a sweater front style; legacy cardigan aliases normalize to canonical state', async () => {
+    const legacyRes = await req('/api/garments?strict=1', {
+      method: 'POST',
+      body: JSON.stringify({ title: 'Legacy Cardigan', garment: 'cardigan' }),
+    });
+    expect(legacyRes.status).toBe(201);
+    const legacy = (await legacyRes.json()) as {
+      id: string;
+      title: string;
+      state: {
+        garment: string;
+        frontStyle?: string;
+        sweater: { frontStyle: string; construction: string; neckline: string };
+        cardigan?: unknown;
+      };
+    };
+    expect(legacy.title).toBe('Legacy Cardigan');
+    expect(legacy.state.garment).toBe('sweater');
+    expect(legacy.state.sweater).toMatchObject({ frontStyle: 'cardigan', construction: 'drop', neckline: 'crew' });
+    expect(legacy.state.cardigan).toBeUndefined();
+
+    const canonicalRes = await req('/api/garments?strict=1', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: 'Raglan V Cardigan',
+        state: {
+          garment: 'sweater',
+          targetSize: { widthCm: 52, heightCm: 62 },
+          sweater: { construction: 'raglan', frontStyle: 'cardigan', neckline: 'v-neck' },
+        },
+      }),
+    });
+    expect(canonicalRes.status).toBe(201);
+    const canonical = (await canonicalRes.json()) as typeof legacy;
+    expect(canonical.state.garment).toBe('sweater');
+    expect(canonical.state.sweater).toMatchObject({
+      construction: 'raglan',
+      frontStyle: 'cardigan',
+      neckline: 'v-neck',
+    });
+
+    const listRes = await req('/api/garments');
+    const list = (await listRes.json()) as {
+      garments: Array<{ id: string; garment: string; frontStyle: string | null }>;
+    };
+    const legacySummary = list.garments.find((g) => g.id === legacy.id);
+    expect(legacySummary).toMatchObject({ garment: 'sweater', frontStyle: 'cardigan' });
+    const canonicalSummary = list.garments.find((g) => g.id === canonical.id);
+    expect(canonicalSummary).toMatchObject({ garment: 'sweater', frontStyle: 'cardigan' });
   });
 
   test('GET /llms.txt documents new schema, fit, preview, concurrency, and MCP tools', async () => {

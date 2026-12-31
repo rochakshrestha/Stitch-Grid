@@ -900,7 +900,7 @@ export function createMcpServer(client?: McpApiClient): McpServer {
         'layer groups: {"type":"layerGroupCreate","name":"Face","layerIds":["base","layer-2"]}, {"type":"layerGroupRename","id":"group-1","name":"Head"}, ' +
         '{"type":"layerGroupAssign","id":"group-1","layerIds":["layer-3"]}, {"type":"layerGroupUnassign","layerIds":["base"]}, {"type":"layerGroupRemove","id":"group-1"} (grouped layers stay contiguous); ' +
         'drawing ops default to the active layer (add `layerId` to target another layer or `allLayers:true` for all layers); ' +
-        'plus "set", "rect", "fill", "line", "stamp" with the same fields as the dedicated tools. ' + COORDS,
+        'plus "set", "rect", "fill" (optional connectivity 4|8, mode "connected"|"all", matchColors, sampleAllLayers, clip), "line", "stamp" with the same fields as the dedicated tools. ' + COORDS,
       inputSchema: {
         id: z.string().describe('Chart id'),
         ops: z.array(z.record(z.string(), z.unknown())).min(1).describe('Array of ops, each with a "type" field'),
@@ -1603,7 +1603,7 @@ export function createMcpServer(client?: McpApiClient): McpServer {
     'get_garment_schema',
     {
       title: 'Get Garment Studio JSON schema',
-      description: 'Fetch the published JSON Schema, canonical examples (beanie, sweater, mittens), and size presets for constructing or editing valid GarmentLayoutState objects.',
+      description: 'Fetch the published JSON Schema, canonical examples (beanie, sweater, cardigan, mittens), and size presets for constructing or editing valid GarmentLayoutState objects. Cardigan is a sweater frontStyle, not a separate garment type.',
       annotations: { readOnlyHint: true, idempotentHint: true },
     },
     () =>
@@ -1617,7 +1617,7 @@ export function createMcpServer(client?: McpApiClient): McpServer {
     'list_garments',
     {
       title: 'List garments',
-      description: 'List saved standalone Garment Studio projects (beanies, sweaters, mittens, panels) with version, target dimensions, motif counts and stripe counts.',
+      description: 'List saved standalone Garment Studio projects (beanies, sweaters/cardigans, mittens, panels) with version, frontStyle, target dimensions, motif counts and stripe counts.',
       annotations: { readOnlyHint: true, idempotentHint: true },
     },
     () =>
@@ -1627,6 +1627,7 @@ export function createMcpServer(client?: McpApiClient): McpServer {
             id: string;
             title: string;
             garment: string;
+            frontStyle?: 'pullover' | 'cardigan' | null;
             widthCm: number;
             heightCm: number;
             motifCount: number;
@@ -1636,10 +1637,10 @@ export function createMcpServer(client?: McpApiClient): McpServer {
           }>;
         }>('GET', '/api/garments');
         if (data.garments.length === 0) return text('No garments yet. Call create_garment or fit_chart_to_garment to create one.');
-        const lines = data.garments.map(
-          (g) =>
-            `- ${g.id} — "${g.title}" (${g.garment}) · ${g.widthCm}×${g.heightCm} cm · ${g.motifCount} motif(s) · ${g.stripeCount} stripe(s) · v${g.version}`,
-        );
+        const lines = data.garments.map((g) => {
+          const kind = g.garment === 'sweater' && g.frontStyle === 'cardigan' ? 'cardigan' : g.garment;
+          return `- ${g.id} — "${g.title}" (${kind}) · ${g.widthCm}×${g.heightCm} cm · ${g.motifCount} motif(s) · ${g.stripeCount} stripe(s) · v${g.version}`;
+        });
         return text(`Garments (${data.garments.length}):\n${lines.join('\n')}`);
       }),
   );
@@ -1663,10 +1664,13 @@ export function createMcpServer(client?: McpApiClient): McpServer {
     'create_garment',
     {
       title: 'Create a garment',
-      description: 'Create a standalone Garment Studio project (beanie, sweater, mittens or free panel) from defaults, from an existing chart id, or from a validated state object.',
+      description: 'Create a standalone Garment Studio project (beanie, sweater, mittens or free panel) from defaults, from an existing chart id, or from a validated state object. For a cardigan, use garment "sweater" with sweater.frontStyle "cardigan" in state (legacy garment "cardigan" is accepted as an alias).',
       inputSchema: {
         title: z.string().optional(),
-        garment: z.enum(['beanie', 'sweater', 'cardigan', 'mittens', 'free']).optional(),
+        garment: z
+          .enum(['beanie', 'sweater', 'cardigan', 'mittens', 'free'])
+          .optional()
+          .describe('Canonical: beanie, sweater, mittens, free. "cardigan" is a legacy alias for a cardigan-front sweater.'),
         from_chart_id: z.string().optional().describe('Optional source chart id to seed gauge/layout'),
         state: z.record(z.string(), z.unknown()).optional().describe('Optional GarmentLayoutState (see get_garment_schema)'),
         strict: z.boolean().optional().describe('Default true: reject invalid fields with machine-readable errors'),
@@ -1773,7 +1777,10 @@ export function createMcpServer(client?: McpApiClient): McpServer {
         'Run the deterministic garment fit solver (pure math, zero LLM calls, reproducible with seed). Computes motif slots, aspect-preserving scales, repeat counts, and rib-multiple snapping. Optionally saves the result as a new garment when save=true.',
       inputSchema: {
         title: z.string().optional(),
-        garment: z.enum(['beanie', 'sweater', 'cardigan', 'mittens', 'free']).optional(),
+        garment: z
+          .enum(['beanie', 'sweater', 'cardigan', 'mittens', 'free'])
+          .optional()
+          .describe('Canonical: beanie, sweater, mittens, free. "cardigan" is a legacy alias for a cardigan-front sweater.'),
         size: z.union([z.string(), z.object({ widthCm: z.number(), heightCm: z.number() })]).optional(),
         gauge: GAUGE_SCHEMA.optional(),
         strategy: z.enum(['auto', 'center', 'yoke', 'hem', 'band', 'pocket']).optional(),
@@ -2260,9 +2267,9 @@ export function createMcpServer(client?: McpApiClient): McpServer {
     'design-garment',
     {
       title: 'Design a knitted garment',
-      description: 'Guided workflow for fitting one or more StitchGrid charts onto a beanie, sweater, or mitten layout.',
+      description: 'Guided workflow for fitting one or more StitchGrid charts onto a beanie, sweater (pullover or cardigan-front), or mitten layout.',
       argsSchema: {
-        garment: z.string().describe('beanie, sweater, or mittens'),
+        garment: z.string().describe('beanie, sweater, or mittens; for a cardigan use garment "sweater" with sweater.frontStyle "cardigan"'),
         goal: z.string().describe('Design goal, e.g. "Nordic star band around adult M beanie"'),
         size: z.string().optional().describe('Size preset like adult-m or M'),
       },

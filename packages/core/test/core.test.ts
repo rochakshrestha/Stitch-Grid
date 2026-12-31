@@ -108,6 +108,82 @@ describe('ops', () => {
     expect(doc.cells[2]![2]).toBe(2);
   });
 
+  test('fill options: visible-layer boundary, all matching, connectivity, tolerance and clip', () => {
+    const palette = [
+      { id: 'red', name: 'Red', hex: '#e53935' },
+      { id: 'pink', name: 'Pink', hex: '#ec407a' },
+      { id: 'blue', name: 'Blue', hex: '#1e88e5' },
+      { id: 'green', name: 'Green', hex: '#43a047' },
+    ];
+    // Visible ring on Base, active empty Top layer: filling the centre must stay bounded by the ring.
+    let layered = createChartDoc({ id: 'fill-layers', title: 'Fill layers', craft: 'pixel', width: 5, height: 5, palette });
+    layered = applyOps(layered, [
+      {
+        type: 'set',
+        cells: [
+          [2, 2, 'red'], [2, 3, 'red'], [2, 4, 'red'],
+          [3, 2, 'red'], [3, 4, 'red'],
+          [4, 2, 'red'], [4, 3, 'red'], [4, 4, 'red'],
+        ],
+      },
+      { type: 'layerAdd', id: 'top', name: 'Top' },
+      { type: 'fill', row: 3, col: 3, color: 'blue', sampleAllLayers: true },
+    ]);
+    const top = layered.layers!.find((l) => l.id === 'top')!.cells;
+    const base = layered.layers!.find((l) => l.id === 'base')!.cells;
+    expect(top[2]![2]).toBe(2); // blue at centre only
+    expect(top.flat().filter((v) => v >= 0)).toHaveLength(1);
+    expect(base[2]![2]).toBe(-1); // base untouched
+    expect(base[1]![1]).toBe(0);
+
+    // Global replace + similar palette match.
+    let single = createChartDoc({ id: 'fill-opts', title: 'Fill opts', craft: 'pixel', width: 4, height: 2, palette });
+    single = applyOps(single, [
+      {
+        type: 'set',
+        cells: [
+          [1, 1, 'red'], [1, 4, 'pink'],
+          [2, 2, 'green'], [2, 3, 'green'], [2, 4, 'green'],
+        ],
+      },
+      { type: 'fill', row: 1, col: 1, color: 'blue', mode: 'all', matchColors: ['red', 'pink'] },
+    ]);
+    expect(single.cells[0]![0]).toBe(2);
+    expect(single.cells[0]![3]).toBe(2); // disconnected pink also matched
+    expect(single.cells[1]![1]).toBe(3);
+
+    // 4-way vs 8-way connectivity on a diagonal.
+    let diagonal = createChartDoc({ id: 'fill-8', title: 'Fill 8', craft: 'pixel', width: 3, height: 3, palette });
+    diagonal = applyOps(diagonal, [
+      { type: 'set', cells: [[1, 1, 'red'], [2, 2, 'red'], [3, 3, 'red'], [1, 2, 'green']] },
+      { type: 'fill', row: 1, col: 1, color: 'blue', connectivity: 8 },
+    ]);
+    expect(diagonal.cells[1]![1]).toBe(2);
+    expect(diagonal.cells[2]![2]).toBe(2);
+    expect(diagonal.cells[0]![1]).toBe(3);
+
+    // Selection clipping: rectangle and cell-key masks stop the flood.
+    let clipped = createChartDoc({ id: 'fill-clip', title: 'Fill clip', craft: 'pixel', width: 4, height: 4, palette });
+    clipped = applyOps(clipped, [
+      { type: 'fill', row: 1, col: 1, color: 'blue', clip: { row1: 1, col1: 1, row2: 2, col2: 2 } },
+    ]);
+    expect(clipped.cells.flat().filter((v) => v === 2)).toHaveLength(4);
+    clipped = applyOps(clipped, [
+      { type: 'fill', row: 1, col: 1, color: 'green', clip: { cells: ['1,1', '1,2', '9,9'] } },
+    ]);
+    expect(clipped.cells[0]![0]).toBe(3);
+    expect(clipped.cells[0]![1]).toBe(3);
+    expect(clipped.cells[1]![0]).toBe(2);
+
+    // Invalid option validation.
+    expect(() =>
+      applyOps(single, [{ type: 'fill', row: 1, col: 1, color: 'red', connectivity: 6 as never }]),
+    ).toThrow(/connectivity/);
+    expect(() =>
+      applyOps(single, [{ type: 'fill', row: 1, col: 1, color: 'red', clip: { cells: ['bad'] } }]),
+    ).toThrow(/clip cell/);
+  });
+
   test('set is strict about bounds, shapes are clamped', () => {
     const doc = makeDoc();
     expect(() => applyOps(doc, [{ type: 'set', cells: [[7, 1, 'red']] }])).toThrow(/outside/);

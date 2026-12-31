@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Link } from '@tanstack/react-router';
 import { Download, Shirt, X } from 'lucide-react';
-import type { ChartRecord } from '@stitchgrid/core';
+import type { ChartRecord, SweaterFrontStyle } from '@stitchgrid/core';
 import { cn } from '@/lib/utils';
 import { useKnitPreviewOptions } from '@/lib/knitOptions';
 import { KNIT_PLACEMENT_OPTIONS, YARN_STYLE_LABELS, YARN_SWATCHES, type YarnStyle } from '@/lib/knitTile';
@@ -13,11 +13,21 @@ interface KnitPreviewModalProps {
   onClose: () => void;
   doc: ChartRecord;
   garment: Garment;
+  sweaterFront: SweaterFrontStyle;
   onGarmentChange: (g: Garment) => void;
+  onSweaterFrontChange: (front: SweaterFrontStyle) => void;
 }
 
 /** Full-size photorealistic knit mockup preview with yarn texture, placement, and wool colorway controls. */
-export function KnitPreviewModal({ open, onClose, doc, garment, onGarmentChange }: KnitPreviewModalProps) {
+export function KnitPreviewModal({
+  open,
+  onClose,
+  doc,
+  garment,
+  sweaterFront,
+  onGarmentChange,
+  onSweaterFrontChange,
+}: KnitPreviewModalProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [opts, updateOpts] = useKnitPreviewOptions();
 
@@ -43,7 +53,7 @@ export function KnitPreviewModal({ open, onClose, doc, garment, onGarmentChange 
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${slug}-${garment}-${opts.yarnStyle}-knit-preview.svg`;
+    a.download = `${slug}-${garment === 'sweater' && sweaterFront === 'cardigan' ? 'cardigan' : garment}-${opts.yarnStyle}-knit-preview.svg`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -82,6 +92,24 @@ export function KnitPreviewModal({ open, onClose, doc, garment, onGarmentChange 
                 </button>
               ))}
             </div>
+            {garment === 'sweater' && (
+              <div className="flex rounded-xl bg-paper p-1" role="group" aria-label="Sweater front style">
+                {(['pullover', 'cardigan'] as SweaterFrontStyle[]).map((front) => (
+                  <button
+                    key={front}
+                    type="button"
+                    onClick={() => onSweaterFrontChange(front)}
+                    aria-pressed={sweaterFront === front}
+                    className={cn(
+                      'rounded-lg px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer',
+                      sweaterFront === front ? 'bg-teal text-white' : 'text-ink-soft hover:text-ink',
+                    )}
+                  >
+                    {front === 'pullover' ? 'Pullover' : 'Cardigan'}
+                  </button>
+                ))}
+              </div>
+            )}
             <button type="button" onClick={onClose} className="icon-btn" aria-label="Close knit preview">
               <X className="h-4 w-4" />
             </button>
@@ -163,6 +191,7 @@ export function KnitPreviewModal({ open, onClose, doc, garment, onGarmentChange 
               svgRef={svgRef}
               doc={doc}
               garment={garment}
+              frontStyle={sweaterFront}
               quality="modal"
               yarnStyle={opts.yarnStyle}
               baseYarn={opts.baseYarn}

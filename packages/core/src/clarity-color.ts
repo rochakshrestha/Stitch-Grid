@@ -1,4 +1,25 @@
+import { converter, differenceCiede2000, type Lab65 } from 'culori';
+
 export type Lab = [number, number, number];
+
+const toLab65 = converter('lab65');
+const ciede2000 = differenceCiede2000();
+
+/** Convert 8-bit sRGB to culori's CIE Lab (D65) used for CIEDE2000 matching. */
+export function rgbToLab65(r: number, g: number, b: number): Lab65 {
+  const color = toLab65({
+    mode: 'rgb',
+    r: Math.max(0, Math.min(255, r)) / 255,
+    g: Math.max(0, Math.min(255, g)) / 255,
+    b: Math.max(0, Math.min(255, b)) / 255,
+  });
+  return color ?? { mode: 'lab65', l: 0, a: 0, b: 0 };
+}
+
+/** Perceptual CIEDE2000 distance between two pre-converted Lab65 colors. */
+export function ciede2000Distance(a: Lab65, b: Lab65): number {
+  return ciede2000(a, b) ?? 0;
+}
 
 const SRGB_TO_LINEAR = new Float64Array(256);
 for (let i = 0; i < 256; i++) {

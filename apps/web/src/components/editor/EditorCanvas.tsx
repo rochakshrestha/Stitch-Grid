@@ -4,6 +4,7 @@ import { cn, contrastText, linePoints } from '@/lib/utils';
 import { GRID_CONTRAST_STYLES, numberIndexesForMode, type EditorViewOptions } from '@/lib/editor-view';
 import { clampMoveOffset, isCellsSelection, keyOf, parseKey, planNonOverwritingMove, rasterizePolygonCells, selectionBounds, type CellsSelectionMode, type RectSelection, type SelectCombineOp, type SelectShapeMode, type Selection, type WandMode } from '@/lib/selection';
 import { layerHighlightBlink, type LayerHighlight } from '@/lib/layer-highlight';
+import { DEFAULT_FILL_SETTINGS, mirroredFillTargets as mirroredCells, planFill, type FillSettings } from '@/lib/fill';
 import { PointerOwnership, coalescedPointerSamples } from '@/lib/tablet-input';
 
 export type { Selection } from '@/lib/selection';
@@ -18,22 +19,6 @@ export interface SymmetryMode {
 }
 
 const NO_SYMMETRY: SymmetryMode = { horizontal: false, vertical: false };
-
-function mirroredCells(row: number, col: number, width: number, height: number, sym: SymmetryMode): Cell[] {
-  const out: Cell[] = [{ row, col }];
-  const seen = new Set<string>([`${row},${col}`]);
-  const push = (r: number, c: number) => {
-    if (r < 1 || r > height || c < 1 || c > width) return;
-    const k = `${r},${c}`;
-    if (seen.has(k)) return;
-    seen.add(k);
-    out.push({ row: r, col: c });
-  };
-  if (sym.horizontal) push(row, width - col + 1);
-  if (sym.vertical) push(height - row + 1, col);
-  if (sym.horizontal && sym.vertical) push(height - row + 1, width - col + 1);
-  return out;
-}
 
 export interface ClipboardData {
   width: number;
@@ -83,11 +68,14 @@ interface EditorCanvasProps {
   selectShape?: SelectShapeMode;
   /** Combine mode for the Select tool (replace, add, subtract, or intersect). */
   selectOp?: SelectCombineOp;
-  /** Active editing layer (used for accurate move previews). */
+  /** Active editing layer (used for accurate move previews and fills). */
   activeLayerId?: string;
+  /** Fill tool boundary/matching options (defaults to visible-layer boundaries, connected, exact color). */
+  fillSettings?: FillSettings;
   /** True during a two-finger pinch/pan gesture; cancels in-progress drawing. */
   gestureActive?: boolean;
   onOps: (ops: ChartOp[], label: string) => void;
+  onNotify?: (text: string, kind?: 'info' | 'success' | 'error') => void;
   onPickColor: (paletteIndex: number) => void;
   onHover: (cell: Cell | null) => void;
   onSelectionChange: (sel: Selection | null) => void;
@@ -145,7 +133,7 @@ function insideSel(cell: Cell, sel: RectSelection): boolean {
 }
 
 export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(function EditorCanvas(props, ref) {
-  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, selectShape = 'rect', selectOp = 'replace', activeLayerId, gestureActive = false, onOps, onPickColor, onHover, onSelectionChange, onSelectionBox, onSelectionCells, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry = NO_SYMMETRY, onContextMenu, allowTouchInk = false, onPenEvent, repeatPreview = null, hoveredRepeatCopy = null, repeatMismatches = null, layerHighlight = null, layerHighlightStartedAt = null } = props;
+  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, selectShape = 'rect', selectOp = 'replace', activeLayerId, fillSettings = DEFAULT_FILL_SETTINGS, gestureActive = false, onOps, onNotify, onPickColor, onHover, onSelectionChange, onSelectionBox, onSelectionCells, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry = NO_SYMMETRY, onContextMenu, allowTouchInk = false, onPenEvent, repeatPreview = null, hoveredRepeatCopy = null, repeatMismatches = null, layerHighlight = null, layerHighlightStartedAt = null } = props;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hover, setHover] = useState<Cell | null>(null);
   const strokeRef = useRef<StrokeState | null>(null);
@@ -166,8 +154,19 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
   /** Offscreen committed-cells layer (background + doc fills + symbols); live stroke/overlays blit it. */
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const baseDepsRef = useRef<{ doc: ChartRecord; cellSize: number; showSymbols: boolean; cssW: number; cssH: number; dpr: number } | null>(null);
-  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, selectShape, selectOp, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onSelectionBox, onSelectionCells, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent, repeatPreview, hoveredRepeatCopy, repeatMismatches, layerHighlight, layerHighlightStartedAt });
-  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, selectShape, selectOp, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onSelectionBox, onSelectionCells, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent, repeatPreview, hoveredRepeatCopy, repeatMismatches, layerHighlight, layerHighlightStartedAt };
+  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, selectShape, selectOp, activeLayerId, fillSettings, gestureActive, onOps, onNotify, onPickColor, onHover, onSelectionChange, onSelectionBox, onSelectionCells, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent, repeatPreview, hoveredRepeatCopy, repeatMismatches, layerHighlight, layerHighlightStartedAt });
+  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, selectShape, selectOp, activeLayerId, fillSettings, gestureActive, onOps, onNotify, onPickColor, onHover, onSelectionChange, onSelectionBox, onSelectionCells, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent, repeatPreview, hoveredRepeatCopy, repeatMismatches, layerHighlight, layerHighlightStartedAt };
+  const fillPreviewCacheRef = useRef<{
+    doc: ChartRecord;
+    activeLayerId?: string;
+    selection: Selection | null;
+    fillSettings: FillSettings;
+    symmetry: SymmetryMode;
+    row: number;
+    col: number;
+    colorId: string;
+    cells: Array<[number, number]>;
+  } | null>(null);
 
   const refreshRect = useCallback(() => {
     rectRef.current = canvasRef.current?.getBoundingClientRect() ?? null;
@@ -398,6 +397,41 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
       }
     }
 
+    // Fill hover preview: use the exact same planner as the click so layers, selection clipping and options match.
+    let fillPreviewCells: Array<[number, number]> | null = null;
+    if (p.tool === 'fill' && hv && p.colorId && !paste && !shape && !(strokeMap && strokeMap.size > 0)) {
+      const cached = fillPreviewCacheRef.current;
+      if (
+        cached &&
+        cached.doc === d &&
+        cached.activeLayerId === p.activeLayerId &&
+        cached.selection === (p.selection ?? null) &&
+        cached.fillSettings === p.fillSettings &&
+        cached.symmetry === p.symmetry &&
+        cached.row === hv.row &&
+        cached.col === hv.col &&
+        cached.colorId === p.colorId
+      ) {
+        fillPreviewCells = cached.cells;
+      } else {
+        const targets = mirroredCells(hv.row, hv.col, d.width, d.height, p.symmetry);
+        const plan = planFill(d, p.activeLayerId, targets, p.colorId, p.selection ?? null, p.fillSettings);
+        const cells = plan.ops.length > 0 ? plan.previewCells : [];
+        fillPreviewCacheRef.current = {
+          doc: d,
+          activeLayerId: p.activeLayerId,
+          selection: p.selection ?? null,
+          fillSettings: p.fillSettings,
+          symmetry: p.symmetry,
+          row: hv.row,
+          col: hv.col,
+          colorId: p.colorId,
+          cells,
+        };
+        fillPreviewCells = cells;
+      }
+    }
+
     const drawSymbol = (rx: number, ry: number, color: { hex: string; symbol: string }) => {
       if (!symbols) return;
       ctx.textAlign = 'center';
@@ -570,7 +604,49 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
           paintOverlayCell((cell.col - 1) * cs, (cell.row - 1) * cs, cell.colorId);
         }
       }
+      if (fillPreviewCells && fillPreviewCells.length > 0) {
+        const previewColor = d.palette.find((c) => c.id === p.colorId);
+        if (previewColor) {
+          ctx.save();
+          ctx.globalAlpha = 0.42;
+          ctx.fillStyle = previewColor.hex;
+          for (const [r, c] of fillPreviewCells) {
+            ctx.fillRect(c * cs, r * cs, cs, cs);
+          }
+          ctx.restore();
+        }
+      }
       drawGridAndBorder();
+      if (fillPreviewCells && fillPreviewCells.length > 0) {
+        const previewSet = new Set(fillPreviewCells.map(([r, c]) => `${r},${c}`));
+        ctx.save();
+        ctx.beginPath();
+        for (const [r, c] of fillPreviewCells) {
+          const x = c * cs;
+          const y = r * cs;
+          if (!previewSet.has(`${r - 1},${c}`)) {
+            ctx.moveTo(x, y);
+            ctx.lineTo(x + cs, y);
+          }
+          if (!previewSet.has(`${r + 1},${c}`)) {
+            ctx.moveTo(x, y + cs);
+            ctx.lineTo(x + cs, y + cs);
+          }
+          if (!previewSet.has(`${r},${c - 1}`)) {
+            ctx.moveTo(x, y);
+            ctx.lineTo(x, y + cs);
+          }
+          if (!previewSet.has(`${r},${c + 1}`)) {
+            ctx.moveTo(x + cs, y);
+            ctx.lineTo(x + cs, y + cs);
+          }
+        }
+        ctx.lineWidth = Math.max(1.5, Math.min(2.4, cs * 0.09));
+        ctx.strokeStyle = 'rgba(224,96,60,0.95)';
+        ctx.setLineDash([5, 3]);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
 
     const hl = p.layerHighlight;
@@ -721,7 +797,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
         } else {
           drawSelBox({ row1: s.row1 + moveOff.dRow, col1: s.col1 + moveOff.dCol, row2: s.row2 + moveOff.dRow, col2: s.col2 + moveOff.dCol }, true);
         }
-      } else if (p.selection && (p.tool === 'select' || p.tool === 'wand')) {
+      } else if (p.selection && (p.tool === 'select' || p.tool === 'wand' || p.tool === 'fill')) {
         if (isCellsSelection(p.selection)) drawCellsSel(p.selection.cells, true);
         else drawSelBox(p.selection, true);
       }
@@ -886,7 +962,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
   // Redraw when visual props or hover cell change (avoids full repaints on unrelated parent renders).
   useEffect(() => {
     redraw();
-  }, [redraw, doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, selectShape, selectOp, activeLayerId, symmetry, gestureActive, hover, repeatPreview, hoveredRepeatCopy, repeatMismatches, layerHighlight, layerHighlightStartedAt]);
+  }, [redraw, doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, selectShape, selectOp, activeLayerId, fillSettings, symmetry, gestureActive, hover, repeatPreview, hoveredRepeatCopy, repeatMismatches, layerHighlight, layerHighlightStartedAt]);
 
   // Animate the alternating blink on the selected layer's squares while the highlight is showing.
   const highlightAnimating = Boolean(layerHighlight && layerHighlight.cells.length > 0 && layerHighlightStartedAt != null);
@@ -1238,13 +1314,23 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
     if (p.tool === 'fill') {
       if (!p.colorId) return;
       const targets = mirroredCells(cell.row, cell.col, p.doc.width, p.doc.height, p.symmetry);
-      const ops: ChartOp[] = [];
-      for (const t of targets) {
-        const curIdx = p.doc.cells[t.row - 1]![t.col - 1]!;
-        if (curIdx >= 0 && p.doc.palette[curIdx]?.id === p.colorId) continue;
-        ops.push({ type: 'fill', row: t.row, col: t.col, color: p.colorId });
+      const plan = planFill(
+        p.doc,
+        p.activeLayerId,
+        targets,
+        p.colorId,
+        p.selection ?? null,
+        p.fillSettings,
+      );
+      if (plan.ops.length === 0) {
+        if (plan.noopReason === 'outside-selection') {
+          p.onNotify?.('Fill is limited to the active selection — click inside it or press Esc to clear.', 'info');
+        } else if (plan.noopReason === 'already-filled') {
+          p.onNotify?.('Nothing to fill — that area already uses the active color.', 'info');
+        }
+        return;
       }
-      if (ops.length > 0) p.onOps(ops, ops.length > 1 ? 'Mirrored fill' : 'Fill');
+      p.onOps(plan.ops, plan.ops.length > 1 ? 'Mirrored fill' : 'Fill');
       return;
     }
     if (p.tool === 'draw' || p.tool === 'erase') {

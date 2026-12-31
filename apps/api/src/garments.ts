@@ -4,6 +4,7 @@ import {
   ChartError,
   composeGarmentCore,
   defaultGarmentLayout,
+  garmentDisplayName,
   normalizeGarmentLayout,
   validateGarmentLayoutStrict,
   type ComposedGarmentCore,
@@ -11,7 +12,7 @@ import {
   type GarmentRecord,
   type GarmentSourceChart,
   type GarmentSummary,
-  type GarmentType,
+  type GarmentTypeInput,
   type SchemaValidationIssue,
 } from '@stitchgrid/core';
 import type { AppDb } from './db/client.ts';
@@ -37,6 +38,7 @@ function toSummary(row: GarmentRow): VersionedGarmentSummary {
     id: row.id,
     title: row.title,
     garment: state.garment,
+    frontStyle: state.garment === 'sweater' ? state.sweater.frontStyle : null,
     baseYarnHex: state.baseYarnHex,
     widthCm: state.targetSize.widthCm,
     heightCm: state.targetSize.heightCm,
@@ -93,7 +95,7 @@ export function getGarment(db: AppDb, id: string, ownerId?: string): VersionedGa
 
 export interface CreateGarmentInput {
   title?: string;
-  garment?: GarmentType;
+  garment?: GarmentTypeInput;
   state?: unknown;
   fromChartId?: string;
   strict?: boolean;
@@ -114,19 +116,10 @@ export function createGarment(db: AppDb, input: CreateGarmentInput, ownerId?: st
     state = existing.state
       ? normalizeGarmentLayout(existing.state)
       : defaultGarmentLayout({ garment: input.garment ?? 'beanie', gauge: srcChart.gauge });
-    defaultTitle = `${srcChart.title} ${state.garment === 'free' ? 'panel' : state.garment}`;
+    defaultTitle = `${srcChart.title} ${state.garment === 'free' ? 'panel' : garmentDisplayName(state).toLowerCase()}`;
   } else {
     state = defaultGarmentLayout({ garment: input.garment ?? 'beanie' });
-    defaultTitle =
-      state.garment === 'sweater'
-        ? 'Untitled sweater'
-        : state.garment === 'cardigan'
-          ? 'Untitled cardigan'
-          : state.garment === 'mittens'
-            ? 'Untitled mittens'
-            : state.garment === 'free'
-              ? 'Untitled panel'
-              : 'Untitled beanie';
+    defaultTitle = state.garment === 'free' ? 'Untitled panel' : `Untitled ${garmentDisplayName(state).toLowerCase()}`;
   }
 
   const rawTitle = typeof input.title === 'string' ? input.title.trim().slice(0, 100) : '';

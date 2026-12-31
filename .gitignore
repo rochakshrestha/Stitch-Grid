@@ -126,3 +126,7 @@ AGENTS.local.md
 
 # Local reference assets (not for publication)
 public/assets/
+
+# Playwright artifacts
+apps/web/test-results/
+apps/web/playwright-report/

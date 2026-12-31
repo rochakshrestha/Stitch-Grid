@@ -11,6 +11,7 @@ import {
   mapCellKeys,
   perceptualColorDistance,
   planNonOverwritingMove,
+  planSelectionColorSwap,
   removeLineOps,
   scaleSelectionRect,
   shiftSelectionForInsert,
@@ -72,13 +73,13 @@ describe('duplicate offset', () => {
 describe('color & pattern helpers', () => {
   test('similar colors use perceptual distance and a tunable threshold', () => {
     const d = doc(['......']);
-    // RGB distance stays available; similarity uses CIELAB ΔE instead.
+    // RGB distance stays available; similarity uses CIEDE2000 ΔE instead.
     expect(colorDistance('#e53935', '#ec407a')).toBeLessThan(80);
-    expect(perceptualColorDistance('#e53935', '#ec407a')).toBeGreaterThan(20);
-    expect(perceptualColorDistance('#e53935', '#ec407a')).toBeLessThan(40);
-    expect(perceptualColorDistance('#e53935', '#1e88e5')).toBeGreaterThan(80);
+    expect(perceptualColorDistance('#e53935', '#ec407a')).toBeGreaterThan(15);
+    expect(perceptualColorDistance('#e53935', '#ec407a')).toBeLessThan(20);
+    expect(perceptualColorDistance('#e53935', '#1e88e5')).toBeGreaterThan(40);
     expect(similarColorIds(d.palette, 'red')).toEqual(['red', 'pink']);
-    expect(similarColorIds(d.palette, 'red', 20)).toEqual(['red']);
+    expect(similarColorIds(d.palette, 'red', 15)).toEqual(['red']);
     expect(similarColorIds(d.palette, 'red', 0)).toEqual(['red']);
     expect(similarColorIds(d.palette, 'blue')).toEqual(['blue']);
     expect(cellsOfColorIds(d, ['blue'])).toEqual([]);
@@ -88,6 +89,39 @@ describe('color & pattern helpers', () => {
     expect(unionCellKeys(['1,1', '1,2'], ['1,2', '2,1'])).toEqual(['1,1', '1,2', '2,1']);
     expect(subtractCellKeys(['1,1', '1,2', '2,1'], ['1,2', '9,9'])).toEqual(['1,1', '2,1']);
     expect(subtractCellKeys(['1,1'], ['1,1'])).toEqual([]);
+  });
+
+  test('selection color swap only swaps matching colors inside the selection', () => {
+    // R=0 K=1 B=2 G=3; swap red(0) ↔ blue(2)
+    const grid = [
+      [0, 2, 0, 2],
+      [2, 1, 0, 3],
+      [0, 2, 3, 0],
+    ];
+    // Rect selection rows 1..2, cols 1..3: swaps inside, leaves (1,4), (3,*) untouched.
+    const rect = planSelectionColorSwap(grid, { row1: 1, col1: 1, row2: 2, col2: 3 }, 0, 2);
+    expect([...rect.entries()].sort()).toEqual([
+      ['1,1', 2],
+      ['1,2', 0],
+      ['1,3', 2],
+      ['2,1', 0],
+      ['2,3', 2],
+    ]);
+    // Handles reversed bounds as well.
+    expect([...planSelectionColorSwap(grid, { row1: 2, col1: 3, row2: 1, col2: 1 }, 0, 2).entries()].sort()).toEqual(
+      [...rect.entries()].sort(),
+    );
+    // Pixel-set selection: only selected keys, ignoring unrelated colors and out-of-bounds keys.
+    const cells = planSelectionColorSwap(
+      grid,
+      { kind: 'cells', cells: ['2,2', '2,1', '2,4', '9,9'], mode: 'combined' },
+      0,
+      2,
+    );
+    expect([...cells.entries()]).toEqual([['2,1', 0]]);
+    // No matching cells or same color → empty plan.
+    expect(planSelectionColorSwap(grid, { kind: 'cells', cells: ['1,3'], mode: 'color' }, 2, 3).size).toBe(0);
+    expect(planSelectionColorSwap(grid, { row1: 1, col1: 1, row2: 1, col2: 1 }, 0, 0).size).toBe(0);
   });
 
   test('connected region only includes the contiguous blob', () => {

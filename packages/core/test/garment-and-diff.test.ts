@@ -14,6 +14,7 @@ import {
   garmentInstructionsToMarkdown,
   garmentInstructionsToText,
   generateGarmentInstructions,
+  normalizeGarmentLayout,
   renderGarmentOfflineHTML,
   renderGarmentSVG,
   resolveCardiganButtons,
@@ -268,6 +269,172 @@ describe('garment measurements & cardigan buttons', () => {
     const md = garmentInstructionsToMarkdown(ins);
     expect(md).toContain('Body measurements');
     expect(md).toContain('Cardigan buttons & placket');
+  });
+});
+
+describe('unified sweater construction, front style & legacy cardigan migration', () => {
+  test('defaults to a pullover sweater and treats legacy cardigan input as a cardigan-front sweater', () => {
+    const base = defaultGarmentLayout({ garment: 'sweater' });
+    expect(base.garment).toBe('sweater');
+    expect(base.sweater).toMatchObject({ construction: 'drop', frontStyle: 'pullover', neckline: 'crew' });
+    expect('cardigan' in base).toBe(false);
+
+    const cardigan = defaultGarmentLayout({ garment: 'cardigan' });
+    expect(cardigan.garment).toBe('sweater');
+    expect(cardigan.sweater.frontStyle).toBe('cardigan');
+  });
+
+  test('normalizes legacy cardigan raglan and v-neck layouts into canonical sweater state', () => {
+    const legacyRaglan = normalizeGarmentLayout({
+      garment: 'cardigan',
+      targetSize: { widthCm: 52, heightCm: 62 },
+      sweater: { construction: 'yoke', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
+      cardigan: { construction: 'raglan', showSeamGuides: false, neckWidthRatio: 0.42, armholeDropRatio: 0.4 },
+      cardiganButtons: { buttonGapCm: 9 },
+      wrapX: false,
+    });
+    expect(legacyRaglan.garment).toBe('sweater');
+    expect(legacyRaglan.sweater).toMatchObject({
+      frontStyle: 'cardigan',
+      construction: 'raglan',
+      neckline: 'crew',
+      showSeamGuides: false,
+      neckWidthRatio: 0.42,
+      armholeDropRatio: 0.4,
+    });
+    expect('cardigan' in legacyRaglan).toBe(false);
+    expect(legacyRaglan.cardiganButtons.buttonGapCm).toBe(9);
+
+    const legacyVNeck = normalizeGarmentLayout({
+      garment: 'cardigan',
+      targetSize: { widthCm: 52, heightCm: 62 },
+      sweater: { construction: 'yoke', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
+      cardigan: { construction: 'v-neck', showSeamGuides: true, neckWidthRatio: 0.34, armholeDropRatio: 0.34 },
+    });
+    expect(legacyVNeck.sweater).toMatchObject({ frontStyle: 'cardigan', construction: 'drop', neckline: 'v-neck' });
+    expect(resolveGarmentMeasurements(legacyVNeck).frontDropCm).toBeGreaterThan(
+      resolveGarmentMeasurements(legacyRaglan).frontDropCm,
+    );
+  });
+
+  test('strict schema validates orthogonal controls and still accepts legacy cardigan aliases', () => {
+    const canonical = validateGarmentLayoutStrict({
+      garment: 'sweater',
+      sweater: { construction: 'set-in', frontStyle: 'cardigan', neckline: 'v-neck' },
+    });
+    expect(canonical.ok).toBe(true);
+    if (canonical.ok) {
+      expect(canonical.state.sweater).toMatchObject({
+        construction: 'set-in',
+        frontStyle: 'cardigan',
+        neckline: 'v-neck',
+      });
+    }
+
+    const legacy = validateGarmentLayoutStrict({
+      garment: 'cardigan',
+      cardigan: { construction: 'v-neck' },
+    });
+    expect(legacy.ok).toBe(true);
+    if (legacy.ok) {
+      expect(legacy.state.garment).toBe('sweater');
+      expect(legacy.state.sweater).toMatchObject({ frontStyle: 'cardigan', neckline: 'v-neck', construction: 'drop' });
+    }
+
+    const bad = validateGarmentLayoutStrict({
+      garment: 'sweater',
+      sweater: { frontStyle: 'zip', neckline: 'scoop' },
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      const fields = new Set(bad.errors.map((e) => e.field));
+      expect(fields.has('sweater.frontStyle')).toBe(true);
+      expect(fields.has('sweater.neckline')).toBe(true);
+    }
+  });
+
+  test('fit, instructions, and buttons support set-in cardigan combinations and legacy cardigan inputs', () => {
+    const legacy = fitGarmentDeterministic({
+      garment: 'cardigan',
+      cardigan: { construction: 'v-neck' },
+      motifs: [],
+    });
+    expect(legacy.layout.garment).toBe('sweater');
+    expect(legacy.layout.sweater).toMatchObject({ frontStyle: 'cardigan', neckline: 'v-neck', construction: 'drop' });
+
+    const fitted = fitGarmentDeterministic({
+      garment: 'sweater',
+      sweater: { frontStyle: 'cardigan', construction: 'set-in', neckline: 'crew' },
+      motifs: [],
+    });
+    expect(fitted.layout.sweater).toMatchObject({
+      frontStyle: 'cardigan',
+      construction: 'set-in',
+      neckline: 'crew',
+    });
+    expect(resolveSweaterSeamMetrics(fitted.layout, 104, 160).construction).toBe('set-in');
+
+    const composed = composeGarmentCore(fitted.layout, {}, 'Set-in cardigan');
+    const ins = generateGarmentInstructions(composed, fitted.layout, 'Set-in cardigan');
+    expect(ins.frontStyle).toBe('cardigan');
+    expect(ins.neckline).toBe('crew');
+    expect(ins.cardiganButtons).not.toBeNull();
+    expect(ins.assemblyOrder.some((step) => step.section === 'Cardigan band & buttons')).toBe(true);
+    const md = garmentInstructionsToMarkdown(ins);
+    expect(md).toContain('- **Garment:** cardigan');
+    expect(md).toContain('Cardigan buttons & placket');
+  });
+
+  test('supports rolled bottom-edge and cuff finishes with matching instructions', () => {
+    const base = defaultGarmentLayout({ garment: 'sweater' });
+    expect(base.sweater).toMatchObject({ hemFinish: 'ribbed', cuffFinish: 'ribbed' });
+
+    const bad = validateGarmentLayoutStrict({
+      garment: 'sweater',
+      sweater: { hemFinish: 'frayed', cuffFinish: 'raw' },
+    });
+    expect(bad.ok).toBe(false);
+    if (!bad.ok) {
+      const fields = new Set(bad.errors.map((e) => e.field));
+      expect(fields.has('sweater.hemFinish')).toBe(true);
+      expect(fields.has('sweater.cuffFinish')).toBe(true);
+    }
+
+    const fitted = fitGarmentDeterministic({
+      garment: 'sweater',
+      sweater: { frontStyle: 'cardigan', hemFinish: 'rolled', cuffFinish: 'rolled' },
+      motifs: [],
+    });
+    expect(fitted.layout.sweater).toMatchObject({
+      frontStyle: 'cardigan',
+      hemFinish: 'rolled',
+      cuffFinish: 'rolled',
+    });
+
+    const composed = composeGarmentCore(fitted.layout, {}, 'Rolled cardigan');
+    const ins = generateGarmentInstructions(composed, fitted.layout, 'Rolled cardigan');
+    expect(ins.hemFinish).toBe('rolled');
+    expect(ins.cuffFinish).toBe('rolled');
+    const hemStep = ins.assemblyOrder.find((step) => step.section === 'Bottom edge');
+    expect(hemStep?.text).toContain('stockinette');
+    expect(hemStep?.text).toContain('curl naturally');
+    expect(ins.assemblyOrder.some((step) => step.section === 'Ribbing')).toBe(false);
+    expect(ins.assemblyOrder.find((step) => step.section === 'Sleeves (make 2)')?.text).toContain('rolled cuffs');
+
+    const md = garmentInstructionsToMarkdown(ins);
+    expect(md).toContain('- **Edge finishes:** bottom rolled · cuffs rolled');
+    expect(md).not.toContain('beginning with 10 rows of 1×1 cuff ribbing');
+
+    const ribbed = fitGarmentDeterministic({ garment: 'sweater', motifs: [] });
+    const ribbedIns = generateGarmentInstructions(
+      composeGarmentCore(ribbed.layout, {}, 'Ribbed sweater'),
+      ribbed.layout,
+      'Ribbed sweater',
+    );
+    expect(ribbedIns.hemFinish).toBe('ribbed');
+    expect(ribbedIns.cuffFinish).toBe('ribbed');
+    expect(ribbedIns.assemblyOrder.some((step) => step.section === 'Ribbing')).toBe(true);
+    expect(garmentInstructionsToMarkdown(ribbedIns)).not.toContain('Edge finishes');
   });
 });
 

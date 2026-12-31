@@ -1,3 +1,4 @@
+import { getEdenClient } from './eden';
 import type {
   ChartDiff,
   ChartLayer,
@@ -92,6 +93,7 @@ export interface ProjectGarmentView {
   id: string;
   title: string;
   garment: GarmentType;
+  frontStyle: 'pullover' | 'cardigan' | null;
   baseYarnHex: string;
   widthCm: number;
   heightCm: number;
@@ -442,7 +444,13 @@ export const api = {
     request<DeviceLookup>('/auth/device/approve', withJson('POST', { userCode, ...(opts ?? {}) })),
   denyDeviceCode: (userCode: string) => request<{ ok: true }>('/auth/device/deny', withJson('POST', { userCode })),
 
-  listCrafts: () => request<{ crafts: CraftDef[] }>('/crafts'),
+  listCrafts: async () => {
+    const { data, error, status } = await getEdenClient().api.crafts.get();
+    if (!data || !('crafts' in data)) {
+      throw new ApiError(`Could not load crafts (${status}).`, status, error);
+    }
+    return data;
+  },
   listCharts: () => request<{ charts: ChartSummary[] }>('/charts'),
   createChart: (input: CreateChartRequest) => request<ChartRecord>('/charts', withJson('POST', input)),
   createQrChart: (input: {
@@ -498,7 +506,7 @@ export const api = {
     request<{ chartId: string; state: GarmentLayoutState; updatedAt: string }>(`/charts/${id}/garment`, withJson('PUT', state)),
   listGarments: () => request<{ garments: Array<GarmentSummary & { version: number }> }>('/garments'),
   getGarment: (id: string) => request<GarmentRecord & { version: number }>(`/garments/${id}`),
-  createGarment: (input: { title?: string; garment?: GarmentType; state?: GarmentLayoutState; fromChartId?: string }) =>
+  createGarment: (input: { title?: string; garment?: GarmentType | 'cardigan'; state?: GarmentLayoutState; fromChartId?: string }) =>
     request<GarmentRecord & { version: number }>('/garments', withJson('POST', input)),
   updateGarment: (id: string, patch: { title?: string; state?: GarmentLayoutState }, expectedVersion: number) =>
     request<GarmentRecord & { version: number }>(`/garments/${id}`, withJson('PATCH', { ...patch, expectedVersion })),

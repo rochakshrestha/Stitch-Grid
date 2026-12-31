@@ -7,6 +7,18 @@ All notable changes to StitchGrid are documented in this file. The format is bas
 
 ### Added
 
+- **Unified sweater styles: pullover and cardigan are one garment** — Garment Studio now has one
+  Sweater garment with independent **Front** (`pullover` / `cardigan`), **Construction**
+  (`drop` / `raglan` / `set-in` / `yoke`), **Neckline** (`crew` / `v-neck`), and **Sleeves**
+  (`sleeves` / `sleeveless`) controls, so combinations such as a V-neck raglan cardigan or set-in
+  cardigan work without duplicate options. Sweater bottom edges and sleeve cuffs can each use a
+  **Ribbed** or **Rolled** stockinette finish (`sweater.hemFinish` / `sweater.cuffFinish`), with
+  roll depth reusing `rib.rows` / `rib.cuffRows` and matching canvas badges, knit previews and
+  written instructions. The published layout schema is now v2
+  (`sweater.frontStyle`, `sweater.neckline`, `sweater.hemFinish`, `sweater.cuffFinish`); legacy
+  `garment: "cardigan"` layouts, browser prefs, and API/fit inputs are normalized on read, and
+  garment/project summaries expose `frontStyle` for cardigan labels. The chart editor's live preview and Knit preview modal replace the separate
+  Cardigan tab with a Pullover/Cardigan toggle when Sweater is selected.
 - **Export studio grid color, dark-cell contrast & faster live preview** — the Customize & split
   export dialog now has a manual grid line color picker and an **Auto-contrast grid lines on dark
   cells** toggle (new `gridColor` and `gridContrast` render options across SVG/PNG/PDF/Stitch Fiddle

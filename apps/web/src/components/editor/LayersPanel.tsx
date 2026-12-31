@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import {
   ArrowDownToLine,
   ChevronDown,
@@ -11,6 +11,7 @@ import {
   FolderInput,
   FolderMinus,
   FolderPlus,
+  GripVertical,
   Layers,
   Layers2,
   Lock,
@@ -30,8 +31,45 @@ import {
   type ChartOp,
   type ChartRecord,
 } from '@stitchgrid/core';
+import {
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
 import { SpringPopover } from '@/components/SpringPopover';
 import { cn } from '@/lib/utils';
+
+type SortableHandleApi = Pick<ReturnType<typeof useSortable>, 'setActivatorNodeRef' | 'attributes' | 'listeners'>;
+
+function SortableLayerRow({
+  id,
+  children,
+}: {
+  id: string;
+  children: (handle: SortableHandleApi) => ReactNode;
+}) {
+  const { setNodeRef, transform, transition, isDragging, setActivatorNodeRef, attributes, listeners } = useSortable({ id });
+  return (
+    <div
+      ref={setNodeRef}
+      style={{ transform: CSS.Transform.toString(transform), transition }}
+      className={isDragging ? 'relative z-10 opacity-75' : undefined}
+    >
+      {children({ setActivatorNodeRef, attributes, listeners })}
+    </div>
+  );
+}
 
 function countLayerStitches(layer: ChartLayer): number {
   let count = 0;
@@ -83,6 +121,27 @@ export function LayersPanel({
   }, [layers]);
 
   const hiddenCount = layers.filter((l) => !l.visible).length;
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+  const sortableIds = useMemo(() => display.map((l) => l.id), [display]);
+
+  const handleDragEnd = (event: DragEndEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const source = layers.find((l) => l.id === active.id);
+    const target = layers.find((l) => l.id === over.id);
+    if (!source || !target) return;
+    if ((source.groupId ?? null) !== (target.groupId ?? null)) {
+      onNotify?.('Move layers within their group, or ungroup them before reordering across groups.', 'error');
+      return;
+    }
+    const targetIndex = layers.findIndex((l) => l.id === target.id);
+    if (targetIndex < 0) return;
+    onOps([{ type: 'layerReorder', id: source.id, toIndex: targetIndex }], `Reorder ${source.name}`);
+  };
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
@@ -281,14 +340,28 @@ export function LayersPanel({
     const count = stitchCounts.get(layer.id) ?? 0;
 
     return (
+      <SortableLayerRow key={layer.id} id={layer.id}>
+        {(handle) => (
       <div
-        key={layer.id}
         className={cn(
           'group flex items-center gap-1 rounded-lg border px-1.5 py-1 text-xs transition',
           active ? 'border-ink bg-white shadow-xs' : 'border-line bg-paper/60 hover:bg-white/70',
           layer.groupId && !active && 'bg-white/50',
         )}
       >
+        {layers.length > 1 && (
+          <button
+            type="button"
+            ref={handle.setActivatorNodeRef}
+            {...handle.attributes}
+            {...handle.listeners}
+            title={`Drag to reorder ${layer.name}`}
+            aria-label={`Drag to reorder ${layer.name}`}
+            className="shrink-0 cursor-grab touch-none rounded p-0.5 text-ink-soft/60 hover:bg-ink/6 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 active:cursor-grabbing"
+          >
+            <GripVertical className="h-3 w-3" />
+          </button>
+        )}
         {/* Up / down reorder buttons (kept inside group boundaries when grouped) */}
         {layers.length > 1 && (
           <div className="flex shrink-0 flex-col">
@@ -451,6 +524,8 @@ export function LayersPanel({
           </button>
         )}
       </div>
+        )}
+      </SortableLayerRow>
     );
   };
 
@@ -510,6 +585,8 @@ export function LayersPanel({
         </div>
       )}
 
+      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+        <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
       <div className="space-y-1">
         {items.map((item) => {
           if (item.kind === 'layer') return renderLayerRow(item.layer);
@@ -639,6 +716,8 @@ export function LayersPanel({
           );
         })}
       </div>
+        </SortableContext>
+      </DndContext>
 
       {layers.length > 1 && (
         <button
