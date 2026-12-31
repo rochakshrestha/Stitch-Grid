@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useMemo, useState, type ComponentType } from 'react';
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
 import {
   ArrowRight,
   Bot,
@@ -9,14 +10,16 @@ import {
   Copy,
   ExternalLink,
   Grid3x3,
+  Image as ImageIcon,
+  Keyboard,
   Layers,
   Loader2,
   LogOut,
   Menu,
+  Pencil,
   Plus,
   Search,
   Shirt,
-  Sparkles,
   Trash2,
   User,
   X,
@@ -28,8 +31,10 @@ import type { CreateChartMode } from '@/components/CreateChartPanel';
 import { ChartCard } from '@/components/ChartCard';
 import { ProjectCard } from '@/components/ProjectCard';
 import { ProjectGroupDialog, type ProjectGroupSelection } from '@/components/ProjectGroupDialog';
+import { ShortcutsHelpDialog } from '@/components/ShortcutsHelpDialog';
 import { api, garmentRenderUrl } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
+import { workspaceShortcutGroups } from '@/lib/shortcuts';
 import { CRAFT_META, cn } from '@/lib/utils';
 
 function lazyWithChunkRecovery<T extends ComponentType<any>>(load: () => Promise<{ default: T }>) {
@@ -122,6 +127,7 @@ function HomePage() {
   const [createMode, setCreateMode] = useState<CreateChartMode>('blank');
   const [newGarmentModalOpen, setNewGarmentModalOpen] = useState(false);
   const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [confirmDeleteGarmentId, setConfirmDeleteGarmentId] = useState<string | null>(null);
   const closeMobileNav = () => setMobileNavOpen(false);
 
@@ -259,6 +265,65 @@ function HomePage() {
     setShowCreateChart(false);
   };
 
+  const studioShortcutsEnabled =
+    view !== 'home' && !pairCode && !newGarmentModalOpen && !newProjectModalOpen && !shortcutsOpen;
+
+  useHotkeys(
+    [
+      {
+        hotkey: '/',
+        callback: (e) => {
+          const el = document.getElementById('workspace-chart-search') as HTMLInputElement | null;
+          if (!el) return;
+          e.preventDefault();
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          el.focus();
+          el.select();
+        },
+      },
+      { hotkey: 'N', callback: () => openNewChart('blank') },
+      { hotkey: 'I', callback: () => openNewChart('image') },
+      { hotkey: 'M', callback: () => openNewChart('project') },
+      { hotkey: 'G', callback: () => openNewGarmentModal() },
+    ],
+    {
+      enabled: studioShortcutsEnabled,
+      ignoreInputs: true,
+      preventDefault: false,
+      stopPropagation: false,
+      conflictBehavior: 'allow',
+    },
+  );
+
+  useHotkey(
+    '?',
+    () => setShortcutsOpen(true),
+    { enabled: studioShortcutsEnabled, ignoreInputs: true, conflictBehavior: 'allow' },
+  );
+
+  useHotkey(
+    'Mod+/',
+    (e) => {
+      e.preventDefault();
+      setShortcutsOpen((v) => !v);
+    },
+    { enabled: view !== 'home' && !pairCode && !newGarmentModalOpen && !newProjectModalOpen && !shortcutsOpen, ignoreInputs: false, conflictBehavior: 'allow' },
+  );
+
+  useHotkey(
+    'Escape',
+    () => {
+      if (newGarmentModalOpen) setNewGarmentModalOpen(false);
+      else if (mobileNavOpen) setMobileNavOpen(false);
+      else if (showCreateChart) closeNewChart();
+    },
+    {
+      enabled: view !== 'home' && !shortcutsOpen && !pairCode && !newProjectModalOpen && (newGarmentModalOpen || mobileNavOpen || showCreateChart),
+      ignoreInputs: false,
+      conflictBehavior: 'allow',
+    },
+  );
+
   const newGarmentModal = newGarmentModalOpen && (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-xs"
@@ -327,6 +392,17 @@ function HomePage() {
     />
   );
 
+  const shortcutsDialog = (
+    <ShortcutsHelpDialog
+      open={shortcutsOpen}
+      onClose={() => setShortcutsOpen(false)}
+      groups={workspaceShortcutGroups}
+      title="Studio workspace shortcuts"
+      subtitle="Jump straight into creating a chart, garment, or searching your library."
+      tip="Tip: press / anywhere in the studio to search charts, or ? to open this sheet."
+    />
+  );
+
   // Segregated Homepage view when opened via /?view=home
   if (view === 'home') {
     return (
@@ -363,21 +439,21 @@ function HomePage() {
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:h-16 sm:gap-6 sm:px-5">
           <Brand hideWordmarkOnTiny />
 
-          <nav className="hidden items-center gap-5 text-sm font-semibold text-ink-soft md:flex" aria-label="Studio">
+          <nav className="hidden items-center gap-6 text-sm font-medium text-ink-soft md:flex" aria-label="Studio">
             <a href="#projects" className="whitespace-nowrap shrink-0 transition hover:text-ink">
-              Projects{projects.length > 0 ? ` (${projects.length})` : ''}
+              Projects
             </a>
-            <a href="#garment-studio" className="whitespace-nowrap shrink-0 transition hover:text-coral-dark">
-              Garments{garments.length > 0 ? ` (${garments.length})` : ''}
+            <a href="#garment-studio" className="whitespace-nowrap shrink-0 transition hover:text-ink">
+              Garments
             </a>
             <a href="#charts" className="whitespace-nowrap shrink-0 transition hover:text-ink">
-              Charts{charts.length > 0 ? ` (${charts.length})` : ''}
+              Charts
             </a>
-            <Link to="/features" className="whitespace-nowrap shrink-0 transition hover:text-teal-dark">
+            <Link to="/features" className="whitespace-nowrap shrink-0 transition hover:text-ink">
               Features
             </Link>
             <Link to="/profile" search={{ section: 'agents' }} className="whitespace-nowrap shrink-0 transition hover:text-ink">
-              Agents &amp; MCP
+              Agents
             </Link>
           </nav>
 
@@ -508,45 +584,110 @@ function HomePage() {
       {newProjectDialog}
 
       <main>
-        {/* Focused Workspace Header */}
+        {/* Focused Workspace Header + Quick Start */}
         <section className="mx-auto max-w-6xl px-4 pt-8 pb-8 sm:px-5 sm:pt-10 sm:pb-10">
-          <div className="flex flex-col gap-5 border-b border-line pb-7 lg:flex-row lg:items-end lg:justify-between">
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
             <div className="min-w-0">
-              <span className="pill bg-teal-soft text-teal-dark">
-                <Sparkles className="h-3 w-3" />
-                {authEnabled ? 'Your workspace' : 'Local studio'}
-              </span>
-              <h1 className="mt-2.5 font-display text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
-                {authEnabled && user.name ? `Welcome back, ${user.name}` : 'Your StitchGrid studio'}
-              </h1>
-              <p className="mt-1.5 max-w-xl text-sm text-ink-soft">
-                Pick up a saved chart or garment, start a new pattern from scratch or image, or jump straight into your connected agent settings.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="mr-1 hidden items-center gap-3 rounded-xl border border-line bg-cream px-3.5 py-2 text-xs text-ink-soft tabular-nums sm:flex">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-ink-soft tabular-nums">
+                <span>{authEnabled ? 'Studio workspace' : 'Local studio'}</span>
+                <span aria-hidden="true">·</span>
                 <span>
-                  <strong className="font-semibold text-ink">{projects.length}</strong> project{projects.length === 1 ? '' : 's'}
+                  {projects.length} project{projects.length === 1 ? '' : 's'}
                 </span>
-                <span aria-hidden="true" className="h-3 w-px bg-line" />
+                <span aria-hidden="true">·</span>
                 <span>
-                  <strong className="font-semibold text-ink">{garments.length}</strong> garment{garments.length === 1 ? '' : 's'}
+                  {garments.length} garment{garments.length === 1 ? '' : 's'}
                 </span>
-                <span aria-hidden="true" className="h-3 w-px bg-line" />
+                <span aria-hidden="true">·</span>
                 <span>
-                  <strong className="font-semibold text-ink">{charts.length}</strong> chart{charts.length === 1 ? '' : 's'}
+                  {charts.length} chart{charts.length === 1 ? '' : 's'}
                 </span>
               </div>
-              <Link to="/profile" search={{ section: 'trash' }} className="btn btn-outline px-3 py-2 text-xs">
+              <h1 className="mt-1.5 font-display text-3xl font-semibold tracking-tight text-ink sm:text-4xl text-balance">
+                {authEnabled && user.name ? `Welcome back, ${user.name}` : 'Your StitchGrid studio'}
+              </h1>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-ink-soft">
+              <button
+                type="button"
+                onClick={() => setShortcutsOpen(true)}
+                className="inline-flex items-center gap-1.5 transition hover:text-ink whitespace-nowrap cursor-pointer"
+              >
+                <Keyboard className="h-3.5 w-3.5" />
+                Shortcuts
+              </button>
+              <Link to="/profile" search={{ section: 'trash' }} className="inline-flex items-center gap-1.5 transition hover:text-ink whitespace-nowrap">
                 <Trash2 className="h-3.5 w-3.5" />
                 Trash
               </Link>
-              <Link to="/profile" search={{ section: 'agents' }} className="btn btn-outline px-3 py-2 text-xs">
+              <Link to="/profile" search={{ section: 'agents' }} className="inline-flex items-center gap-1.5 transition hover:text-ink whitespace-nowrap">
                 <Bot className="h-3.5 w-3.5" />
                 Agents &amp; MCP
               </Link>
+              <Link to="/" search={{ view: 'home' }} className="inline-flex items-center gap-1.5 transition hover:text-ink whitespace-nowrap">
+                Overview
+              </Link>
             </div>
+          </div>
+
+          {/* 4-way quick-start strip */}
+          <div className="mt-6 grid grid-cols-1 gap-2.5 border-b border-line pb-8 sm:grid-cols-2 lg:grid-cols-4">
+            <button
+              type="button"
+              onClick={() => openNewChart('blank')}
+              className="group flex items-start gap-3 rounded-2xl border border-line bg-cream px-4 py-3.5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-ink/40 hover:bg-white hover:shadow-soft cursor-pointer"
+            >
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-paper text-ink transition group-hover:bg-ink group-hover:text-cream">
+                <Pencil className="h-4 w-4" strokeWidth={2.2} />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[13.5px] font-semibold text-ink">Draw blank</span>
+                <span className="mt-0.5 block text-[11.5px] leading-snug text-ink-soft">Empty stitch grid for any craft</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openNewChart('image')}
+              className="group flex items-start gap-3 rounded-2xl border border-line bg-cream px-4 py-3.5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-coral/50 hover:bg-white hover:shadow-soft cursor-pointer"
+            >
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-coral-soft text-coral-dark transition group-hover:bg-coral group-hover:text-white">
+                <ImageIcon className="h-4 w-4" strokeWidth={2.2} />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[13.5px] font-semibold text-ink">Single image</span>
+                <span className="mt-0.5 block text-[11.5px] leading-snug text-ink-soft">1 motif or SVG on one grid</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openNewChart('project')}
+              className="group flex items-start gap-3 rounded-2xl border border-line bg-cream px-4 py-3.5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-teal/50 hover:bg-white hover:shadow-soft cursor-pointer"
+            >
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-teal-soft text-teal-dark transition group-hover:bg-teal group-hover:text-white">
+                <Layers className="h-4 w-4" strokeWidth={2.2} />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[13.5px] font-semibold text-ink">Multi-part project</span>
+                <span className="mt-0.5 block text-[11.5px] leading-snug text-ink-soft">Split 2+ panels &amp; gauges</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={openNewGarmentModal}
+              className="group flex items-start gap-3 rounded-2xl border border-line bg-cream px-4 py-3.5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-coral/50 hover:bg-white hover:shadow-soft cursor-pointer"
+            >
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-butter-soft text-[#7c5506] transition group-hover:bg-ink group-hover:text-butter">
+                <Shirt className="h-4 w-4" strokeWidth={2.2} />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[13.5px] font-semibold text-ink">New garment</span>
+                <span className="mt-0.5 block text-[11.5px] leading-snug text-ink-soft">Compose beanie, sweater or mittens</span>
+              </span>
+            </button>
           </div>
         </section>
 
@@ -554,20 +695,23 @@ function HomePage() {
         <section id="projects" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-12 sm:scroll-mt-20 sm:px-5 sm:pb-14">
           <div className="mb-5 flex flex-wrap items-end justify-between gap-3 sm:mb-6">
             <div>
-              <div className="text-[11px] font-semibold tracking-[0.12em] text-coral uppercase">Group your work</div>
-              <h2 className="mt-1 flex items-center gap-3 font-display text-3xl font-semibold tracking-tight sm:text-4xl">
-                Your projects
-                {projects.length > 0 && (
-                  <span className="rounded-full bg-ink px-2.5 py-0.5 text-sm font-bold text-cream">{projects.length}</span>
-                )}
+              <h2 className="flex items-baseline gap-2.5 font-display text-3xl font-semibold tracking-tight text-ink">
+                Projects
+                <span className="font-sans text-base font-medium text-ink-soft tabular-nums">{projects.length}</span>
               </h2>
-            </div>
-            <div className="flex flex-col items-start gap-2.5 sm:items-end">
-              <p className="max-w-md text-sm leading-relaxed text-ink-soft">
-                Group charts and garments into projects — from multi-gauge mockups to a whole outfit or collection — with separate, editable
-                charts on a composite canvas.
+              <p className="mt-1 max-w-lg text-sm leading-relaxed text-ink-soft">
+                Group related charts and garments together — from multi-gauge mockups to complete collections.
               </p>
-              <button type="button" onClick={openNewProjectModal} className="btn btn-primary px-4 py-2.5 text-[13px]">
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openNewChart('project')}
+                className="btn btn-outline px-3.5 py-2 text-[13px]"
+              >
+                Import multi-part
+              </button>
+              <button type="button" onClick={openNewProjectModal} className="btn btn-dark px-4 py-2 text-[13px]">
                 <Plus className="h-4 w-4" strokeWidth={2.5} />
                 New project
               </button>
@@ -619,234 +763,255 @@ function HomePage() {
           )}
         </section>
 
-        {/* Garment Studio */}
-        <section id="garment-studio" className="mx-auto max-w-6xl scroll-mt-24 px-4 pb-12 sm:scroll-mt-20 sm:px-5 sm:pb-14">
-          <div className="card overflow-hidden border-coral/25 bg-gradient-to-br from-cream via-white to-coral-soft/45 p-5 sm:p-7">
-            <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
-              <div className="min-w-0 max-w-xl">
-                <span className="pill bg-coral-soft text-coral-dark">
-                  <Shirt className="h-3.5 w-3.5" />
-                  Beanie, Sweater, Mittens &amp; Free Size
-                </span>
-                <h2 className="mt-3 font-display text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
-                  Garment Studio
-                </h2>
-                <p className="mt-2 text-sm leading-relaxed text-ink-soft sm:text-[15px]">
-                  Mix motifs from any chart in your library, swap colors non-destructively, add stripe bands, and check live knit previews and yarn weight estimates.
-                </p>
-              </div>
-              <div className="flex shrink-0 flex-wrap items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={openNewGarmentModal}
-                  className="btn btn-primary px-4 py-2.5 text-[13.5px] sm:px-5 sm:py-3"
-                >
-                  <Plus className="h-4 w-4" strokeWidth={2.5} />
-                  New garment
-                </button>
-                {recentCharts[0] && (
-                  <Link
-                    to="/garment/$chartId"
-                    params={{ chartId: recentCharts[0].id }}
-                    className="btn btn-outline px-4 py-2.5 text-[13.5px] sm:py-3"
-                  >
-                    <Shirt className="h-4 w-4" />
-                    Fit latest chart
-                  </Link>
-                )}
-              </div>
+        {/* Garment Studio — open layout without nested card wrapper */}
+        <section id="garment-studio" className="mx-auto max-w-6xl scroll-mt-24 border-t border-line px-4 py-12 sm:scroll-mt-20 sm:px-5 sm:py-14">
+          <div className="mb-5 flex flex-wrap items-end justify-between gap-4 sm:mb-6">
+            <div className="min-w-0 max-w-xl">
+              <h2 className="flex items-baseline gap-2.5 font-display text-3xl font-semibold tracking-tight text-ink">
+                Garment Studio
+                <span className="font-sans text-base font-medium text-ink-soft tabular-nums">{garments.length}</span>
+              </h2>
+              <p className="mt-1 text-sm leading-relaxed text-ink-soft">
+                Place motifs across beanie, sweater, cardigan, mittens, or free-size silhouettes with live knit previews and yarn weight estimates.
+              </p>
             </div>
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {recentCharts[0] && (
+                <Link
+                  to="/garment/$chartId"
+                  params={{ chartId: recentCharts[0].id }}
+                  className="btn btn-outline px-3.5 py-2 text-[13px]"
+                >
+                  <Shirt className="h-3.5 w-3.5" />
+                  Fit latest chart
+                </Link>
+              )}
+              <button
+                type="button"
+                onClick={openNewGarmentModal}
+                className="btn btn-primary px-4 py-2 text-[13px]"
+              >
+                <Plus className="h-4 w-4" strokeWidth={2.5} />
+                New garment
+              </button>
+            </div>
+          </div>
 
-            {garments.length > 0 && (
-              <div className="mt-5 border-t border-line/80 pt-4">
-                <div className="mb-2.5 flex items-baseline justify-between gap-2">
-                  <span className="text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">
-                    Saved garments ({garments.length})
-                  </span>
-                </div>
-                <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-                  {garments.map((g) => {
-                    const isConfirming = confirmDeleteGarmentId === g.id;
-                    const typeLabel =
-                      g.garment === 'beanie'
-                        ? 'Beanie'
-                        : g.garment === 'sweater'
-                          ? 'Sweater'
-                          : g.garment === 'cardigan'
-                            ? 'Cardigan'
-                            : g.garment === 'mittens'
-                              ? 'Mittens'
-                              : 'Free size';
-                    return (
-                      <article
-                        key={g.id}
-                        className="group relative overflow-hidden rounded-2xl border border-line-strong/80 bg-white/95 transition-all duration-200 hover:-translate-y-0.5 hover:border-teal/50 hover:bg-white hover:shadow-pop"
-                      >
-                        <Link
-                          to="/garments/$garmentId"
-                          params={{ garmentId: g.id }}
-                          className="block focus:outline-none"
-                        >
-                          <div className="editor-bg relative flex h-36 items-center justify-center overflow-hidden border-b border-line/80 p-3">
-                            <GarmentThumb
-                              id={g.id}
-                              version={g.version}
-                              title={g.title}
-                              baseYarnHex={g.baseYarnHex}
-                            />
+          {garments.length > 0 ? (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {garments.map((g) => {
+                const isConfirming = confirmDeleteGarmentId === g.id;
+                const typeLabel =
+                  g.garment === 'beanie'
+                    ? 'Beanie'
+                    : g.garment === 'sweater'
+                      ? 'Sweater'
+                      : g.garment === 'cardigan'
+                        ? 'Cardigan'
+                        : g.garment === 'mittens'
+                          ? 'Mittens'
+                          : 'Free size';
+                return (
+                  <article
+                    key={g.id}
+                    className="card group relative overflow-hidden transition-all duration-200 hover:-translate-y-0.5 hover:shadow-pop"
+                  >
+                    <Link
+                      to="/garments/$garmentId"
+                      params={{ garmentId: g.id }}
+                      className="block focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-teal/40"
+                    >
+                      <div className="editor-bg relative flex h-40 items-center justify-center overflow-hidden border-b border-line p-3">
+                        <GarmentThumb
+                          id={g.id}
+                          version={g.version}
+                          title={g.title}
+                          baseYarnHex={g.baseYarnHex}
+                        />
+                      </div>
+                      <div className="px-4 py-3.5">
+                        <div className="flex items-start justify-between gap-2 pr-12">
+                          <h3 className="truncate font-display text-[17px] leading-snug font-semibold text-ink group-hover:text-teal-dark transition-colors">
+                            {g.title}
+                          </h3>
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-ink-soft tabular-nums">
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-ink/85">
                             <span
-                              className="absolute bottom-2 left-2.5 inline-flex items-center gap-1.5 rounded-full border border-black/10 bg-cream/90 px-2 py-0.5 text-[10px] font-semibold text-ink-soft backdrop-blur"
-                              title={`Base yarn ${g.baseYarnHex}`}
-                            >
-                              <span
-                                className="h-2.5 w-2.5 rounded-full border border-black/15"
-                                style={{ backgroundColor: g.baseYarnHex }}
-                                aria-hidden="true"
-                              />
-                              {typeLabel}
-                            </span>
-                          </div>
-                          <div className="flex items-start justify-between gap-2 px-3.5 py-3">
-                            <div className="min-w-0">
-                              <div className="truncate font-display text-[17px] leading-snug font-semibold text-ink group-hover:text-teal-dark">
-                                {g.title}
-                              </div>
-                              <div className="mt-0.5 truncate text-[11px] text-ink-soft tabular-nums">
-                                {g.widthCm}×{g.heightCm} cm · {g.motifCount} motif{g.motifCount === 1 ? '' : 's'}
-                                {g.stripeCount > 0 ? ` · ${g.stripeCount} band${g.stripeCount === 1 ? '' : 's'}` : ''}
-                              </div>
-                            </div>
-                            <span className="mt-0.5 shrink-0 rounded-full bg-ink/5 px-2 py-0.5 text-[10px] font-medium text-ink-soft tabular-nums">
-                              v{g.version}
-                            </span>
-                          </div>
-                        </Link>
-                        <div className="absolute top-2 right-2">
-                          {isConfirming ? (
-                            <div className="animate-pop flex items-center gap-1 rounded-xl border border-line bg-cream/95 p-1 text-[10.5px] shadow-soft backdrop-blur">
-                              <button
-                                type="button"
-                                disabled={deleteGarmentMut.isPending}
-                                onClick={() => deleteGarmentMut.mutate({ id: g.id, version: g.version })}
-                                className="rounded-lg bg-coral-dark px-2 py-1 font-semibold text-white hover:opacity-90 disabled:opacity-50"
-                              >
-                                Delete
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteGarmentId(null)}
-                                className="rounded-lg px-1.5 py-1 font-semibold text-ink-soft hover:bg-paper"
-                              >
-                                No
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="flex items-center gap-1 rounded-xl border border-line/80 bg-cream/90 p-0.5 opacity-100 shadow-soft backdrop-blur sm:opacity-0 sm:transition sm:group-hover:opacity-100 sm:focus-within:opacity-100">
-                              <button
-                                type="button"
-                                disabled={duplicateGarmentMut.isPending}
-                                onClick={() => duplicateGarmentMut.mutate(g.id)}
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-ink-soft transition hover:bg-white hover:text-ink"
-                                title="Duplicate garment"
-                                aria-label={`Duplicate ${g.title}`}
-                              >
-                                <Copy className="h-3.5 w-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteGarmentId(g.id)}
-                                className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-ink-soft transition hover:bg-coral-soft hover:text-coral-dark"
-                                title="Delete garment"
-                                aria-label={`Delete ${g.title}`}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
+                              className="h-2 w-2 rounded-full border border-black/15"
+                              style={{ backgroundColor: g.baseYarnHex }}
+                              aria-hidden="true"
+                            />
+                            {typeLabel}
+                          </span>
+                          <span aria-hidden="true" className="text-ink-soft/45">·</span>
+                          <span>
+                            {g.widthCm}×{g.heightCm} cm
+                          </span>
+                          <span aria-hidden="true" className="text-ink-soft/45">·</span>
+                          <span>
+                            {g.motifCount} motif{g.motifCount === 1 ? '' : 's'}
+                          </span>
+                          {g.stripeCount > 0 && (
+                            <>
+                              <span aria-hidden="true" className="text-ink-soft/45">·</span>
+                              <span>
+                                {g.stripeCount} band{g.stripeCount === 1 ? '' : 's'}
+                              </span>
+                            </>
                           )}
                         </div>
-                      </article>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {recentCharts.length > 0 && (
-              <div className="mt-5 border-t border-line/80 pt-4">
-                <div className="mb-2.5 text-[11px] font-semibold tracking-[0.1em] text-ink-soft uppercase">
-                  Pick a chart to fit on a garment
-                </div>
-                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-                  {recentCharts.slice(0, 6).map((chart) => (
-                    <Link
-                      key={chart.id}
-                      to="/garment/$chartId"
-                      params={{ chartId: chart.id }}
-                      className="group flex items-center justify-between gap-3 rounded-xl border border-line-strong/80 bg-white/90 px-3.5 py-2.5 transition hover:-translate-y-0.5 hover:border-coral/50 hover:bg-white hover:shadow-soft"
-                    >
-                      <div className="min-w-0">
-                        <div className="truncate text-sm font-semibold text-ink group-hover:text-coral-dark">{chart.title}</div>
-                        <div className="mt-0.5 text-[11.5px] text-ink-soft">
-                          {chart.width}×{chart.height} · {CRAFT_META[chart.craft]?.short ?? chart.craft}
+                        <div className="mt-2 flex items-center justify-end text-[11px] font-mono text-ink-soft/80 tabular-nums">
+                          v{g.version}
                         </div>
                       </div>
-                      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-coral-soft text-coral-dark transition group-hover:bg-coral group-hover:text-white">
-                        <Shirt className="h-4 w-4" />
-                      </span>
                     </Link>
-                  ))}
-                </div>
+                    <div className="absolute top-2.5 right-2.5">
+                      {isConfirming ? (
+                        <div className="animate-pop flex items-center gap-1 rounded-xl border border-line bg-cream/95 p-1 text-[10.5px] shadow-soft backdrop-blur">
+                          <button
+                            type="button"
+                            disabled={deleteGarmentMut.isPending}
+                            onClick={() => deleteGarmentMut.mutate({ id: g.id, version: g.version })}
+                            className="rounded-lg bg-coral-dark px-2 py-1 font-semibold text-white hover:opacity-90 disabled:opacity-50"
+                          >
+                            Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteGarmentId(null)}
+                            className="rounded-lg px-1.5 py-1 font-semibold text-ink-soft hover:bg-paper"
+                          >
+                            No
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1 rounded-xl border border-line/80 bg-cream/90 p-0.5 opacity-100 shadow-soft backdrop-blur sm:opacity-0 sm:transition sm:group-hover:opacity-100 sm:focus-within:opacity-100">
+                          <button
+                            type="button"
+                            disabled={duplicateGarmentMut.isPending}
+                            onClick={() => duplicateGarmentMut.mutate(g.id)}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-ink-soft transition hover:bg-white hover:text-ink"
+                            title="Duplicate garment"
+                            aria-label={`Duplicate ${g.title}`}
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteGarmentId(g.id)}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-ink-soft transition hover:bg-coral-soft hover:text-coral-dark"
+                            title="Delete garment"
+                            aria-label={`Delete ${g.title}`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex flex-col items-center justify-between gap-4 rounded-2xl border border-dashed border-line-strong bg-cream/60 p-6 text-center sm:flex-row sm:text-left">
+              <div>
+                <h3 className="font-display text-lg font-semibold text-ink">No saved garments yet</h3>
+                <p className="mt-0.5 text-sm text-ink-soft">Pick a silhouette to compose motifs, stripes, and live yarn estimates.</p>
               </div>
-            )}
-          </div>
+              <button type="button" onClick={openNewGarmentModal} className="btn btn-outline shrink-0 px-4 py-2 text-[13px]">
+                <Plus className="h-4 w-4" />
+                Start a garment
+              </button>
+            </div>
+          )}
+
+          {recentCharts.length > 0 && (
+            <div className="mt-6 pt-5 border-t border-line/70">
+              <div className="mb-2.5 text-xs font-semibold text-ink-soft">
+                Quick-fit a chart onto a garment
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                {recentCharts.slice(0, 6).map((chart) => (
+                  <Link
+                    key={chart.id}
+                    to="/garment/$chartId"
+                    params={{ chartId: chart.id }}
+                    className="group flex items-center justify-between gap-3 rounded-xl border border-line bg-cream/85 px-3.5 py-2.5 transition hover:border-coral/45 hover:bg-white"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold text-ink group-hover:text-coral-dark">{chart.title}</div>
+                      <div className="mt-0.5 text-[11.5px] text-ink-soft tabular-nums">
+                        {CRAFT_META[chart.craft]?.short ?? chart.craft} · {chart.width}×{chart.height}
+                      </div>
+                    </div>
+                    <ArrowRight className="h-4 w-4 shrink-0 text-ink-soft transition group-hover:translate-x-0.5 group-hover:text-coral-dark" />
+                  </Link>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Charts */}
         <section
           id="charts"
           className={cn(
-            'mx-auto w-full scroll-mt-24 px-4 pb-16 sm:scroll-mt-20 sm:px-5 sm:pb-20',
-            showCreateChart && createMode === 'image' ? 'max-w-[1800px]' : 'max-w-6xl',
+            'mx-auto w-full scroll-mt-24 border-t border-line px-4 pt-12 pb-16 sm:scroll-mt-20 sm:px-5 sm:pt-14 sm:pb-20',
+            showCreateChart && (createMode === 'image' || createMode === 'project') ? 'max-w-[1800px]' : 'max-w-6xl',
           )}
         >
           <div className="mb-5 flex flex-wrap items-end justify-between gap-3 sm:mb-6">
             <div>
-              <div className="text-[11px] font-semibold tracking-[0.12em] text-teal uppercase">Your library</div>
-              <h2 className="mt-1 flex items-center gap-3 font-display text-3xl font-semibold tracking-tight sm:text-4xl">
-                Your charts
-                {charts.length > 0 && (
-                  <span className="rounded-full bg-ink px-2.5 py-0.5 text-sm font-bold text-cream">{charts.length}</span>
-                )}
+              <h2 className="flex items-baseline gap-2.5 font-display text-3xl font-semibold tracking-tight text-ink">
+                Charts
+                <span className="font-sans text-base font-medium text-ink-soft tabular-nums">{charts.length}</span>
               </h2>
-            </div>
-            <div className="flex flex-col items-start gap-2.5 sm:items-end">
-              <p className="max-w-sm text-sm leading-relaxed text-ink-soft">
-                Charts created here and by your agents over MCP all live in the same place.
+              <p className="mt-1 max-w-md text-sm leading-relaxed text-ink-soft">
+                Every chart you draw, import, or generate with agents over MCP lives here.
               </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {!showCreateChart && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => openNewChart('image')}
+                    className="btn btn-outline px-3.5 py-2 text-[13px]"
+                  >
+                    <ImageIcon className="h-3.5 w-3.5" />
+                    Import image
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openNewChart('project')}
+                    className="btn btn-outline px-3.5 py-2 text-[13px]"
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    Multi-part
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => (showCreateChart ? closeNewChart() : openNewChart('blank'))}
                 aria-expanded={showCreateChart}
                 aria-controls="new-chart-create"
-                className={cn(
-                  'btn px-4 py-2.5 text-[13.5px]',
-                  showCreateChart ? 'btn-outline' : 'btn-primary',
-                )}
+                className={cn('btn px-4 py-2 text-[13px]', showCreateChart ? 'btn-outline' : 'btn-primary')}
               >
                 {showCreateChart ? <X className="h-4 w-4" /> : <Plus className="h-4 w-4" strokeWidth={2.5} />}
-                {showCreateChart ? 'Close new chart' : 'New chart'}
+                {showCreateChart ? 'Close creator' : 'New chart'}
               </button>
             </div>
           </div>
 
           {showCreateChart && (
-            <div id="new-chart-create" className="mb-6 scroll-mt-24 sm:scroll-mt-20">
-              <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+            <div id="new-chart-create" className="mb-8 scroll-mt-24 sm:scroll-mt-20">
+              <div className="mb-3.5 flex flex-wrap items-end justify-between gap-3">
                 <div>
-                  <div className="text-[11px] font-semibold tracking-[0.12em] text-coral uppercase">Start creating</div>
-                  <h3 className="mt-1 font-display text-2xl font-semibold tracking-tight sm:text-3xl">Start a new chart</h3>
-                  <p className="mt-1 max-w-xl text-sm leading-relaxed text-ink-soft">
-                    Pick a craft and draw from scratch — or upload a mockup image and let StitchGrid extract the grid, palette and empty background for you.
+                  <h3 className="font-display text-2xl font-semibold tracking-tight text-ink">Start something new</h3>
+                  <p className="mt-0.5 max-w-2xl text-sm text-ink-soft">
+                    Choose a blank canvas, convert a single image or SVG into one chart, split a multi-panel mockup into a composite project, or build a scannable QR grid.
                   </p>
                 </div>
               </div>
@@ -916,10 +1081,11 @@ function HomePage() {
                   <div className="relative flex-1">
                     <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-ink-soft" />
                     <input
+                      id="workspace-chart-search"
                       type="search"
                       value={chartSearch}
                       onChange={(e) => setChartSearch(e.target.value)}
-                      placeholder="Search charts by name or craft…"
+                      placeholder="Search charts by name or craft… ( / )"
                       aria-label="Search charts"
                       className="input py-2 pl-9 pr-9 text-xs sm:text-sm"
                     />
@@ -1110,6 +1276,7 @@ function HomePage() {
           </div>
         </div>
       </footer>
+      {shortcutsDialog}
     </div>
   );
 }
@@ -1152,6 +1319,7 @@ function GarmentThumb({
         v: version,
       })}
       alt={`Preview of ${title}`}
+      referrerPolicy="no-referrer"
       loading="lazy"
       onError={() => setFailed(true)}
       className="max-h-full max-w-full rounded-md object-contain drop-shadow-[0_6px_10px_rgba(29,43,47,0.16)] transition-transform duration-200 group-hover:scale-[1.04]"

@@ -3,7 +3,9 @@ import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
+  AlertCircle,
   ArrowLeft,
+  ArrowRight,
   Bot,
   Check,
   CheckCircle2,
@@ -23,6 +25,7 @@ import {
   Shield,
   Trash2,
   User,
+  X,
 } from 'lucide-react';
 import { Brand } from '@/components/Brand';
 import { REST_ENDPOINTS } from '@/lib/restEndpoints';
@@ -354,60 +357,98 @@ function ProfilePage() {
   const trashProjects = trashQuery.data?.projects ?? [];
   const trashCount = trashCharts.length + trashProjects.length;
 
-  const sections: Array<{ id: SectionId; label: string; icon: typeof User; count?: number }> = [
-    { id: 'profile', label: 'Profile & account', icon: User },
-    { id: 'agents', label: 'Agents & MCP', icon: Bot, count: MCP_TOOL_COUNT },
-    { id: 'trash', label: 'Trash', icon: Trash2, count: trashCount },
-    ...(authEnabled
-      ? ([
-          { id: 'password', label: 'Password & security', icon: Lock },
-          { id: 'keys', label: 'API keys', icon: KeyRound, count: keysCount },
-          { id: 'clients', label: 'Connected clients', icon: Laptop, count: clientsCount },
-          { id: 'status', label: 'Server status', icon: Activity },
-        ] as Array<{ id: SectionId; label: string; icon: typeof User; count?: number }>)
-      : []),
+  const isNameDirty = authEnabled && name.trim() !== (user.name ?? '').trim();
+
+  type SectionItem = {
+    id: SectionId;
+    label: string;
+    icon: typeof User;
+    count?: number;
+    accent?: 'coral';
+  };
+
+  const sectionGroups: Array<{ label: string; items: SectionItem[] }> = [
+    {
+      label: 'Account',
+      items: [
+        { id: 'profile', label: 'Profile details', icon: User },
+        ...(authEnabled ? [{ id: 'password' as const, label: 'Password & security', icon: Lock }] : []),
+      ],
+    },
+    {
+      label: 'Agents & API',
+      items: [
+        { id: 'agents', label: 'Agents & MCP', icon: Bot, count: MCP_TOOL_COUNT },
+        ...(authEnabled
+          ? [
+              { id: 'keys' as const, label: 'API keys', icon: KeyRound, count: keysCount },
+              { id: 'clients' as const, label: 'Connected clients', icon: Laptop, count: clientsCount },
+            ]
+          : []),
+      ],
+    },
+    {
+      label: 'Studio',
+      items: [
+        {
+          id: 'trash',
+          label: 'Trash',
+          icon: Trash2,
+          count: trashCount,
+          accent: trashCount > 0 ? 'coral' : undefined,
+        },
+        ...(authEnabled ? [{ id: 'status' as const, label: 'Server status', icon: Activity }] : []),
+      ],
+    },
   ];
+
+  const sections: SectionItem[] = sectionGroups.flatMap((group) => group.items);
 
   return (
     <div className="paper-dots min-h-screen overflow-x-clip">
-      {/* Top Bar: Brand — Nav Links — Primary Action */}
+      {/* Top Bar: aligned with Workspace header */}
       <header className="sticky top-0 z-30 border-b border-line-strong/80 bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-8 px-4 sm:px-6">
+        <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-4 px-4 sm:h-16 sm:gap-8 sm:px-6">
           <Brand />
 
           <nav className="hidden items-center gap-6 text-sm font-semibold text-ink-soft md:flex" aria-label="Primary">
             <Link to="/" className="whitespace-nowrap shrink-0 transition hover:text-ink">
               Studio
             </Link>
-            <a href="/#charts" className="whitespace-nowrap shrink-0 transition hover:text-ink">
-              Charts
-            </a>
-            <a href="/#projects" className="whitespace-nowrap shrink-0 transition hover:text-ink">
-              Projects
-            </a>
-            <a href="/#garment-studio" className="whitespace-nowrap shrink-0 transition hover:text-ink">
-              Garments
-            </a>
+            <Link
+              to="/"
+              search={{ view: 'home' }}
+              className="whitespace-nowrap shrink-0 transition hover:text-ink"
+            >
+              Overview
+            </Link>
+            <Link to="/features" className="whitespace-nowrap shrink-0 transition hover:text-ink">
+              Features
+            </Link>
             <span className="whitespace-nowrap shrink-0 text-ink underline decoration-coral decoration-2 underline-offset-4">
               Profile
             </span>
           </nav>
 
           <div className="flex shrink-0 items-center gap-2">
+            <Link to="/" className="btn btn-outline hidden px-3.5 py-2 text-[13px] whitespace-nowrap shrink-0 sm:inline-flex">
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back to studio
+            </Link>
             {authEnabled ? (
               <button
                 type="button"
                 onClick={() => void handleSignOut()}
                 disabled={signingOut}
-                className="btn btn-outline px-3.5 py-2 text-[13px] whitespace-nowrap shrink-0"
+                className="btn btn-dark px-3.5 py-2 text-[13px] whitespace-nowrap shrink-0"
               >
                 {signingOut ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <LogOut className="h-3.5 w-3.5" />}
                 Sign out
               </button>
             ) : (
-              <Link to="/" className="btn btn-dark px-3.5 py-2 text-[13px] whitespace-nowrap shrink-0">
+              <Link to="/" className="btn btn-dark px-3.5 py-2 text-[13px] whitespace-nowrap shrink-0 sm:hidden">
                 <ArrowLeft className="h-3.5 w-3.5" />
-                Back to studio
+                Studio
               </Link>
             )}
           </div>
@@ -415,18 +456,27 @@ function ProfilePage() {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
-        <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-line pb-5">
+        <div className="mb-6 flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5">
           <div>
-            <Link to="/" className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-soft transition hover:text-ink">
+            <Link to="/" className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink-soft transition hover:text-ink sm:hidden">
               <ArrowLeft className="h-3.5 w-3.5" />
-              Studio home
+              Back to studio
             </Link>
-            <h1 className="mt-1.5 font-display text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
+            <h1 className="mt-1 font-display text-3xl font-semibold tracking-tight text-ink sm:mt-0 sm:text-4xl">
               Account &amp; Profile
             </h1>
             <p className="mt-1 text-sm text-ink-soft">
-              Manage your identity, password, scoped API keys, paired MCP devices, and instance status.
+              Manage your identity, agents, API keys, paired devices, and recoverable trash.
             </p>
+          </div>
+          <div className="hidden items-center gap-2 text-xs text-ink-soft tabular-nums sm:flex">
+            <span>{authEnabled ? 'Authenticated session' : 'Local single-user mode'}</span>
+            {user.createdAt && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>Joined {new Date(user.createdAt).toLocaleDateString()}</span>
+              </>
+            )}
           </div>
         </div>
 
@@ -450,16 +500,20 @@ function ProfilePage() {
               >
                 <item.icon className="h-3.5 w-3.5" />
                 <span>{item.label}</span>
-                {item.count !== undefined && <span className="tabular-nums opacity-75">({item.count})</span>}
+                {item.count !== undefined && (
+                  <span className={cn('tabular-nums', active ? 'opacity-80' : item.accent === 'coral' ? 'text-coral-dark' : 'opacity-70')}>
+                    {item.count}
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
 
-        <div className="grid items-start gap-8 lg:grid-cols-[260px_1fr]">
-          {/* Left Sticky Rail */}
+        <div className="grid items-start gap-8 lg:grid-cols-[248px_1fr]">
+          {/* Left Sticky Rail — open layout without nested cards */}
           <aside className="hidden space-y-6 lg:sticky lg:top-24 lg:block">
-            <div className="card p-4">
+            <div className="border-b border-line pb-5">
               <div className="flex items-center gap-3">
                 <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-ink font-display text-base font-semibold text-cream">
                   {initialsFor(user.name, user.email)}
@@ -468,78 +522,91 @@ function ProfilePage() {
                   <div className="truncate font-display text-base font-semibold text-ink">
                     {user.name || 'Local Studio'}
                   </div>
-                  <div className="truncate text-xs text-ink-soft">{user.email}</div>
+                  <div className="truncate text-xs text-ink-soft" title={user.email}>
+                    {user.email}
+                  </div>
                 </div>
               </div>
-              <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-line pt-3 text-[11px] text-ink-soft">
-                <span>{authEnabled ? 'Authenticated' : 'Local mode'}</span>
-                {user.createdAt && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">Joined {new Date(user.createdAt).toLocaleDateString()}</span>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <nav className="space-y-1" aria-label="Profile navigation">
-              {sections.map((item) => {
-                const active = activeSection === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setSection(item.id)}
-                    className={cn(
-                      'flex w-full items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-left text-[13px] font-semibold transition cursor-pointer',
-                      active
-                        ? 'bg-ink text-cream shadow-soft'
-                        : 'text-ink-soft hover:bg-cream hover:text-ink',
-                    )}
-                  >
-                    <span className="inline-flex min-w-0 items-center gap-2.5">
-                      <item.icon className="h-4 w-4 shrink-0" />
-                      <span className="truncate whitespace-nowrap">{item.label}</span>
-                    </span>
-                    {item.count !== undefined && (
-                      <span className={cn('text-xs tabular-nums', active ? 'text-cream/80' : 'text-ink-soft')}>
-                        {item.count}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-
-            <div className="border-t border-line pt-4">
-              <div className="mb-2 text-[11px] font-semibold tracking-wider text-ink-soft uppercase">Studio library</div>
-              <dl className="divide-y divide-line text-xs">
-                <div className="flex items-center justify-between py-2">
-                  <dt className="text-ink-soft">Charts</dt>
-                  <dd className="font-mono font-semibold text-ink tabular-nums">{chartsCount}</dd>
+              <dl className="mt-4 grid grid-cols-3 divide-x divide-line text-center">
+                <div className="px-1">
+                  <dt className="text-[10.5px] font-medium text-ink-soft">Charts</dt>
+                  <dd className="mt-0.5 font-mono text-sm font-semibold text-ink tabular-nums">{chartsCount}</dd>
                 </div>
-                <div className="flex items-center justify-between py-2">
-                  <dt className="text-ink-soft">Projects</dt>
-                  <dd className="font-mono font-semibold text-ink tabular-nums">{projectsCount}</dd>
+                <div className="px-1">
+                  <dt className="text-[10.5px] font-medium text-ink-soft">Projects</dt>
+                  <dd className="mt-0.5 font-mono text-sm font-semibold text-ink tabular-nums">{projectsCount}</dd>
                 </div>
-                <div className="flex items-center justify-between py-2">
-                  <dt className="text-ink-soft">Garments</dt>
-                  <dd className="font-mono font-semibold text-ink tabular-nums">{garmentsCount}</dd>
+                <div className="px-1">
+                  <dt className="text-[10.5px] font-medium text-ink-soft">Garments</dt>
+                  <dd className="mt-0.5 font-mono text-sm font-semibold text-ink tabular-nums">{garmentsCount}</dd>
                 </div>
               </dl>
             </div>
+
+            <nav className="space-y-5" aria-label="Profile navigation">
+              {sectionGroups.map((group) => (
+                <div key={group.label}>
+                  <div className="mb-1.5 px-3 text-[10.5px] font-semibold tracking-[0.12em] text-ink-soft/80 uppercase">
+                    {group.label}
+                  </div>
+                  <div className="space-y-0.5">
+                    {group.items.map((item) => {
+                      const active = activeSection === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setSection(item.id)}
+                          aria-current={active ? 'page' : undefined}
+                          className={cn(
+                            'flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] font-semibold transition cursor-pointer',
+                            active
+                              ? 'bg-ink text-cream shadow-soft'
+                              : 'text-ink-soft hover:bg-cream hover:text-ink',
+                          )}
+                        >
+                          <span className="inline-flex min-w-0 items-center gap-2.5">
+                            <item.icon className="h-4 w-4 shrink-0" />
+                            <span className="truncate whitespace-nowrap">{item.label}</span>
+                          </span>
+                          {item.count !== undefined && (
+                            <span
+                              className={cn(
+                                'text-xs tabular-nums',
+                                active
+                                  ? 'text-cream/80'
+                                  : item.accent === 'coral'
+                                    ? 'font-semibold text-coral-dark'
+                                    : 'text-ink-soft',
+                              )}
+                            >
+                              {item.count}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </nav>
           </aside>
 
           {/* Main Section Canvas */}
-          <div className="min-w-0 space-y-6">
+          <div key={activeSection} className="animate-rise min-w-0 space-y-6">
             {activeSection === 'profile' && (
               <>
                 <section className="card p-5 sm:p-6">
-                  <div className="border-b border-line pb-4">
-                    <h2 className="font-display text-xl font-semibold text-ink">Profile details</h2>
-                    <p className="mt-1 text-xs text-ink-soft">
-                      Update how your name appears in version history, collaborative presence, and agent activity.
-                    </p>
+                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-4">
+                    <div>
+                      <h2 className="font-display text-xl font-semibold text-ink">Profile details</h2>
+                      <p className="mt-1 text-xs text-ink-soft">
+                        Update how your name appears in version history, collaborative presence, and agent activity.
+                      </p>
+                    </div>
+                    {isNameDirty && (
+                      <span className="text-xs font-semibold text-coral-dark">Unsaved changes</span>
+                    )}
                   </div>
 
                   <form onSubmit={handleProfileSubmit} className="mt-5 space-y-4">
@@ -564,7 +631,11 @@ function ProfilePage() {
                           id="profile-name"
                           type="text"
                           value={name}
-                          onChange={(e) => setName(e.target.value)}
+                          onChange={(e) => {
+                            setName(e.target.value);
+                            if (profileMsg) setProfileMsg(null);
+                            if (profileErr) setProfileErr(null);
+                          }}
                           maxLength={80}
                           placeholder="Your name"
                           className="input"
@@ -596,123 +667,225 @@ function ProfilePage() {
                         </div>
                       </div>
                       <div>
-                        <div className="label">Session status</div>
+                        <div className="label">Session mode</div>
                         <div className="rounded-xl border border-line bg-paper/50 px-3 py-2 text-xs text-ink-soft tabular-nums">
-                          {authEnabled ? 'Signed-in session' : 'Local single-user mode (authentication disabled)'}
+                          {authEnabled ? 'Signed-in session' : 'Local single-user mode'}
                           {user.createdAt ? ` · Joined ${relativeTime(user.createdAt)}` : ''}
                         </div>
                       </div>
                     </div>
 
                     {profileErr && (
-                      <p role="alert" className="rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
-                        {profileErr}
+                      <p role="alert" className="flex items-center gap-2 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
+                        <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                        <span>{profileErr}</span>
                       </p>
                     )}
                     {profileMsg && (
-                      <p role="status" className="flex items-center gap-1.5 rounded-xl border border-teal/30 bg-teal-soft px-3 py-2 text-xs font-medium text-teal-dark">
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                        {profileMsg}
+                      <p role="status" className="flex items-center justify-between gap-2 rounded-xl border border-teal/30 bg-teal-soft px-3 py-2 text-xs font-medium text-teal-dark">
+                        <span className="flex items-center gap-1.5">
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                          {profileMsg}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setProfileMsg(null)}
+                          className="rounded p-0.5 transition hover:bg-teal/15"
+                          aria-label="Dismiss message"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
                       </p>
                     )}
 
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                       <span className="text-xs text-ink-soft">
                         {authEnabled
-                          ? 'Changes apply immediately across web and MCP version logs.'
-                          : 'Enable authentication on the server to edit your name or manage API keys.'}
+                          ? 'Applies across web version history and MCP logs.'
+                          : 'Enable server auth to edit your display name or create API keys.'}
                       </span>
                       {authEnabled && (
-                        <button type="submit" disabled={profileMut.isPending} className="btn btn-dark px-4 py-2 text-[13px]">
-                          {profileMut.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                          Save changes
-                        </button>
+                        <div className="flex items-center gap-2">
+                          {isNameDirty && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setName(user.name ?? '');
+                                setProfileErr(null);
+                                setProfileMsg(null);
+                              }}
+                              className="btn btn-outline px-3 py-2 text-[13px]"
+                            >
+                              Reset
+                            </button>
+                          )}
+                          <button
+                            type="submit"
+                            disabled={!isNameDirty || profileMut.isPending}
+                            className="btn btn-dark px-4 py-2 text-[13px] disabled:opacity-50"
+                          >
+                            {profileMut.isPending && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                            Save changes
+                          </button>
+                        </div>
                       )}
                     </div>
                   </form>
                 </section>
 
-                {authEnabled && (
-                  <section className="card p-5 sm:p-6">
-                    <h2 className="font-display text-lg font-semibold text-ink">Security &amp; integrations</h2>
-                    <div className="mt-4 divide-y divide-line">
-                      <div className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0">
-                        <div>
-                          <div className="text-sm font-semibold text-ink">Scoped API keys</div>
-                          <div className="text-xs text-ink-soft tabular-nums">
-                            {keysCount} active key{keysCount === 1 ? '' : 's'} for REST &amp; MCP integrations
-                          </div>
-                        </div>
-                        <button type="button" onClick={() => setSection('keys')} className="btn btn-outline px-3 py-1.5 text-xs">
-                          Manage keys
-                        </button>
-                      </div>
-                      <div className="flex flex-wrap items-center justify-between gap-3 py-3">
-                        <div>
-                          <div className="text-sm font-semibold text-ink">Connected clients</div>
-                          <div className="text-xs text-ink-soft tabular-nums">
-                            {clientsCount} paired device{clientsCount === 1 ? '' : 's'} with rotating short-lived tokens
-                          </div>
-                        </div>
-                        <button type="button" onClick={() => setSection('clients')} className="btn btn-outline px-3 py-1.5 text-xs">
-                          Manage clients
-                        </button>
-                      </div>
-                      <div className="flex flex-wrap items-center justify-between gap-3 py-3">
-                        <div>
-                          <div className="text-sm font-semibold text-ink">Password</div>
-                          <div className="text-xs text-ink-soft">Update password and revoke old tokens or other sessions</div>
-                        </div>
-                        <button type="button" onClick={() => setSection('password')} className="btn btn-outline px-3 py-1.5 text-xs">
-                          Change password
-                        </button>
-                      </div>
-                      <div className="flex flex-wrap items-center justify-between gap-3 py-3 last:pb-0">
-                        <div>
-                          <div className="text-sm font-semibold text-ink">Instance status</div>
-                          <div className="text-xs text-ink-soft">
-                            {statusQuery.data
-                              ? `Email reset: ${statusQuery.data.emailReset.enabled ? 'Ready' : 'Not configured'} · Backups: ${statusQuery.data.s3Backup.enabled ? 'Enabled' : 'Off'}`
-                              : 'Email reset & S3 backup configuration health'}
-                          </div>
-                        </div>
-                        <button type="button" onClick={() => setSection('status')} className="btn btn-outline px-3 py-1.5 text-xs">
-                          View status
-                        </button>
-                      </div>
-                    </div>
-                  </section>
-                )}
-
-                <section className="card p-5 sm:p-6">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 className="font-display text-lg font-semibold text-ink">Agents &amp; MCP setup</h2>
-                      <p className="mt-0.5 text-xs text-ink-soft tabular-nums">
-                        Connect Claude Desktop, Claude Code, Cursor, or REST clients using {MCP_TOOL_COUNT} MCP tools.
-                      </p>
-                    </div>
-                    <button type="button" onClick={() => setSection('agents')} className="btn btn-outline px-3 py-1.5 text-xs">
-                      <Bot className="h-3.5 w-3.5" />
-                      Open MCP setup
-                    </button>
+                {/* Consolidated hairline-divided summary ledger */}
+                <section className="card overflow-hidden">
+                  <div className="border-b border-line px-5 py-4 sm:px-6">
+                    <h2 className="font-display text-lg font-semibold text-ink">Workspace &amp; security overview</h2>
+                    <p className="mt-0.5 text-xs text-ink-soft">
+                      Quick access to connected agents, credentials, recovery, and instance health.
+                    </p>
                   </div>
-                </section>
-
-                <section className="card p-5 sm:p-6">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h2 className="font-display text-lg font-semibold text-ink">Trash &amp; recovery</h2>
-                      <p className="mt-0.5 text-xs text-ink-soft tabular-nums">
-                        {trashCount === 0
-                          ? 'No deleted charts or projects waiting in trash.'
-                          : `${trashCount} deleted item${trashCount === 1 ? '' : 's'} can be restored or permanently purged.`}
-                      </p>
-                    </div>
-                    <button type="button" onClick={() => setSection('trash')} className="btn btn-outline px-3 py-1.5 text-xs">
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Open trash{trashCount > 0 ? ` (${trashCount})` : ''}
+                  <div className="divide-y divide-line">
+                    <button
+                      type="button"
+                      onClick={() => setSection('agents')}
+                      className="group flex w-full items-center justify-between gap-4 px-5 py-3.5 text-left transition hover:bg-cream/60 sm:px-6 cursor-pointer"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-teal-soft text-teal-dark">
+                          <Bot className="h-4 w-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-ink">Agents &amp; MCP setup</div>
+                          <div className="truncate text-xs text-ink-soft tabular-nums">
+                            {MCP_TOOL_COUNT} MCP tools · Claude Desktop, Claude Code, Cursor &amp; REST
+                          </div>
+                        </div>
+                      </div>
+                      <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-ink-soft transition group-hover:translate-x-0.5 group-hover:text-ink">
+                        Open
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </span>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSection('trash')}
+                      className="group flex w-full items-center justify-between gap-4 px-5 py-3.5 text-left transition hover:bg-cream/60 sm:px-6 cursor-pointer"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span
+                          className={cn(
+                            'flex h-9 w-9 shrink-0 items-center justify-center rounded-xl',
+                            trashCount > 0 ? 'bg-coral-soft text-coral-dark' : 'bg-paper text-ink-soft',
+                          )}
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-ink">Trash &amp; recovery</div>
+                          <div className="truncate text-xs text-ink-soft tabular-nums">
+                            {trashCount === 0
+                              ? 'Empty · No deleted charts or projects waiting'
+                              : `${trashCount} deleted item${trashCount === 1 ? '' : 's'} ready to restore or purge`}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-ink-soft transition group-hover:translate-x-0.5 group-hover:text-ink">
+                        {trashCount > 0 ? `Review (${trashCount})` : 'Open'}
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </span>
+                    </button>
+
+                    {authEnabled && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setSection('keys')}
+                          className="group flex w-full items-center justify-between gap-4 px-5 py-3.5 text-left transition hover:bg-cream/60 sm:px-6 cursor-pointer"
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-paper text-ink">
+                              <KeyRound className="h-4 w-4" />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold text-ink">Scoped API keys</div>
+                              <div className="truncate text-xs text-ink-soft tabular-nums">
+                                {keysCount} active key{keysCount === 1 ? '' : 's'} for REST &amp; MCP integrations
+                              </div>
+                            </div>
+                          </div>
+                          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-ink-soft transition group-hover:translate-x-0.5 group-hover:text-ink">
+                            Manage
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setSection('clients')}
+                          className="group flex w-full items-center justify-between gap-4 px-5 py-3.5 text-left transition hover:bg-cream/60 sm:px-6 cursor-pointer"
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-paper text-ink">
+                              <Laptop className="h-4 w-4" />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold text-ink">Connected clients</div>
+                              <div className="truncate text-xs text-ink-soft tabular-nums">
+                                {clientsCount} paired device{clientsCount === 1 ? '' : 's'} with rotating short-lived tokens
+                              </div>
+                            </div>
+                          </div>
+                          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-ink-soft transition group-hover:translate-x-0.5 group-hover:text-ink">
+                            Manage
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setSection('password')}
+                          className="group flex w-full items-center justify-between gap-4 px-5 py-3.5 text-left transition hover:bg-cream/60 sm:px-6 cursor-pointer"
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-paper text-ink">
+                              <Lock className="h-4 w-4" />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold text-ink">Password &amp; security</div>
+                              <div className="truncate text-xs text-ink-soft">
+                                Rotate password and sign out other sessions
+                              </div>
+                            </div>
+                          </div>
+                          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-ink-soft transition group-hover:translate-x-0.5 group-hover:text-ink">
+                            Change
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setSection('status')}
+                          className="group flex w-full items-center justify-between gap-4 px-5 py-3.5 text-left transition hover:bg-cream/60 sm:px-6 cursor-pointer"
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-paper text-ink">
+                              <Activity className="h-4 w-4" />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold text-ink">Server status</div>
+                              <div className="truncate text-xs text-ink-soft">
+                                {statusQuery.data
+                                  ? `Email reset: ${statusQuery.data.emailReset.enabled ? 'Ready' : 'Not configured'} · Backups: ${statusQuery.data.s3Backup.enabled ? 'Enabled' : 'Off'}`
+                                  : 'Email reset & S3 backup configuration health'}
+                              </div>
+                            </div>
+                          </div>
+                          <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-ink-soft transition group-hover:translate-x-0.5 group-hover:text-ink">
+                            View
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 </section>
               </>
@@ -819,15 +992,28 @@ function ProfilePage() {
                 </div>
 
                 {(restoreChartMut.isError || purgeChartMut.isError || restoreProjectMut.isError || purgeProjectMut.isError) && (
-                  <p role="alert" className="mt-4 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
-                    {((restoreChartMut.error || purgeChartMut.error || restoreProjectMut.error || purgeProjectMut.error) as Error)?.message ||
-                      'Trash action failed.'}
+                  <p role="alert" className="mt-4 flex items-center gap-2 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {((restoreChartMut.error || purgeChartMut.error || restoreProjectMut.error || purgeProjectMut.error) as Error)?.message ||
+                        'Trash action failed.'}
+                    </span>
                   </p>
                 )}
                 {trashMsg && (
-                  <p role="status" className="mt-4 flex items-center gap-1.5 rounded-xl border border-teal/30 bg-teal-soft px-3 py-2 text-xs font-medium text-teal-dark">
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                    {trashMsg}
+                  <p role="status" className="mt-4 flex items-center justify-between gap-2 rounded-xl border border-teal/30 bg-teal-soft px-3 py-2 text-xs font-medium text-teal-dark">
+                    <span className="flex items-center gap-1.5">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                      {trashMsg}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setTrashMsg(null)}
+                      className="rounded p-0.5 transition hover:bg-teal/15"
+                      aria-label="Dismiss message"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
                   </p>
                 )}
 
@@ -837,14 +1023,19 @@ function ProfilePage() {
                       <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading trash…
                     </div>
                   ) : trashQuery.isError ? (
-                    <p role="alert" className="rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
-                      Could not load trash.
+                    <p role="alert" className="flex items-center gap-2 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                      <span>Could not load trash.</span>
                     </p>
                   ) : trashCount === 0 ? (
                     <div className="rounded-xl border border-dashed border-line-strong bg-white/60 px-6 py-12 text-center">
                       <Trash2 className="mx-auto h-6 w-6 text-ink-soft/60" />
                       <p className="mt-2 font-display text-lg font-semibold text-ink">Trash is empty</p>
                       <p className="mt-1 text-xs text-ink-soft">Deleted charts and projects will appear here for recovery.</p>
+                      <Link to="/" className="btn btn-outline mt-4 px-3.5 py-2 text-xs">
+                        <ArrowLeft className="h-3.5 w-3.5" />
+                        Back to studio
+                      </Link>
                     </div>
                   ) : (
                     <>
@@ -1046,8 +1237,9 @@ function ProfilePage() {
                     />
                   </div>
                   {pwErr && (
-                    <p role="alert" className="rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
-                      {pwErr}
+                    <p role="alert" className="flex items-center gap-2 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                      <span>{pwErr}</span>
                     </p>
                   )}
                   {pwMsg && (
@@ -1195,8 +1387,9 @@ function ProfilePage() {
                   )}
 
                   {keyErr && (
-                    <p role="alert" className="mt-4 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
-                      {keyErr}
+                    <p role="alert" className="mt-4 flex items-center gap-2 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                      <span>{keyErr}</span>
                     </p>
                   )}
                   {keyMsg && !keyErr && (
@@ -1427,8 +1620,9 @@ function ProfilePage() {
                 </div>
 
                 {keyErr && (
-                  <p role="alert" className="rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
-                    {keyErr}
+                  <p role="alert" className="flex items-center gap-2 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    <span>{keyErr}</span>
                   </p>
                 )}
 
@@ -1552,8 +1746,9 @@ function ProfilePage() {
                     <Loader2 className="h-3.5 w-3.5 animate-spin" /> Checking server status…
                   </div>
                 ) : statusQuery.isError || !statusQuery.data ? (
-                  <p role="alert" className="mt-4 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
-                    Could not load server status.
+                  <p role="alert" className="mt-4 flex items-center gap-2 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    <span>Could not load server status.</span>
                   </p>
                 ) : (
                   <div className="mt-5 grid gap-4 md:grid-cols-2">

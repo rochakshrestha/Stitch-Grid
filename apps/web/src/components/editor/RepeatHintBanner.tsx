@@ -4,6 +4,8 @@ import { cn } from '@/lib/utils';
 
 interface RepeatHintBannerProps {
   detection: RepeatDetectionResult;
+  kindLabel?: string;
+  alternateCount?: number;
   onReview: () => void;
   onDismiss: () => void;
 }
@@ -17,7 +19,7 @@ function copySummary(detection: RepeatDetectionResult): string {
   return `${axes.join(' × ')} · ${m.copies.length} ${m.copies.length === 1 ? 'copy' : 'copies'} of a ${m.motifCols} × ${m.motifRows} motif`;
 }
 
-export function RepeatHintBanner({ detection, onReview, onDismiss }: RepeatHintBannerProps) {
+export function RepeatHintBanner({ detection, kindLabel, alternateCount = 0, onReview, onDismiss }: RepeatHintBannerProps) {
   const m = detection.match;
   if (!m) return null;
   return (
@@ -33,11 +35,14 @@ export function RepeatHintBanner({ detection, onReview, onDismiss }: RepeatHintB
         <ScanSearch className="h-3.5 w-3.5" />
       </span>
       <span className="min-w-0 flex-1 leading-snug">
-        <span className="font-semibold">Repeating pattern detected on “{detection.layerName}”</span>
+        <span className="font-semibold">
+          {kindLabel ? `${kindLabel} detected` : 'Repeating pattern detected'} on “{detection.layerName}”
+        </span>
         <span className="block text-[11.5px] opacity-85 sm:inline sm:before:content-['_·_']">
           {copySummary(detection)}
           {m.hasTransforms ? ' · some copies are mirrored/rotated' : ''}
           {m.hasClipped ? ' · includes a clipped edge copy' : ''}
+          {alternateCount > 1 ? ` · ${alternateCount} options` : ''}
         </span>
         {!detection.splittable && detection.splitReason && (
           <span className="block text-[11px] opacity-85">{detection.splitReason}</span>

@@ -2,7 +2,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { flattenLayers, gridColLabel, gridRowLabel, resolveChartLayers, type ChartOp, type ChartRecord, type RepeatMatch } from '@stitchgrid/core';
 import { cn, contrastText, linePoints } from '@/lib/utils';
 import { GRID_CONTRAST_STYLES, numberIndexesForMode, type EditorViewOptions } from '@/lib/editor-view';
-import { clampMoveOffset, isCellsSelection, parseKey, planNonOverwritingMove, selectionBounds, type CellsSelectionMode, type RectSelection, type Selection, type WandMode } from '@/lib/selection';
+import { clampMoveOffset, isCellsSelection, keyOf, parseKey, planNonOverwritingMove, rasterizePolygonCells, selectionBounds, type CellsSelectionMode, type RectSelection, type SelectCombineOp, type SelectShapeMode, type Selection, type WandMode } from '@/lib/selection';
 import { layerHighlightBlink, type LayerHighlight } from '@/lib/layer-highlight';
 import { PointerOwnership, coalescedPointerSamples } from '@/lib/tablet-input';
 
@@ -79,6 +79,10 @@ interface EditorCanvasProps {
   /** Non-null while the editor is in “click to place” paste mode. */
   paste: ClipboardData | null;
   wandMode: WandMode;
+  /** Shape mode for the Select tool (box, freeform lasso, or paint single cells). */
+  selectShape?: SelectShapeMode;
+  /** Combine mode for the Select tool (replace, add, subtract, or intersect). */
+  selectOp?: SelectCombineOp;
   /** Active editing layer (used for accurate move previews). */
   activeLayerId?: string;
   /** True during a two-finger pinch/pan gesture; cancels in-progress drawing. */
@@ -87,6 +91,10 @@ interface EditorCanvasProps {
   onPickColor: (paletteIndex: number) => void;
   onHover: (cell: Cell | null) => void;
   onSelectionChange: (sel: Selection | null) => void;
+  /** Optional modifier-aware box selection commit (add / subtract / intersect). */
+  onSelectionBox?: (sel: RectSelection, op: SelectCombineOp) => void;
+  /** Optional freeform lasso / brush cell selection commit. */
+  onSelectionCells?: (keys: string[], mode: 'lasso' | 'brush', op: SelectCombineOp) => void;
   onMoveSelection: (dRow: number, dCol: number, allowOutside?: boolean, copy?: boolean) => void;
   onPasteAt: (row: number, col: number) => void;
   onColorWand: (row: number, col: number, modifiers?: { add?: boolean; subtract?: boolean }) => void;
@@ -102,6 +110,10 @@ interface EditorCanvasProps {
   onPenEvent?: (active: boolean) => void;
   /** Optional detected repeat overlay (motif copy outlines + copy numbers) shown while reviewing a split. */
   repeatPreview?: RepeatMatch | null;
+  /** Optional 1-based copy index hovered in the repeat review drawer to spotlight on canvas. */
+  hoveredRepeatCopy?: number | null;
+  /** Optional 1-based cells that differ in a near-exact repeat match. */
+  repeatMismatches?: Array<{ row: number; col: number }> | null;
   /** Selected layer/group highlight overlay on the canvas. */
   layerHighlight?: LayerHighlight | null;
   /** High-resolution timestamp of when the highlight was triggered, used for the blink animation. */
@@ -133,12 +145,14 @@ function insideSel(cell: Cell, sel: RectSelection): boolean {
 }
 
 export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(function EditorCanvas(props, ref) {
-  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive = false, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry = NO_SYMMETRY, onContextMenu, allowTouchInk = false, onPenEvent, repeatPreview = null, layerHighlight = null, layerHighlightStartedAt = null } = props;
+  const { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, selectShape = 'rect', selectOp = 'replace', activeLayerId, gestureActive = false, onOps, onPickColor, onHover, onSelectionChange, onSelectionBox, onSelectionCells, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry = NO_SYMMETRY, onContextMenu, allowTouchInk = false, onPenEvent, repeatPreview = null, hoveredRepeatCopy = null, repeatMismatches = null, layerHighlight = null, layerHighlightStartedAt = null } = props;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [hover, setHover] = useState<Cell | null>(null);
   const strokeRef = useRef<StrokeState | null>(null);
   const draftRef = useRef<DraftState | null>(null);
-  const selDraftRef = useRef<{ anchor: Cell; current: Cell } | null>(null);
+  const selDraftRef = useRef<{ anchor: Cell; current: Cell; op: SelectCombineOp } | null>(null);
+  const lassoDraftRef = useRef<{ points: Cell[]; op: SelectCombineOp } | null>(null);
+  const brushDraftRef = useRef<{ cells: Set<string>; last: Cell; op: SelectCombineOp } | null>(null);
   const moveRef = useRef<{ start: Cell; sel: Selection; copy: boolean } | null>(null);
   const moveOffsetRef = useRef<{ dRow: number; dCol: number } | null>(null);
   const colDragRef = useRef<{ anchor: number; last: number } | null>(null);
@@ -152,8 +166,8 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
   /** Offscreen committed-cells layer (background + doc fills + symbols); live stroke/overlays blit it. */
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const baseDepsRef = useRef<{ doc: ChartRecord; cellSize: number; showSymbols: boolean; cssW: number; cssH: number; dpr: number } | null>(null);
-  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent, repeatPreview, layerHighlight, layerHighlightStartedAt });
-  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent, repeatPreview, layerHighlight, layerHighlightStartedAt };
+  const propsRef = useRef({ doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, selectShape, selectOp, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onSelectionBox, onSelectionCells, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent, repeatPreview, hoveredRepeatCopy, repeatMismatches, layerHighlight, layerHighlightStartedAt });
+  propsRef.current = { doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, selectShape, selectOp, activeLayerId, gestureActive, onOps, onPickColor, onHover, onSelectionChange, onSelectionBox, onSelectionCells, onMoveSelection, onPasteAt, onColorWand, onLiveStroke, symmetry, onContextMenu, allowTouchInk, onPenEvent, repeatPreview, hoveredRepeatCopy, repeatMismatches, layerHighlight, layerHighlightStartedAt };
 
   const refreshRect = useCallback(() => {
     rectRef.current = canvasRef.current?.getBoundingClientRect() ?? null;
@@ -622,10 +636,80 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
       ctx.restore();
     };
 
-    // Selection overlay (marquee draft, dragging move, or committed selection)
+    // Selection overlay (marquee/lasso/brush draft, dragging move, or committed selection)
+    const opStrokeColor = (op: SelectCombineOp) =>
+      op === 'add' ? '#0f766e' : op === 'subtract' ? '#dc2626' : op === 'intersect' ? '#6d5bd0' : '#e0603c';
+    const opFillColor = (op: SelectCombineOp) =>
+      op === 'add'
+        ? 'rgba(15,118,110,0.22)'
+        : op === 'subtract'
+          ? 'rgba(220,38,38,0.22)'
+          : op === 'intersect'
+            ? 'rgba(109,91,208,0.22)'
+            : 'rgba(224,96,60,0.18)';
+
     if (!paste) {
+      if (p.selection && (p.tool === 'select' || p.tool === 'wand') && (selDraftRef.current?.op !== 'replace' || lassoDraftRef.current || brushDraftRef.current) && !moveActive) {
+        if (isCellsSelection(p.selection)) drawCellsSel(p.selection.cells, true);
+        else drawSelBox(p.selection, true);
+      }
+
       if (selDraftRef.current) {
-        drawSelBox(normalizeSel(selDraftRef.current.anchor, selDraftRef.current.current), true);
+        const sd = selDraftRef.current;
+        const box = normalizeSel(sd.anchor, sd.current);
+        if (sd.op === 'replace') {
+          drawSelBox(box, true);
+        } else {
+          ctx.save();
+          ctx.fillStyle = opFillColor(sd.op);
+          ctx.fillRect((box.col1 - 1) * cs, (box.row1 - 1) * cs, (box.col2 - box.col1 + 1) * cs, (box.row2 - box.row1 + 1) * cs);
+          ctx.restore();
+          drawSelBox(box, false, opStrokeColor(sd.op));
+        }
+      } else if (lassoDraftRef.current) {
+        const ld = lassoDraftRef.current;
+        if (ld.points.length > 0) {
+          const previewKeys = rasterizePolygonCells(ld.points, d.width, d.height);
+          ctx.save();
+          ctx.fillStyle = opFillColor(ld.op);
+          for (const k of previewKeys) {
+            const [r, c] = parseKey(k);
+            ctx.fillRect((c - 1) * cs, (r - 1) * cs, cs, cs);
+          }
+          ctx.beginPath();
+          ld.points.forEach((pt, idx) => {
+            const px = (pt.col - 0.5) * cs;
+            const py = (pt.row - 0.5) * cs;
+            if (idx === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          });
+          if (ld.points.length >= 3) ctx.closePath();
+          ctx.lineWidth = 3;
+          ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+          ctx.stroke();
+          ctx.lineWidth = 1.8;
+          ctx.strokeStyle = opStrokeColor(ld.op);
+          ctx.setLineDash([5, 4]);
+          ctx.stroke();
+          ctx.restore();
+        }
+      } else if (brushDraftRef.current) {
+        const bd = brushDraftRef.current;
+        if (bd.cells.size > 0) {
+          ctx.save();
+          const stroke = opStrokeColor(bd.op);
+          ctx.fillStyle = opFillColor(bd.op);
+          for (const k of bd.cells) {
+            const [r, c] = parseKey(k);
+            const x = (c - 1) * cs;
+            const y = (r - 1) * cs;
+            ctx.fillRect(x, y, cs, cs);
+            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = stroke;
+            ctx.strokeRect(x + 0.75, y + 0.75, Math.max(0, cs - 1.5), Math.max(0, cs - 1.5));
+          }
+          ctx.restore();
+        }
       } else if (moveActive && moveRef.current && moveOff) {
         const s = moveRef.current.sel;
         if (isCellsSelection(s)) {
@@ -643,32 +727,35 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
       }
     }
 
-    // Repeat-split preview: outline each detected copy, tint transformed/clipped copies and number them.
+    // Repeat-split preview: outline each detected copy, tint transformed/clipped copies, spotlight hovered copy, and mark near-match diffs.
     if (p.repeatPreview) {
       const m = p.repeatPreview;
+      const hasHovered = p.hoveredRepeatCopy != null;
       for (const copy of m.copies) {
         const x = (copy.col1 - 1) * cs;
         const y = (copy.row1 - 1) * cs;
         const w = (copy.col2 - copy.col1 + 1) * cs;
         const h = (copy.row2 - copy.row1 + 1) * cs;
         const transformed = copy.transform !== 'identity';
+        const isHovered = hasHovered && p.hoveredRepeatCopy === copy.index;
         const color = copy.clipped ? '#c98a12' : transformed ? '#6d5bd0' : '#0f766e';
         ctx.save();
+        if (hasHovered && !isHovered) ctx.globalAlpha = 0.35;
         ctx.fillStyle = copy.clipped
-          ? 'rgba(201,138,18,0.15)'
+          ? isHovered ? 'rgba(201,138,18,0.28)' : 'rgba(201,138,18,0.15)'
           : transformed
-            ? 'rgba(109,91,208,0.15)'
-            : 'rgba(15,118,110,0.12)';
+            ? isHovered ? 'rgba(109,91,208,0.28)' : 'rgba(109,91,208,0.15)'
+            : isHovered ? 'rgba(15,118,110,0.24)' : 'rgba(15,118,110,0.12)';
         ctx.fillRect(x, y, w, h);
         ctx.setLineDash(copy.clipped ? [6, 4] : []);
-        ctx.lineWidth = 4;
-        ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+        ctx.lineWidth = isHovered ? 6 : 4;
+        ctx.strokeStyle = 'rgba(255,255,255,0.95)';
         ctx.strokeRect(x + 2, y + 2, Math.max(0, w - 4), Math.max(0, h - 4));
-        ctx.lineWidth = 2;
+        ctx.lineWidth = isHovered ? 3 : 2;
         ctx.strokeStyle = color;
         ctx.strokeRect(x + 2, y + 2, Math.max(0, w - 4), Math.max(0, h - 4));
         const label = String(copy.index);
-        const badgeR = Math.max(7, Math.min(11, cs * 0.42));
+        const badgeR = Math.max(7, Math.min(isHovered ? 13 : 11, cs * 0.42));
         if (w >= 14 && h >= 14) {
           const bx = x + 2 + badgeR + 2;
           const by = y + 2 + badgeR + 2;
@@ -677,7 +764,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
           ctx.beginPath();
           ctx.arc(bx, by, badgeR, 0, Math.PI * 2);
           ctx.fill();
-          ctx.lineWidth = 1.5;
+          ctx.lineWidth = isHovered ? 2 : 1.5;
           ctx.strokeStyle = '#ffffff';
           ctx.stroke();
           ctx.fillStyle = '#ffffff';
@@ -688,6 +775,28 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
         } else if (w >= 4 && h >= 4) {
           ctx.fillStyle = color;
           ctx.fillRect(x + 2, y + 2, 4, 4);
+        }
+        ctx.restore();
+      }
+
+      if (p.repeatMismatches && p.repeatMismatches.length > 0) {
+        ctx.save();
+        for (const mm of p.repeatMismatches) {
+          const mx = (mm.col - 1) * cs;
+          const my = (mm.row - 1) * cs;
+          ctx.fillStyle = 'rgba(217, 79, 59, 0.28)';
+          ctx.fillRect(mx, my, cs, cs);
+          ctx.strokeStyle = '#c83e2b';
+          ctx.lineWidth = Math.max(1.5, Math.min(2.5, cs * 0.12));
+          ctx.strokeRect(mx + 1, my + 1, Math.max(0, cs - 2), Math.max(0, cs - 2));
+          if (cs >= 10) {
+            ctx.beginPath();
+            ctx.moveTo(mx + 3, my + 3);
+            ctx.lineTo(mx + cs - 3, my + cs - 3);
+            ctx.moveTo(mx + cs - 3, my + 3);
+            ctx.lineTo(mx + 3, my + cs - 3);
+            ctx.stroke();
+          }
         }
         ctx.restore();
       }
@@ -777,7 +886,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
   // Redraw when visual props or hover cell change (avoids full repaints on unrelated parent renders).
   useEffect(() => {
     redraw();
-  }, [redraw, doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, activeLayerId, symmetry, gestureActive, hover, repeatPreview, layerHighlight, layerHighlightStartedAt]);
+  }, [redraw, doc, cellSize, tool, colorId, showSymbols, view, selection, paste, wandMode, selectShape, selectOp, activeLayerId, symmetry, gestureActive, hover, repeatPreview, hoveredRepeatCopy, repeatMismatches, layerHighlight, layerHighlightStartedAt]);
 
   // Animate the alternating blink on the selected layer's squares while the highlight is showing.
   const highlightAnimating = Boolean(layerHighlight && layerHighlight.cells.length > 0 && layerHighlightStartedAt != null);
@@ -852,6 +961,8 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
     strokeRef.current = null;
     draftRef.current = null;
     selDraftRef.current = null;
+    lassoDraftRef.current = null;
+    brushDraftRef.current = null;
     moveRef.current = null;
     moveOffsetRef.current = null;
     propsRef.current.onLiveStroke?.(null);
@@ -942,18 +1053,49 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
     const sd = selDraftRef.current;
     if (sd) {
       const finalSelCell = finalCell ?? sd.current;
+      const op = sd.op;
       selDraftRef.current = null;
       const sel = normalizeSel(sd.anchor, finalSelCell);
       if (isTouch) setHoverCell(null);
       redraw();
-      propsRef.current.onSelectionChange(sel);
+      if (propsRef.current.onSelectionBox) propsRef.current.onSelectionBox(sel, op);
+      else propsRef.current.onSelectionChange(sel);
+      return;
+    }
+    const ld = lassoDraftRef.current;
+    if (ld) {
+      const { points, op } = ld;
+      lassoDraftRef.current = null;
+      if (isTouch) setHoverCell(null);
+      redraw();
+      const { doc: d, onSelectionCells } = propsRef.current;
+      const keys = rasterizePolygonCells(points, d.width, d.height);
+      if (keys.length > 0) onSelectionCells?.(keys, 'lasso', op);
+      return;
+    }
+    const bd = brushDraftRef.current;
+    if (bd) {
+      const { cells, op } = bd;
+      brushDraftRef.current = null;
+      if (isTouch) setHoverCell(null);
+      redraw();
+      const keys = [...cells];
+      if (keys.length > 0) propsRef.current.onSelectionCells?.(keys, 'brush', op);
       return;
     }
     if (isTouch) setHoverCell(null);
   };
 
   const hasAnyTransient = () =>
-    Boolean(strokeRef.current || draftRef.current || moveRef.current || selDraftRef.current || ownershipRef.current.hasActive);
+    Boolean(
+      strokeRef.current ||
+        draftRef.current ||
+        moveRef.current ||
+        selDraftRef.current ||
+        lassoDraftRef.current ||
+        brushDraftRef.current ||
+        ownershipRef.current.hasActive,
+    );
 
   const flushActiveStroke = () => {
     const own = ownershipRef.current;
@@ -1037,8 +1179,18 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
       p.onColorWand(cell.row, cell.col, { add: e.shiftKey, subtract: e.altKey });
       return;
     }
-    // Selecting inside an existing selection starts a move; holding Alt/Option makes it a copy.
-    if (p.tool === 'select' && p.selection) {
+    // Resolve boolean combine op for the Select tool: modifiers override the toolbar button.
+    const resolvedSelectOp: SelectCombineOp =
+      e.shiftKey && e.altKey
+        ? 'intersect'
+        : e.shiftKey
+          ? 'add'
+          : e.altKey
+            ? 'subtract'
+            : p.selectOp;
+
+    // Selecting inside an existing selection starts a move only in Box+Replace mode without Shift/Alt.
+    if (p.tool === 'select' && p.selection && p.selectShape === 'rect' && resolvedSelectOp === 'replace') {
       const sel = p.selection;
       const inside = isCellsSelection(sel)
         ? sel.cells.includes(`${cell.row},${cell.col}`)
@@ -1059,9 +1211,22 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
         return;
       }
     }
-    // With a pixel-set selected, Shift/Alt clicks keep acting like the wand (add / subtract).
-    if ((e.shiftKey || e.altKey) && p.tool === 'select' && p.selection && isCellsSelection(p.selection)) {
-      p.onColorWand(cell.row, cell.col, { add: e.shiftKey, subtract: e.altKey });
+    // Start a box, freeform lasso, or single-cell paint selection gesture (supporting add/subtract/intersect).
+    if (p.tool === 'select') {
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+      if (p.selectShape === 'lasso') {
+        lassoDraftRef.current = { points: [cell], op: resolvedSelectOp };
+      } else if (p.selectShape === 'brush') {
+        const set = new Set<string>([keyOf(cell.row, cell.col)]);
+        brushDraftRef.current = { cells: set, last: cell, op: resolvedSelectOp };
+      } else {
+        selDraftRef.current = { anchor: cell, current: cell, op: resolvedSelectOp };
+      }
+      scheduleRedraw();
       return;
     }
     // Alt-click picks a color from any tool
@@ -1107,20 +1272,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
       return;
     }
     if (p.tool === 'select') {
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        /* ignore */
-      }
-      const sel = p.selection;
-      const inside = sel ? (isCellsSelection(sel) ? sel.cells.includes(`${cell.row},${cell.col}`) : insideSel(cell, sel)) : false;
-      if (sel && inside) {
-        // Stitch selections inside the region already started a move/copy above.
-        return;
-      }
-      // Start a new marquee selection
-      selDraftRef.current = { anchor: cell, current: cell };
-      scheduleRedraw();
+      return;
     }
   };
 
@@ -1137,7 +1289,7 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
     if (own.hasActive && !own.owns(e)) return;
 
     const isTouch = e.pointerType === 'touch';
-    const isDragging = Boolean(strokeRef.current || draftRef.current || moveRef.current || selDraftRef.current);
+    const isDragging = Boolean(strokeRef.current || draftRef.current || moveRef.current || selDraftRef.current || lassoDraftRef.current || brushDraftRef.current);
 
     if (strokeRef.current) {
       const stroke = strokeRef.current;
@@ -1193,7 +1345,31 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
     if (selDraftRef.current && clamped) {
       const sd = selDraftRef.current;
       if (sd.current.row !== clamped.row || sd.current.col !== clamped.col) {
-        selDraftRef.current = { anchor: sd.anchor, current: clamped };
+        selDraftRef.current = { anchor: sd.anchor, current: clamped, op: sd.op };
+        scheduleRedraw();
+      }
+      return;
+    }
+    if (lassoDraftRef.current && clamped) {
+      const ld = lassoDraftRef.current;
+      const last = ld.points[ld.points.length - 1];
+      if (!last || last.row !== clamped.row || last.col !== clamped.col) {
+        ld.points.push(clamped);
+        scheduleRedraw();
+      }
+      return;
+    }
+    if (brushDraftRef.current && clamped) {
+      const bd = brushDraftRef.current;
+      if (bd.last.row !== clamped.row || bd.last.col !== clamped.col) {
+        const pts = linePoints(bd.last.row, bd.last.col, clamped.row, clamped.col);
+        for (let i = 1; i < pts.length; i++) {
+          const [rr, cc] = pts[i]!;
+          if (rr >= 1 && rr <= p.doc.height && cc >= 1 && cc <= p.doc.width) {
+            bd.cells.add(keyOf(rr, cc));
+          }
+        }
+        bd.last = clamped;
         scheduleRedraw();
       }
     }
@@ -1245,7 +1421,9 @@ export const EditorCanvas = forwardRef<EditorCanvasHandle, EditorCanvasProps>(fu
   else if (tool === 'fill') cursor = 'cell';
   else if (tool === 'wand') cursor = 'cell';
   else if (tool === 'select') {
-    if (hover && selection) {
+    if (selectShape === 'brush') cursor = 'cell';
+    else if (selectShape === 'lasso') cursor = 'crosshair';
+    else if (selectOp === 'replace' && hover && selection) {
       if (isCellsSelection(selection)) {
         if (selection.cells.includes(`${hover.row},${hover.col}`)) cursor = 'move';
       } else if (insideSel(hover, selection)) {

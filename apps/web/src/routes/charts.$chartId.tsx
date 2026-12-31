@@ -9,12 +9,14 @@ import {
   BetweenVerticalEnd,
   BetweenVerticalStart,
   BookOpen,
+  BoxSelect,
   Braces,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ClipboardPaste,
   ClipboardPlus,
+  Contrast,
   Columns3,
   Copy,
   CopyPlus,
@@ -35,17 +37,20 @@ import {
   Image as ImageIcon,
   Keyboard,
   Layers,
+  Lasso,
   LayoutGrid,
   Link2,
   ListChecks,
   Loader2,
   Lock,
   Maximize2,
+  Minimize2,
   Minus,
   MoreHorizontal,
   MousePointer2,
   Move,
   PaintBucket,
+  Paintbrush,
   PanelLeft,
   PanelRight,
   Pencil,
@@ -123,6 +128,15 @@ import { EditorViewMenu } from '@/components/editor/EditorViewMenu';
 import { SpringPopover } from '@/components/SpringPopover';
 import { loadEditorViewOptions, saveEditorViewOptions, type EditorViewOptions } from '@/lib/editor-view';
 import { buildLayerHighlight, LAYER_HIGHLIGHT_DURATION_MS } from '@/lib/layer-highlight';
+import {
+  candidateToDetection,
+  findRepeatCandidates,
+  planCandidateSplit,
+  summarizeLayerRepeats,
+  type FindRepeatsReport,
+  type RepeatCandidate,
+  type RepeatLayerSummary,
+} from '@/lib/repeat-finder';
 import { formatFinishedSize } from '@/lib/gauge';
 import { KnitPreviewModal } from '@/components/editor/KnitPreviewModal';
 import { TabletPreviewWorkspace } from '@/components/editor/TabletPreviewWorkspace';
@@ -132,19 +146,27 @@ import type { Garment } from '@/components/editor/KnitwearSvg';
 import {
   cellsOfColorIds,
   clampMoveOffset,
+  combineSelectionKeys,
+  fillSelectionHoles,
   findConnectedCells,
   findDuplicateOffset,
   findPatternMatches,
+  growSelectionCells,
+  intersectCellKeys,
+  invertSelectionCells,
   isCellsSelection,
   keyOf,
   mapCellKeys,
+  nonEmptyCellsSelection,
   insertLineOps,
   parseKey,
   planNonOverwritingMove,
   removeLineOps,
   scaleSelectionRect,
   selectionBounds,
+  selectionToCellKeys,
   shiftSelectionForInsert,
+  shrinkSelectionCells,
   SIMILAR_COLOR_MAX,
   SIMILAR_COLOR_THRESHOLD,
   similarColorIds,
@@ -154,11 +176,13 @@ import {
   type CellsSelection,
   type CellsSelectionMode,
   type RectSelection,
+  type SelectCombineOp,
+  type SelectShapeMode,
   type Selection,
   type WandMode,
 } from '@/lib/selection';
 import { BrandMark } from '@/components/Brand';
-import { editorShortcutGroups } from '@/lib/shortcuts';
+import { editorShortcutGroups, formatShortcutChord } from '@/lib/shortcuts';
 import { CRAFT_META, cn, copyText } from '@/lib/utils';
 import { clampCellSize, zoomCellSizeByWheel } from '@/lib/zoom';
 
@@ -280,7 +304,7 @@ const COLOR_PAINT_TOOLS: ReadonlySet<Tool> = new Set<Tool>(['draw', 'fill', 'lin
 const TOOLS: Array<{ id: Tool; icon: typeof Pencil; label: string; key: string; altTip?: string }> = [
   { id: 'draw', icon: Pencil, label: 'Draw', key: 'B', altTip: `${ALT_KEY_LABEL}-drag: copy selection · ${ALT_KEY_LABEL}-click: Pick color (I)` },
   { id: 'erase', icon: Eraser, label: 'Erase', key: 'E', altTip: `${ALT_KEY_LABEL}-drag: copy selection · ${ALT_KEY_LABEL}-click: Pick color (I)` },
-  { id: 'select', icon: MousePointer2, label: 'Select section', key: 'S', altTip: `${ALT_KEY_LABEL}-drag: copy selection · drag: move` },
+  { id: 'select', icon: MousePointer2, label: 'Select section', key: 'S', altTip: `Box, Lasso, or Paint · Shift-drag: add · ${ALT_KEY_LABEL}-drag: subtract` },
   { id: 'wand', icon: Wand2, label: 'Select color (wand)', key: 'W', altTip: `${ALT_KEY_LABEL}-click: Subtract from selection` },
   { id: 'fill', icon: PaintBucket, label: 'Fill area', key: 'G', altTip: `${ALT_KEY_LABEL}-click: Pick color (I)` },
   { id: 'line', icon: Minus, label: 'Line', key: 'L', altTip: `${ALT_KEY_LABEL}-click: Pick color (I)` },
@@ -379,7 +403,16 @@ function EditorPage() {
   const [repeatDialogOpen, setRepeatDialogOpen] = useState(false);
   const [repeatReview, setRepeatReview] = useState<RepeatDetectionResult | null>(null);
   const [repeatAuto, setRepeatAuto] = useState<RepeatDetectionResult | null>(null);
+  const [repeatAutoMeta, setRepeatAutoMeta] = useState<{ kindLabel?: string; alternateCount: number } | null>(null);
   const [dismissedRepeatSig, setDismissedRepeatSig] = useState('');
+  const [repeatTargetLayerId, setRepeatTargetLayerId] = useState('');
+  const [repeatScope, setRepeatScope] = useState<'layer' | 'selection'>('layer');
+  const [repeatAllowTransforms, setRepeatAllowTransforms] = useState(true);
+  const [repeatIgnoreBg, setRepeatIgnoreBg] = useState(false);
+  const [repeatMinPartial, setRepeatMinPartial] = useState(0.5);
+  const [repeatMinSimilarity, setRepeatMinSimilarity] = useState(1);
+  const [repeatSelectedCandidateId, setRepeatSelectedCandidateId] = useState<string | null>(null);
+  const [repeatHoveredCopy, setRepeatHoveredCopy] = useState<number | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -520,6 +553,15 @@ function EditorPage() {
     }
     return 'same';
   });
+  const [wandScope, setWandScope] = useState<'selection' | 'layer'>(() => {
+    try {
+      const saved = window.localStorage.getItem('stitchgrid:wand-scope');
+      if (saved === 'selection' || saved === 'layer') return saved;
+    } catch {
+      /* ignore */
+    }
+    return 'selection';
+  });
   const [wandTolerance, setWandTolerance] = useState<number>(() => {
     try {
       const saved = window.localStorage.getItem('stitchgrid:wand-tolerance');
@@ -534,6 +576,16 @@ function EditorPage() {
   });
   /** Swatches the user clicked to exclude for the currently previewed base color. */
   const [wandExcluded, setWandExcluded] = useState<{ baseId: string; ids: string[] }>({ baseId: '', ids: [] });
+  const [selectShape, setSelectShape] = useState<SelectShapeMode>(() => {
+    try {
+      const saved = window.localStorage.getItem('stitchgrid:select-shape');
+      if (saved === 'rect' || saved === 'lasso' || saved === 'brush') return saved;
+    } catch {
+      /* ignore */
+    }
+    return 'rect';
+  });
+  const [selectOp, setSelectOp] = useState<SelectCombineOp>('replace');
   const [selectionBarVertical, setSelectionBarVertical] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('stitchgrid:selection-bar-vertical') === '1';
@@ -865,14 +917,17 @@ function EditorPage() {
     }
     setDismissedRepeatSig(saved);
     setRepeatAuto(null);
+    setRepeatAutoMeta(null);
     setRepeatReview(null);
     setRepeatDialogOpen(false);
+    setRepeatHoveredCopy(null);
   }, [chartId]);
 
   // Automatic repeat hint: debounced scan of the active layer after edits/undo/layer switches.
   useEffect(() => {
     if (!doc) {
       setRepeatAuto(null);
+      setRepeatAutoMeta(null);
       return;
     }
     const timer = window.setTimeout(() => {
@@ -882,13 +937,25 @@ function EditorPage() {
         const resolved = resolveChartLayers(latest);
         const requested = activeLayerIdRef.current;
         const layerId = resolved.layers.some((l) => l.id === requested) ? requested : resolved.activeLayerId;
-        setRepeatAuto(detectRepeatsInChart(latest, { layerId }));
+        const report = findRepeatCandidates(latest, { layerId });
+        const best = report.candidates[0] ?? null;
+        if (best) {
+          setRepeatAuto(candidateToDetection(report, best));
+          setRepeatAutoMeta({
+            kindLabel: best.kind === 'exact' ? undefined : best.label,
+            alternateCount: report.candidates.length,
+          });
+        } else {
+          setRepeatAuto(null);
+          setRepeatAutoMeta(null);
+        }
       } catch {
         setRepeatAuto(null);
+        setRepeatAutoMeta(null);
       }
     }, 450);
     return () => window.clearTimeout(timer);
-  }, [doc]);
+  }, [doc, activeLayerId]);
 
   /* ---------------------------- Saving & history ---------------------------- */
 
@@ -1825,56 +1892,100 @@ function EditorPage() {
     (row: number, col: number, modifiers?: { add?: boolean; subtract?: boolean }) => {
       const cur = docRef.current;
       if (!cur) return;
-      const scoped = { ...cur, cells: activeCellsOf(cur, activeLayerIdRef.current) };
-      const idx = scoped.cells[row - 1]?.[col - 1] ?? -1;
+      const baseCells = activeCellsOf(cur, activeLayerIdRef.current);
+      const prev = selectionRef.current;
+      const add = Boolean(modifiers?.add);
+      const subtract = Boolean(modifiers?.subtract);
+      const hasPrev = Boolean(prev && selectionToCellKeys(prev).length > 0);
+      const scopeToSelection = !add && !subtract && hasPrev && wandScope === 'selection';
+      const prevSet = hasPrev && prev ? new Set(selectionToCellKeys(prev)) : null;
+
+      // When scoping to an active selection, mask outside cells so Connected shape won't leak out.
+      const effectiveCells =
+        scopeToSelection && prevSet
+          ? baseCells.map((rArr, ri) => rArr.map((v, ci) => (prevSet.has(keyOf(ri + 1, ci + 1)) ? v : -1)))
+          : baseCells;
+      const scoped = { ...cur, cells: effectiveCells };
+      const idx = baseCells[row - 1]?.[col - 1] ?? -1;
       if (idx < 0 || idx >= cur.palette.length) {
         notify('Click a colored cell to select its stitches on the active layer.', 'info');
         return;
       }
+      if (scopeToSelection && prevSet && !prevSet.has(keyOf(row, col))) {
+        notify('Click inside your current selection — or switch Wand scope to “Whole layer”.', 'info');
+        return;
+      }
+
       const color = cur.palette[idx]!;
       let picked: CellsSelection | null;
       if (wandMode === 'connected') {
         const res = findConnectedCells(scoped, row, col);
         if (!res || res.cells.length === 0) return;
-        picked = { kind: 'cells', cells: res.cells, mode: 'connected', colorId: color.id, colorIds: [color.id], label: `Connected · ${color.name}` };
+        picked = {
+          kind: 'cells',
+          cells: res.cells,
+          mode: 'connected',
+          colorId: color.id,
+          colorIds: [color.id],
+          label: scopeToSelection ? `Connected · ${color.name} (in selection)` : `Connected · ${color.name}`,
+        };
       } else {
         const excluded = wandMode === 'similar' && wandExcluded.baseId === color.id ? wandExcluded.ids : [];
-        picked = buildColorCells(color.id, wandMode === 'similar', wandTolerance, excluded);
+        const raw = buildColorCells(color.id, wandMode === 'similar', wandTolerance, excluded);
+        if (!raw) return;
+        if (scopeToSelection && prevSet) {
+          const clipped = intersectCellKeys(raw.cells, [...prevSet]);
+          if (clipped.length === 0) {
+            notify(`No ${color.name} stitches inside the current selection.`, 'info');
+            return;
+          }
+          picked = {
+            ...raw,
+            cells: clipped,
+            label: `${raw.label ?? color.name} (in selection)`,
+          };
+        } else {
+          picked = raw;
+        }
       }
       if (!picked) return;
 
-      const prev = selectionRef.current;
-      const add = Boolean(modifiers?.add);
-      const subtract = Boolean(modifiers?.subtract);
-      if ((add || subtract) && prev && isCellsSelection(prev) && prev.cells.length > 0) {
+      const keepWandOpen = () => {
+        setPasteMode(false);
+        setExportOpen(false);
+        setArrangeOpen(false);
+      };
+
+      if ((add || subtract) && prev && hasPrev) {
+        const prevKeys = selectionToCellKeys(prev);
         if (add) {
-          const prevSet = new Set(prev.cells);
-          const fresh = picked.cells.filter((k) => !prevSet.has(k));
+          const prevKeySet = new Set(prevKeys);
+          const fresh = picked.cells.filter((k) => !prevKeySet.has(k));
           if (fresh.length === 0) {
             notify(`All ${picked.cells.length} matching ${picked.cells.length === 1 ? 'cell is' : 'cells are'} already selected.`, 'info');
             return;
           }
-          const merged = unionCellKeys(prev.cells, picked.cells);
+          const merged = unionCellKeys(prevKeys, picked.cells);
           const next: CellsSelection = {
             kind: 'cells',
             cells: merged,
             mode: 'combined',
-            colorId: prev.colorId,
-            colorIds: [...new Set([...(prev.colorIds ?? []), ...(picked.colorIds ?? [])])],
-            label: `${prev.label ?? 'Selection'} + ${picked.label ?? 'selection'}`,
+            colorId: isCellsSelection(prev) ? prev.colorId : undefined,
+            colorIds: [...new Set([...(isCellsSelection(prev) ? (prev.colorIds ?? []) : []), ...(picked.colorIds ?? [])])],
+            label: `${isCellsSelection(prev) ? (prev.label ?? 'Selection') : 'Box'} + ${picked.label ?? 'selection'}`,
           };
-          startSelectionTool();
+          keepWandOpen();
           setSelection(next);
           notify(`Added ${fresh.length} ${fresh.length === 1 ? 'cell' : 'cells'} — ${merged.length} selected.`);
           return;
         }
-        const kept = subtractCellKeys(prev.cells, picked.cells);
-        const removed = prev.cells.length - kept.length;
+        const kept = subtractCellKeys(prevKeys, picked.cells);
+        const removed = prevKeys.length - kept.length;
         if (removed === 0) {
           notify('None of those matching cells were selected — nothing to subtract.', 'info');
           return;
         }
-        startSelectionTool();
+        keepWandOpen();
         if (kept.length === 0) {
           setSelection(null);
           notify(`Removed all ${removed} selected ${removed === 1 ? 'cell' : 'cells'} — selection cleared.`);
@@ -1884,20 +1995,27 @@ function EditorPage() {
           kind: 'cells',
           cells: kept,
           mode: 'combined',
-          colorId: prev.colorId,
-          colorIds: prev.colorIds,
-          label: prev.label ? `${prev.label} − ${picked.label ?? 'selection'}` : undefined,
+          colorId: isCellsSelection(prev) ? prev.colorId : undefined,
+          colorIds: isCellsSelection(prev) ? prev.colorIds : undefined,
+          label: isCellsSelection(prev) && prev.label ? `${prev.label} − ${picked.label ?? 'selection'}` : undefined,
         };
         setSelection(next);
         notify(`Removed ${removed} ${removed === 1 ? 'cell' : 'cells'} — ${kept.length} selected.`);
         return;
       }
 
-      startSelectionTool();
+      if (scopeToSelection) keepWandOpen();
+      else startSelectionTool();
       setSelection(picked);
-      notify(picked.cells.length === 0 ? `No ${color.name} stitches on the chart yet.` : `Selected ${picked.cells.length} cells · ${picked.label}.`);
+      notify(
+        picked.cells.length === 0
+          ? `No ${color.name} stitches on the chart yet.`
+          : scopeToSelection
+            ? `Kept ${picked.cells.length} matching cells inside selection · ${picked.label}.`
+            : `Selected ${picked.cells.length} cells · ${picked.label}.`,
+      );
     },
-    [buildColorCells, notify, startSelectionTool, wandExcluded, wandMode, wandTolerance],
+    [buildColorCells, notify, startSelectionTool, wandExcluded, wandMode, wandScope, wandTolerance],
   );
 
   /** Palette panel row action: select every stitch of one color. */
@@ -2484,6 +2602,159 @@ function EditorPage() {
     setSelection(sel);
   }, []);
 
+  const handleSelectionBox = useCallback(
+    (box: RectSelection, op: SelectCombineOp) => {
+      setPasteMode(false);
+      setPasteNewLayer(false);
+      setTool('select');
+      const prev = selectionRef.current;
+      if (op === 'replace' || (!prev && op === 'intersect')) {
+        setSelection(box);
+        return;
+      }
+      if (!prev && op === 'subtract') {
+        notify('Select an area first to subtract a box from it.', 'info');
+        return;
+      }
+      const prevCount = prev ? selectionToCellKeys(prev).length : 0;
+      const incoming = selectionToCellKeys(box);
+      const next = combineSelectionKeys(prev, incoming, op, { mode: 'combined', label: 'Custom selection' });
+      const nextCount = next ? selectionToCellKeys(next).length : 0;
+      setSelection(next);
+      if (!next) {
+        notify(op === 'subtract' ? 'Subtracted selection — nothing left selected.' : 'No overlapping cells — selection cleared.', 'info');
+      } else if (op === 'add') {
+        const diff = nextCount - prevCount;
+        notify(diff > 0 ? `Added ${diff} ${diff === 1 ? 'cell' : 'cells'} — ${nextCount} selected.` : 'All cells in that box were already selected.', 'info');
+      } else if (op === 'subtract') {
+        const diff = prevCount - nextCount;
+        notify(diff > 0 ? `Removed ${diff} ${diff === 1 ? 'cell' : 'cells'} — ${nextCount} selected.` : 'None of those cells were selected.', 'info');
+      } else if (op === 'intersect') {
+        notify(`Kept ${nextCount} overlapping ${nextCount === 1 ? 'cell' : 'cells'}.`, 'info');
+      }
+    },
+    [notify],
+  );
+
+  const handleSelectionCells = useCallback(
+    (keys: string[], mode: 'lasso' | 'brush', op: SelectCombineOp) => {
+      setPasteMode(false);
+      setPasteNewLayer(false);
+      setTool('select');
+      const prev = selectionRef.current;
+      if (!prev && op === 'subtract') {
+        notify('Select an area first to subtract from it.', 'info');
+        return;
+      }
+      const prevCount = prev ? selectionToCellKeys(prev).length : 0;
+      const label = mode === 'lasso' ? 'Lasso selection' : 'Custom cells';
+      const next = combineSelectionKeys(prev, keys, op, { mode, label });
+      const nextCount = next ? selectionToCellKeys(next).length : 0;
+      setSelection(next);
+      if (!next) {
+        notify(op === 'subtract' ? 'Subtracted cells — selection cleared.' : 'No overlapping cells — selection cleared.', 'info');
+      } else if (op === 'add') {
+        const diff = nextCount - prevCount;
+        notify(diff > 0 ? `Added ${diff} ${diff === 1 ? 'cell' : 'cells'} — ${nextCount} selected.` : 'Those cells were already selected.', 'info');
+      } else if (op === 'subtract') {
+        const diff = prevCount - nextCount;
+        notify(diff > 0 ? `Removed ${diff} ${diff === 1 ? 'cell' : 'cells'} — ${nextCount} selected.` : 'None of those cells were selected.', 'info');
+      } else if (op === 'intersect') {
+        notify(`Kept ${nextCount} overlapping ${nextCount === 1 ? 'cell' : 'cells'}.`, 'info');
+      }
+    },
+    [notify],
+  );
+
+  const invertSelection = useCallback(() => {
+    const cur = docRef.current;
+    const sel = selectionRef.current;
+    if (!cur || !sel) return;
+    const next = invertSelectionCells(sel, cur.width, cur.height);
+    setSelection(next);
+    if (!next) notify('Inverted selection — chart is fully unselected.', 'info');
+    else notify(`Inverted selection — ${selectionToCellKeys(next).length} cells selected.`);
+  }, [notify]);
+
+  const growSelection = useCallback(() => {
+    const cur = docRef.current;
+    const sel = selectionRef.current;
+    if (!cur || !sel) return;
+    const prevCount = selectionToCellKeys(sel).length;
+    const next = growSelectionCells(sel, cur.width, cur.height);
+    const nextCount = selectionToCellKeys(next).length;
+    setSelection(next);
+    if (nextCount === prevCount) notify('Selection already reaches the chart edges.', 'info');
+    else notify(`Expanded selection by ${nextCount - prevCount} ${nextCount - prevCount === 1 ? 'cell' : 'cells'}.`);
+  }, [notify]);
+
+  const shrinkSelection = useCallback(() => {
+    const cur = docRef.current;
+    const sel = selectionRef.current;
+    if (!cur || !sel) return;
+    const prevCount = selectionToCellKeys(sel).length;
+    const next = shrinkSelectionCells(sel, cur.width, cur.height);
+    setSelection(next);
+    if (!next) notify('Shrank selection — cleared (too thin to shrink further).', 'info');
+    else notify(`Shrank selection by ${prevCount - selectionToCellKeys(next).length} cells.`);
+  }, [notify]);
+
+  const fillHolesInSelection = useCallback(() => {
+    const cur = docRef.current;
+    const sel = selectionRef.current;
+    if (!cur || !sel || !isCellsSelection(sel)) return;
+    const prevCount = sel.cells.length;
+    const next = fillSelectionHoles(sel, cur.width, cur.height);
+    const nextCount = selectionToCellKeys(next).length;
+    setSelection(next);
+    if (nextCount === prevCount) notify('No enclosed holes found inside the selection.', 'info');
+    else notify(`Filled ${nextCount - prevCount} enclosed ${nextCount - prevCount === 1 ? 'hole' : 'holes'}.`);
+  }, [notify]);
+
+  const trimEmptyFromSelection = useCallback(() => {
+    const cur = docRef.current;
+    const sel = selectionRef.current;
+    if (!cur) return;
+    const cells = activeCellsOf(cur, activeLayerIdRef.current);
+    const next = nonEmptyCellsSelection(cells, cur.width, cur.height, sel);
+    if (!next) {
+      notify(sel ? 'No colored stitches inside that selection.' : 'No colored stitches on the active layer yet.', 'info');
+      return;
+    }
+    setTool('select');
+    setSelection(next);
+    notify(
+      sel
+        ? `Trimmed empty space — ${next.cells.length} filled ${next.cells.length === 1 ? 'stitch' : 'stitches'} selected.`
+        : `Selected all ${next.cells.length} filled stitches on the active layer.`,
+    );
+  }, [notify]);
+
+  const selectionToBox = useCallback(() => {
+    const sel = selectionRef.current;
+    if (!sel || !isCellsSelection(sel)) return;
+    const b = selectionBounds(sel);
+    if (!b) return;
+    setSelection(b);
+    notify(`Converted selection to ${b.col2 - b.col1 + 1}×${b.row2 - b.row1 + 1} box.`);
+  }, [notify]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('stitchgrid:select-shape', selectShape);
+    } catch {
+      /* ignore */
+    }
+  }, [selectShape]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('stitchgrid:wand-scope', wandScope);
+    } catch {
+      /* ignore */
+    }
+  }, [wandScope]);
+
   const handleRestored = useCallback(
     (chart: ChartRecord, version: number) => {
       const resolved = resolveChartLayers(chart);
@@ -2508,24 +2779,29 @@ function EditorPage() {
     [applyDoc, cancelLayerHighlight, notify],
   );
 
-  /** Manual "find repeating pattern" action: always scans the active layer and opens the review drawer. */
+  /** Manual "find repeating pattern" action: always opens the interactive finder drawer. */
   const openRepeatDetector = useCallback(() => {
     const cur = docRef.current;
     if (!cur) return;
     const resolved = resolveChartLayers(cur);
     const requested = activeLayerIdRef.current;
     const layerId = resolved.layers.some((l) => l.id === requested) ? requested : resolved.activeLayerId;
-    const detection = detectRepeatsInChart(cur, { layerId });
-    if (!detection.match) {
-      notify(
-        `No repeating pattern found on layer “${detection.layerName}”. Draw the motif at least twice (copies may be mirrored or rotated) to detect it.`,
-        'info',
-      );
-      return;
+    setRepeatTargetLayerId(layerId);
+    setRepeatScope(selectionRef.current && !isCellsSelection(selectionRef.current) ? 'selection' : 'layer');
+    setRepeatAllowTransforms(true);
+    setRepeatIgnoreBg(false);
+    setRepeatMinPartial(0.5);
+    setRepeatMinSimilarity(1);
+    setRepeatSelectedCandidateId(null);
+    setRepeatHoveredCopy(null);
+    try {
+      const report = findRepeatCandidates(cur, { layerId });
+      setRepeatReview(candidateToDetection(report, report.candidates[0] ?? null));
+    } catch {
+      setRepeatReview(null);
     }
-    setRepeatReview(detection);
     setRepeatDialogOpen(true);
-  }, [notify]);
+  }, []);
 
   /** Dismiss the automatic hint until the detected pattern signature changes. */
   const dismissRepeatHint = useCallback(() => {
@@ -2539,33 +2815,60 @@ function EditorPage() {
     }
   }, [repeatAuto, chartId]);
 
-  /** Apply the reviewed split as one atomic, undoable op batch. */
-  const applyRepeatSplit = useCallback(() => {
-    const cur = docRef.current;
-    if (!cur || !repeatReview) return;
-    const fresh = detectRepeatsInChart(cur, { layerId: repeatReview.layerId });
-    if (!fresh.match || fresh.match.signature !== repeatReview.match?.signature) {
-      if (fresh.match) {
-        setRepeatReview(fresh);
-        notify('The pattern changed — updated the repeat preview. Review it and split again.', 'info');
-      } else {
+  /** Apply the reviewed split (core or enhanced candidate) as one atomic, undoable op batch. */
+  const applyRepeatSplit = useCallback(
+    (candidate?: RepeatCandidate | null) => {
+      const cur = docRef.current;
+      if (!cur) return;
+      if (candidate) {
+        const layerId = candidate.match.layerId ?? repeatTargetLayerId ?? activeLayerIdRef.current;
+        const plan = planCandidateSplit(cur, candidate, layerId);
+        if (!plan.ok) {
+          notify(plan.reason, 'error');
+          return;
+        }
+        applyOpsAndSave(plan.ops, `Split repeat into ${plan.copyCount} layers`);
         setRepeatDialogOpen(false);
         setRepeatReview(null);
-        notify('The pattern changed — no repeating pattern remains on that layer.', 'info');
+        setRepeatHoveredCopy(null);
+        setSelection(null);
+        notify(
+          candidate.preservesOutsideCells
+            ? `Split into ${plan.copyCount} layers (rest of chart kept intact).`
+            : candidate.preservesBackgroundLayer
+              ? `Split into ${plan.copyCount} motif layers (background kept intact).`
+              : `Split into ${plan.copyCount} layers — one layer per copy.`,
+          'success',
+        );
+        return;
       }
-      return;
-    }
-    const plan = planRepeatSplit(cur, fresh.match);
-    if (!plan.ok) {
-      notify(plan.reason, 'error');
-      return;
-    }
-    applyOpsAndSave(plan.ops, `Split repeat into ${fresh.match.copies.length} layers`);
-    setRepeatDialogOpen(false);
-    setRepeatReview(null);
-    setSelection(null);
-    notify(`Split into ${fresh.match.copies.length} layers — one layer per copy.`, 'success');
-  }, [applyOpsAndSave, notify, repeatReview]);
+      if (!repeatReview) return;
+      const fresh = detectRepeatsInChart(cur, { layerId: repeatReview.layerId });
+      if (!fresh.match || fresh.match.signature !== repeatReview.match?.signature) {
+        if (fresh.match) {
+          setRepeatReview(fresh);
+          notify('The pattern changed — updated the repeat preview. Review it and split again.', 'info');
+        } else {
+          setRepeatDialogOpen(false);
+          setRepeatReview(null);
+          notify('The pattern changed — no repeating pattern remains on that layer.', 'info');
+        }
+        return;
+      }
+      const plan = planRepeatSplit(cur, fresh.match);
+      if (!plan.ok) {
+        notify(plan.reason, 'error');
+        return;
+      }
+      applyOpsAndSave(plan.ops, `Split repeat into ${fresh.match.copies.length} layers`);
+      setRepeatDialogOpen(false);
+      setRepeatReview(null);
+      setRepeatHoveredCopy(null);
+      setSelection(null);
+      notify(`Split into ${fresh.match.copies.length} layers — one layer per copy.`, 'success');
+    },
+    [applyOpsAndSave, notify, repeatReview, repeatTargetLayerId],
+  );
 
   const copyAgentPrompt = useCallback(async () => {
     const cur = docRef.current;
@@ -2651,6 +2954,30 @@ function EditorPage() {
         callback: (e) => {
           e.preventDefault();
           if (clipboardRef.current) enterPasteMode();
+        },
+      },
+      {
+        hotkey: 'Mod+A',
+        callback: (e) => {
+          const cur = docRef.current;
+          if (!cur || pasteMode) return;
+          e.preventDefault();
+          setSelection({ row1: 1, col1: 1, row2: cur.height, col2: cur.width });
+        },
+      },
+      {
+        hotkey: 'Mod+Shift+I',
+        callback: (e) => {
+          if (!selectionRef.current || pasteMode) return;
+          e.preventDefault();
+          invertSelection();
+        },
+      },
+      {
+        hotkey: 'Mod+E',
+        callback: (e) => {
+          e.preventDefault();
+          setExportDialogOpen(true);
         },
       },
       {
@@ -2824,11 +3151,26 @@ function EditorPage() {
       },
       { hotkey: '[', callback: () => cycleColor(-1) },
       { hotkey: ']', callback: () => cycleColor(1) },
+      ...(['1', '2', '3', '4', '5', '6', '7', '8', '9'] as const).map((digit, idx) => ({
+        hotkey: digit,
+        callback: () => {
+          if (pasteMode) return;
+          const color = docRef.current?.palette[idx];
+          if (color) handleSelectColor(color.id, { activateTool: true });
+        },
+      })),
       {
         hotkey: 'Shift+G',
         callback: (e) => {
           e.preventDefault();
           updateViewOptions({ showGrid: !viewOptions.showGrid });
+        },
+      },
+      {
+        hotkey: 'Shift+C',
+        callback: (e) => {
+          e.preventDefault();
+          updateViewOptions({ showCrosshair: !viewOptions.showCrosshair });
         },
       },
       {
@@ -2904,7 +3246,20 @@ function EditorPage() {
       },
     ],
     {
-      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen || shiftOpen || commandOpen || newChartOpen),
+      enabled: !(
+        resizeOpen ||
+        knitOpen ||
+        importOpen ||
+        helpOpen ||
+        shiftOpen ||
+        commandOpen ||
+        newChartOpen ||
+        exportDialogOpen ||
+        instructionsOpen ||
+        checkOpen ||
+        repeatDialogOpen ||
+        historyOpen
+      ),
       ignoreInputs: true,
       preventDefault: false,
       stopPropagation: false,
@@ -2924,7 +3279,20 @@ function EditorPage() {
       setHelpOpen(true);
     },
     {
-      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen || shiftOpen || commandOpen || newChartOpen),
+      enabled: !(
+        resizeOpen ||
+        knitOpen ||
+        importOpen ||
+        helpOpen ||
+        shiftOpen ||
+        commandOpen ||
+        newChartOpen ||
+        exportDialogOpen ||
+        instructionsOpen ||
+        checkOpen ||
+        repeatDialogOpen ||
+        historyOpen
+      ),
       ignoreInputs: true,
       conflictBehavior: 'allow',
     },
@@ -2943,7 +3311,20 @@ function EditorPage() {
       setHelpOpen((v) => !v);
     },
     {
-      enabled: !(resizeOpen || knitOpen || importOpen || helpOpen || shiftOpen || commandOpen || newChartOpen),
+      enabled: !(
+        resizeOpen ||
+        knitOpen ||
+        importOpen ||
+        helpOpen ||
+        shiftOpen ||
+        commandOpen ||
+        newChartOpen ||
+        exportDialogOpen ||
+        instructionsOpen ||
+        checkOpen ||
+        repeatDialogOpen ||
+        historyOpen
+      ),
       ignoreInputs: false,
       conflictBehavior: 'allow',
     },
@@ -2953,6 +3334,7 @@ function EditorPage() {
     'Mod+K',
     (e) => {
       e.preventDefault();
+      setHelpOpen(false);
       setExportOpen(false);
       setArrangeOpen(false);
       setViewOpen(false);
@@ -2962,7 +3344,18 @@ function EditorPage() {
       setCommandOpen((v) => !v);
     },
     {
-      enabled: !(resizeOpen || knitOpen || importOpen || shiftOpen || newChartOpen),
+      enabled: !(
+        resizeOpen ||
+        knitOpen ||
+        importOpen ||
+        shiftOpen ||
+        newChartOpen ||
+        exportDialogOpen ||
+        instructionsOpen ||
+        checkOpen ||
+        repeatDialogOpen ||
+        historyOpen
+      ),
       ignoreInputs: false,
       conflictBehavior: 'allow',
     },
@@ -2976,6 +3369,52 @@ function EditorPage() {
     [doc, activeLayerId, selectedLayerGroupId],
   );
   const layerHighlight = layerHighlightPulse ? layerHighlightScope : null;
+
+  const repeatReport = useMemo<FindRepeatsReport | null>(() => {
+    if (!repeatDialogOpen || !doc) return null;
+    try {
+      const resolved = resolveChartLayers(doc);
+      const targetLayerId =
+        repeatTargetLayerId && resolved.layers.some((l) => l.id === repeatTargetLayerId)
+          ? repeatTargetLayerId
+          : resolved.layers.some((l) => l.id === activeLayerId)
+            ? activeLayerId
+            : resolved.activeLayerId;
+      const selBounds = selection && !isCellsSelection(selection) ? selection : null;
+      return findRepeatCandidates(doc, {
+        layerId: targetLayerId,
+        bounds: repeatScope === 'selection' && selBounds ? selBounds : null,
+        allowTransforms: repeatAllowTransforms,
+        ignoreBackground: repeatIgnoreBg,
+        minPartialFraction: repeatMinPartial,
+        minSimilarity: repeatMinSimilarity,
+      });
+    } catch {
+      return null;
+    }
+  }, [
+    repeatDialogOpen,
+    doc,
+    repeatTargetLayerId,
+    activeLayerId,
+    repeatScope,
+    selection,
+    repeatAllowTransforms,
+    repeatIgnoreBg,
+    repeatMinPartial,
+    repeatMinSimilarity,
+  ]);
+
+  const repeatLayerSummaries = useMemo<RepeatLayerSummary[]>(() => {
+    if (!repeatDialogOpen || !doc) return [];
+    return summarizeLayerRepeats(doc, repeatAllowTransforms);
+  }, [repeatDialogOpen, doc, repeatAllowTransforms]);
+
+  const activeRepeatCandidate: RepeatCandidate | null = useMemo(() => {
+    const list = repeatReport?.candidates ?? [];
+    if (list.length === 0) return null;
+    return list.find((c) => c.id === repeatSelectedCandidateId) ?? list[0] ?? null;
+  }, [repeatReport, repeatSelectedCandidateId]);
 
   /* --------------------------------- Render --------------------------------- */
 
@@ -3059,6 +3498,11 @@ function EditorPage() {
     repeatAuto.match.signature !== dismissedRepeatSig
       ? repeatAuto
       : null;
+
+  const effectiveRepeatLayerId =
+    repeatTargetLayerId && resolvedLayers.layers.some((l) => l.id === repeatTargetLayerId)
+      ? repeatTargetLayerId
+      : visibleActiveLayerId;
 
   // Hover preview for the wand's Similar colors mode: which palette swatches are within tolerance.
   const wandPreview = (() => {
@@ -3254,6 +3698,11 @@ function EditorPage() {
       <SelectionAction icon={Crop} label="Crop" hint="crop the chart to this section" showLabel={selectionBarLabels} onClick={cropToSelection} />
       <SelectionAction icon={ScanSearch} label="Matches" hint="select every copy of this pattern in the chart" showLabel={selectionBarLabels} onClick={patternSelectMatches} />
       <ToolbarSep vertical={selectionBarVertical} />
+      <SelectionAction icon={Contrast} label="Invert" hint="⌘⇧I · flip selected & unselected" showLabel={selectionBarLabels} onClick={invertSelection} />
+      <SelectionAction icon={Maximize2} label="Grow" hint="expand selection by 1 stitch" showLabel={selectionBarLabels} onClick={growSelection} />
+      <SelectionAction icon={Minimize2} label="Shrink" hint="shrink selection by 1 stitch" showLabel={selectionBarLabels} onClick={shrinkSelection} />
+      <SelectionAction icon={Sparkles} label="Trim empty" hint="keep only colored stitches" showLabel={selectionBarLabels} onClick={trimEmptyFromSelection} />
+      <ToolbarSep vertical={selectionBarVertical} />
       <SelectionAction icon={X} label="Deselect" hint="Esc" showLabel={selectionBarLabels} onClick={clearSelection} />
       {(showAddRow || showAddColumn) && (
         <>
@@ -3332,6 +3781,13 @@ function EditorPage() {
       <SelectionAction icon={Crop} label="Crop" hint="crop the chart to these cells" showLabel={selectionBarLabels} onClick={cropCellsSelection} />
       <SelectionAction icon={Trash2} label="Delete" hint="⌫" danger showLabel={selectionBarLabels} onClick={deleteCellsSelection} />
       <ToolbarSep vertical={selectionBarVertical} />
+      <SelectionAction icon={Contrast} label="Invert" hint="⌘⇧I · flip selected & unselected" showLabel={selectionBarLabels} onClick={invertSelection} />
+      <SelectionAction icon={Maximize2} label="Grow" hint="expand selection by 1 stitch" showLabel={selectionBarLabels} onClick={growSelection} />
+      <SelectionAction icon={Minimize2} label="Shrink" hint="shrink selection by 1 stitch" showLabel={selectionBarLabels} onClick={shrinkSelection} />
+      <SelectionAction icon={Square} label="Fill holes" hint="include enclosed gaps inside this selection" showLabel={selectionBarLabels} onClick={fillHolesInSelection} />
+      <SelectionAction icon={Sparkles} label="Trim empty" hint="keep only colored stitches" showLabel={selectionBarLabels} onClick={trimEmptyFromSelection} />
+      <SelectionAction icon={BoxSelect} label="To box" hint="expand to rectangular bounding box" showLabel={selectionBarLabels} onClick={selectionToBox} />
+      <ToolbarSep vertical={selectionBarVertical} />
       <SelectionAction icon={X} label="Deselect" hint="Esc" showLabel={selectionBarLabels} onClick={clearSelection} />
       <ToolbarSep vertical={selectionBarVertical} />
       <SelectionAction
@@ -3386,6 +3842,11 @@ function EditorPage() {
         { kind: 'item', id: 'halve', label: 'Halve to new layer', icon: Shrink, disabled: !canHalve, onSelect: () => scaleSelection(0.5) },
         { kind: 'item', id: 'matches', label: 'Select matching patterns', icon: ScanSearch, onSelect: patternSelectMatches },
         { kind: 'item', id: 'crop', label: 'Crop chart to selection', icon: Crop, onSelect: cropToSelection },
+        { kind: 'separator', id: 'sep-refine' },
+        { kind: 'item', id: 'invert', label: 'Invert selection', icon: Contrast, shortcut: '⌘⇧I', onSelect: invertSelection },
+        { kind: 'item', id: 'grow', label: 'Grow selection (+1 stitch)', icon: Maximize2, onSelect: growSelection },
+        { kind: 'item', id: 'shrink', label: 'Shrink selection (−1 stitch)', icon: Minimize2, onSelect: shrinkSelection },
+        { kind: 'item', id: 'trim-empty', label: 'Trim empty cells', icon: Sparkles, onSelect: trimEmptyFromSelection },
         { kind: 'separator', id: 'sep-end' },
         { kind: 'item', id: 'delete', label: isRowSelection ? 'Delete row(s)' : isColumnSelection ? 'Delete column(s)' : 'Delete selection', icon: Trash2, shortcut: '⌫', danger: true, onSelect: deleteSelection },
         { kind: 'item', id: 'deselect', label: 'Deselect', icon: X, shortcut: 'Esc', onSelect: clearSelection },
@@ -3426,6 +3887,13 @@ function EditorPage() {
         { kind: 'separator', id: 'sep-region' },
         { kind: 'item', id: 'fill', label: `Fill with ${currentColor.name}`, icon: PaintBucket, onSelect: fillCellsSelection },
         { kind: 'item', id: 'crop', label: 'Crop chart to cells', icon: Crop, onSelect: cropCellsSelection },
+        { kind: 'separator', id: 'sep-refine' },
+        { kind: 'item', id: 'invert', label: 'Invert selection', icon: Contrast, shortcut: '⌘⇧I', onSelect: invertSelection },
+        { kind: 'item', id: 'grow', label: 'Grow selection (+1 stitch)', icon: Maximize2, onSelect: growSelection },
+        { kind: 'item', id: 'shrink', label: 'Shrink selection (−1 stitch)', icon: Minimize2, onSelect: shrinkSelection },
+        { kind: 'item', id: 'fill-holes', label: 'Fill enclosed holes', icon: Square, onSelect: fillHolesInSelection },
+        { kind: 'item', id: 'trim-empty', label: 'Trim empty cells', icon: Sparkles, onSelect: trimEmptyFromSelection },
+        { kind: 'item', id: 'to-box', label: 'Convert to bounding box', icon: BoxSelect, onSelect: selectionToBox },
         { kind: 'separator', id: 'sep-end' },
         { kind: 'item', id: 'delete', label: 'Delete selected cells', icon: Trash2, shortcut: '⌫', danger: true, onSelect: deleteCellsSelection },
         { kind: 'item', id: 'deselect', label: 'Deselect', icon: X, shortcut: 'Esc', onSelect: clearSelection },
@@ -4462,8 +4930,18 @@ function EditorPage() {
             <div className="pointer-events-auto w-full shrink-0 overflow-hidden rounded-b-2xl shadow-sm">
               <RepeatHintBanner
                 detection={repeatHintDetection}
+                kindLabel={repeatAutoMeta?.kindLabel}
+                alternateCount={repeatAutoMeta?.alternateCount}
                 onReview={() => {
                   if (!repeatHintDetection.match) return;
+                  setRepeatTargetLayerId(repeatHintDetection.layerId);
+                  setRepeatScope('layer');
+                  setRepeatAllowTransforms(true);
+                  setRepeatIgnoreBg(false);
+                  setRepeatMinPartial(0.5);
+                  setRepeatMinSimilarity(1);
+                  setRepeatSelectedCandidateId(null);
+                  setRepeatHoveredCopy(null);
                   setRepeatReview(repeatHintDetection);
                   setRepeatDialogOpen(true);
                 }}
@@ -4484,9 +4962,101 @@ function EditorPage() {
             </div>
           )}
 
+          {/* Select shape & combine options strip */}
+          {tool === 'select' && !pasteMode && (
+            <div className="pointer-events-none flex shrink-0 items-start justify-center px-3 pt-2.5">
+              <div className="card thin-scroll pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl bg-cream/95 p-1.5 shadow-pop backdrop-blur">
+                <span className="mx-1.5 flex shrink-0 items-center gap-1.5 text-[12px] font-semibold text-ink">
+                  <MousePointer2 className="h-3.5 w-3.5 text-coral" /> Select
+                </span>
+                {(
+                  [
+                    ['rect', 'Box', BoxSelect],
+                    ['lasso', 'Lasso', Lasso],
+                    ['brush', 'Paint', Paintbrush],
+                  ] as const
+                ).map(([shape, label, Icon]) => (
+                  <button
+                    key={shape}
+                    type="button"
+                    onClick={() => setSelectShape(shape)}
+                    aria-pressed={selectShape === shape}
+                    title={
+                      shape === 'rect'
+                        ? 'Drag rectangular boxes'
+                        : shape === 'lasso'
+                          ? 'Draw a freeform loop to select stitches'
+                          : 'Click or paint individual squares'
+                    }
+                    className={cn(
+                      'inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[12px] font-semibold transition cursor-pointer',
+                      selectShape === shape
+                        ? 'bg-ink text-cream shadow-[0_2px_0_#0a1517]'
+                        : 'text-ink-soft hover:bg-white hover:text-ink',
+                    )}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    {label}
+                  </button>
+                ))}
+                <span className="mx-1 h-4 w-px shrink-0 bg-line-strong" aria-hidden="true" />
+                {(
+                  [
+                    ['replace', 'New', 'Replace current selection'],
+                    ['add', '+ Add', 'Add to selection (Shift-drag)'],
+                    ['subtract', '− Sub', `Subtract from selection (${ALT_KEY_LABEL}-drag)`],
+                    ['intersect', '∩ Keep', `Keep overlap only (Shift+${ALT_KEY_LABEL}-drag)`],
+                  ] as const
+                ).map(([op, label, tip]) => {
+                  const active = selectOp === op;
+                  const activeClass =
+                    op === 'add'
+                      ? 'bg-[#0f766e] text-white shadow-[0_2px_0_#0b5751]'
+                      : op === 'subtract'
+                        ? 'bg-[#dc2626] text-white shadow-[0_2px_0_#991b1b]'
+                        : op === 'intersect'
+                          ? 'bg-[#6d5bd0] text-white shadow-[0_2px_0_#4c3d99]'
+                          : 'bg-coral text-white shadow-[0_2px_0_#b54527]';
+                  return (
+                    <button
+                      key={op}
+                      type="button"
+                      onClick={() => setSelectOp(op)}
+                      aria-pressed={active}
+                      title={tip}
+                      className={cn(
+                        'shrink-0 rounded-lg px-2 py-1 text-[12px] font-semibold transition cursor-pointer',
+                        active ? activeClass : 'text-ink-soft hover:bg-white hover:text-ink',
+                      )}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+                {!selection && (
+                  <>
+                    <span className="mx-1 h-4 w-px shrink-0 bg-line-strong" aria-hidden="true" />
+                    <button
+                      type="button"
+                      onClick={trimEmptyFromSelection}
+                      title="Select all colored stitches on the active layer"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/80 px-2 py-1 text-[11px] font-semibold text-ink transition hover:bg-white cursor-pointer"
+                    >
+                      <Sparkles className="h-3 w-3 text-teal" />
+                      All stitches
+                    </button>
+                  </>
+                )}
+                <span className="mx-1.5 hidden shrink-0 text-[11px] whitespace-nowrap text-ink-soft xl:inline">
+                  Shift-drag adds · {ALT_KEY_LABEL}-drag subtracts
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* Wand options strip */}
-          {tool === 'wand' && !selection && (
-            <div className="pointer-events-none flex shrink-0 items-start justify-center px-3 pt-3">
+          {tool === 'wand' && !pasteMode && (
+            <div className="pointer-events-none flex shrink-0 items-start justify-center px-3 pt-2.5">
               <div className="card thin-scroll pointer-events-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl bg-cream/95 p-1.5 shadow-pop backdrop-blur">
                 <span className="mx-1.5 flex shrink-0 items-center gap-1.5 text-[12px] font-semibold text-ink">
                   <Wand2 className="h-3.5 w-3.5 text-teal" /> Wand
@@ -4511,6 +5081,33 @@ function EditorPage() {
                     {label}
                   </button>
                 ))}
+                {selection && (
+                  <>
+                    <span className="mx-1 h-4 w-px shrink-0 bg-line-strong" aria-hidden="true" />
+                    {(
+                      [
+                        ['selection', 'In selection', 'Only match stitches inside your current selection'],
+                        ['layer', 'Whole layer', 'Match stitches across the entire active layer'],
+                      ] as const
+                    ).map(([scope, label, tip]) => (
+                      <button
+                        key={scope}
+                        type="button"
+                        onClick={() => setWandScope(scope)}
+                        aria-pressed={wandScope === scope}
+                        title={tip}
+                        className={cn(
+                          'shrink-0 rounded-lg px-2 py-1 text-[11px] font-semibold transition cursor-pointer',
+                          wandScope === scope
+                            ? 'bg-[#0f766e] text-white shadow-[0_2px_0_#0b5751]'
+                            : 'text-ink-soft hover:bg-white hover:text-ink',
+                        )}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </>
+                )}
                 {wandMode === 'similar' && (
                   <label className="flex shrink-0 items-center gap-1.5 rounded-lg bg-white/75 px-2 py-1 text-[11px] font-semibold text-ink-soft">
                     Tolerance
@@ -4528,8 +5125,10 @@ function EditorPage() {
                   </label>
                 )}
                 {renderWandSwatches()}
-                <span className="mx-1.5 hidden shrink-0 text-[11px] whitespace-nowrap text-ink-soft lg:inline">
-                  Click a cell · Shift-click adds · {ALT_KEY_LABEL}-click subtracts
+                <span className="mx-1.5 hidden shrink-0 text-[11px] whitespace-nowrap text-ink-soft xl:inline">
+                  {selection && wandScope === 'selection'
+                    ? `Click inside selection to narrow · Shift adds · ${ALT_KEY_LABEL} subtracts`
+                    : `Click a cell · Shift-click adds · ${ALT_KEY_LABEL}-click subtracts`}
                 </span>
               </div>
             </div>
@@ -4617,11 +5216,15 @@ function EditorPage() {
               selection={selection}
               paste={pasteMode ? clipboard : null}
               wandMode={wandMode}
+              selectShape={selectShape}
+              selectOp={selectOp}
               activeLayerId={visibleActiveLayerId}
               onOps={applyOpsAndSave}
               onPickColor={handlePickColor}
               onHover={setHoverCell}
               onSelectionChange={handleSelectionChange}
+              onSelectionBox={handleSelectionBox}
+              onSelectionCells={handleSelectionCells}
               onMoveSelection={moveSelection}
               onPasteAt={handlePasteAt}
               onColorWand={handleColorWand}
@@ -4634,7 +5237,9 @@ function EditorPage() {
                 setContextMenu({ x: clientX, y: clientY, cell });
               }}
               gestureActive={pinching}
-              repeatPreview={repeatDialogOpen ? (repeatReview?.match ?? null) : null}
+              repeatPreview={repeatDialogOpen ? (activeRepeatCandidate?.match ?? repeatReview?.match ?? null) : null}
+              hoveredRepeatCopy={repeatDialogOpen ? repeatHoveredCopy : null}
+              repeatMismatches={repeatDialogOpen ? (activeRepeatCandidate?.mismatches ?? null) : null}
               layerHighlight={layerHighlight}
               layerHighlightStartedAt={layerHighlightPulse?.startedAt ?? null}
             />
@@ -5278,11 +5883,62 @@ function EditorPage() {
       <RepeatSplitDialog
         open={repeatDialogOpen}
         detection={repeatReview}
+        report={repeatReport}
+        selectedCandidateId={activeRepeatCandidate?.id ?? null}
+        onSelectCandidate={(id) => {
+          setRepeatSelectedCandidateId(id);
+          setRepeatHoveredCopy(null);
+        }}
+        layerSummaries={repeatLayerSummaries}
+        targetLayerId={effectiveRepeatLayerId}
+        onSelectLayer={(id) => {
+          setRepeatTargetLayerId(id);
+          setRepeatSelectedCandidateId(null);
+          setRepeatHoveredCopy(null);
+          setRepeatIgnoreBg(false);
+        }}
+        hasSelection={Boolean(rectSel)}
+        scope={repeatScope}
+        onScopeChange={(s) => {
+          setRepeatScope(s);
+          setRepeatSelectedCandidateId(null);
+          setRepeatHoveredCopy(null);
+        }}
+        allowTransforms={repeatAllowTransforms}
+        onAllowTransformsChange={(v) => {
+          setRepeatAllowTransforms(v);
+          setRepeatSelectedCandidateId(null);
+        }}
+        ignoreBackground={repeatIgnoreBg}
+        onIgnoreBackgroundChange={(v) => {
+          setRepeatIgnoreBg(v);
+          setRepeatSelectedCandidateId(null);
+        }}
+        minPartialFraction={repeatMinPartial}
+        onMinPartialFractionChange={(v) => {
+          setRepeatMinPartial(v);
+          setRepeatSelectedCandidateId(null);
+        }}
+        minSimilarity={repeatMinSimilarity}
+        onMinSimilarityChange={(v) => {
+          setRepeatMinSimilarity(v);
+          setRepeatSelectedCandidateId(null);
+        }}
+        hoveredCopyIndex={repeatHoveredCopy}
+        onHoverCopy={setRepeatHoveredCopy}
+        onSelectMotif={(copy) => {
+          setSelection({ row1: copy.row1, col1: copy.col1, row2: copy.row2, col2: copy.col2 });
+          setTool('select');
+          setRepeatDialogOpen(false);
+          setRepeatHoveredCopy(null);
+          notify(`Selected Copy ${copy.index} (r${copy.row1}–${copy.row2}, c${copy.col1}–${copy.col2}).`, 'info');
+        }}
         onClose={() => {
           setRepeatDialogOpen(false);
           setRepeatReview(null);
+          setRepeatHoveredCopy(null);
         }}
-        onSplit={applyRepeatSplit}
+        onSplit={() => applyRepeatSplit(activeRepeatCandidate)}
       />
       <ImportImageDialog
         open={importOpen}
@@ -5345,7 +6001,7 @@ function EditorPage() {
                 ? 'Jump back to your garment project with the updated motif'
                 : 'Place and size this motif on a beanie, sweater, or mittens',
               icon: Shirt,
-              shortcut: '⌘⇧G',
+              shortcut: formatShortcutChord('Mod+Shift+G'),
               keywords: 'garment studio beanie sweater mittens fit place motif',
               onSelect: openOrReturnGarment,
             },
@@ -5417,6 +6073,7 @@ function EditorPage() {
               group: 'Studio & previews',
               label: 'Export chart & split pages…',
               icon: Download,
+              shortcut: formatShortcutChord('Mod+E'),
               keywords: 'png svg pdf xlsx docx html offline',
               onSelect: () => setExportDialogOpen(true),
             },
@@ -5441,6 +6098,7 @@ function EditorPage() {
               group: 'View & guides',
               label: showSymbols ? 'Hide symbols' : 'Show symbols',
               icon: Type,
+              shortcut: 'T',
               active: showSymbols,
               onSelect: () => setShowSymbols((v) => !v),
             },
@@ -5449,6 +6107,7 @@ function EditorPage() {
               group: 'View & guides',
               label: viewOptions.showGrid ? 'Hide grid lines' : 'Show grid lines',
               icon: Grid3x3,
+              shortcut: formatShortcutChord('Shift+G'),
               active: viewOptions.showGrid,
               onSelect: () => updateViewOptions({ showGrid: !viewOptions.showGrid }),
             },
@@ -5457,6 +6116,7 @@ function EditorPage() {
               group: 'View & guides',
               label: viewOptions.showCrosshair ? 'Hide row & column guide' : 'Show row & column guide',
               icon: Ruler,
+              shortcut: formatShortcutChord('Shift+C'),
               active: viewOptions.showCrosshair,
               onSelect: () => updateViewOptions({ showCrosshair: !viewOptions.showCrosshair }),
             },
@@ -5465,6 +6125,7 @@ function EditorPage() {
               group: 'View & guides',
               label: symmetry.horizontal ? 'Turn off mirror L↔R' : 'Enable mirror L↔R symmetry',
               icon: FlipHorizontal2,
+              shortcut: 'M',
               active: symmetry.horizontal,
               onSelect: () => setSymmetry((s) => ({ ...s, horizontal: !s.horizontal })),
             },
@@ -5473,6 +6134,7 @@ function EditorPage() {
               group: 'View & guides',
               label: symmetry.vertical ? 'Turn off mirror T↕B' : 'Enable mirror T↕B symmetry',
               icon: FlipVertical2,
+              shortcut: formatShortcutChord('Shift+M'),
               active: symmetry.vertical,
               onSelect: () => setSymmetry((s) => ({ ...s, vertical: !s.vertical })),
             },
@@ -5481,6 +6143,7 @@ function EditorPage() {
               group: 'View & guides',
               label: showPanel ? 'Hide chart details panel' : 'Show chart details panel',
               icon: PanelRight,
+              shortcut: '\\',
               active: showPanel,
               onSelect: () => setShowPanel((v) => !v),
             },
@@ -5595,7 +6258,7 @@ function EditorPage() {
                     group: 'History',
                     label: nextUndoLabel ? `Undo: ${nextUndoLabel}` : 'Undo last edit',
                     icon: Undo2,
-                    shortcut: '⌘Z',
+                    shortcut: formatShortcutChord('Mod+Z'),
                     onSelect: handleUndo,
                   } satisfies CommandItem,
                 ]
@@ -5607,7 +6270,7 @@ function EditorPage() {
                     group: 'History',
                     label: nextRedoLabel ? `Redo: ${nextRedoLabel}` : 'Redo last edit',
                     icon: Redo2,
-                    shortcut: '⇧⌘Z',
+                    shortcut: formatShortcutChord('Mod+Shift+Z'),
                     onSelect: handleRedo,
                   } satisfies CommandItem,
                 ]

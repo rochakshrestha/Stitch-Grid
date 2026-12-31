@@ -709,10 +709,12 @@ export function ProjectImportStudio({
   crafts,
   initialTransfer = null,
   onResetTransfer,
+  onSwitchToSingleImage,
 }: {
   crafts: CraftDef[];
   initialTransfer?: MultiPartTransferPayload | null;
   onResetTransfer?: () => void;
+  onSwitchToSingleImage?: () => void;
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -2242,7 +2244,7 @@ export function ProjectImportStudio({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className="relative p-5 sm:p-7"
+      className="relative p-5 sm:p-6"
     >
       {source && draggingFile && (
         <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-teal bg-cream/85 backdrop-blur-[2px]">
@@ -2254,15 +2256,15 @@ export function ProjectImportStudio({
       )}
 
       {/* Project meta */}
-      <div className="mb-4 grid gap-3 border-b border-line pb-4 md:grid-cols-[1.1fr_1fr]">
+      <div className="mb-4 grid gap-3.5 border-b border-line pb-4 md:grid-cols-[minmax(240px,360px)_minmax(0,1fr)] md:items-end">
         <div>
-          <label htmlFor="project-import-title" className="sr-only">
-            Project title
+          <label htmlFor="project-import-title" className="label">
+            Project title <span className="font-normal tracking-normal normal-case text-ink-soft/75">optional</span>
           </label>
           <input
             id="project-import-title"
             className="input"
-            placeholder="Project title — e.g. Fair Isle beanie"
+            placeholder="e.g. Fair Isle beanie + cuff"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             maxLength={90}
@@ -2270,7 +2272,7 @@ export function ProjectImportStudio({
         </div>
         <div>
           <div className="label">Craft</div>
-          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+          <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 xl:grid-cols-6">
             {crafts.map((def) => {
               const selected = craft === def.id;
               const meta = CRAFT_META[def.id];
@@ -2281,13 +2283,13 @@ export function ProjectImportStudio({
                   onClick={() => setCraft(def.id)}
                   aria-pressed={selected}
                   className={cn(
-                    'flex items-center gap-1.5 rounded-lg border px-2 py-1.5 text-left text-[11px] font-semibold transition cursor-pointer',
+                    'flex min-w-0 items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-[12px] font-semibold transition cursor-pointer',
                     selected ? 'border-ink bg-white shadow-soft' : 'border-line bg-cream/70 hover:border-line-strong hover:bg-white',
                   )}
                 >
-                  <span className={cn('h-2 w-2 shrink-0 rounded-full', meta.chipClass)} />
+                  <span className={cn('h-2.5 w-2.5 shrink-0 rounded-full', meta.dotClass)} />
                   <span className="truncate">{def.name}</span>
-                  {selected && <Check className="ml-auto h-3 w-3 shrink-0 text-teal" strokeWidth={2.6} />}
+                  {selected && <Check className="ml-auto h-3.5 w-3.5 shrink-0 text-teal" strokeWidth={2.6} />}
                 </button>
               );
             })}
@@ -2306,35 +2308,79 @@ export function ProjectImportStudio({
       {!source ? (
         <div
           className={cn(
-            'flex min-h-[340px] flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-10 text-center transition',
-            draggingFile ? 'border-teal bg-teal-soft/60' : 'border-line-strong bg-paper/50 hover:border-ink/30 hover:bg-white/60',
+            'flex min-h-[340px] flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-10 text-center transition-colors duration-150',
+            draggingFile ? 'border-teal bg-teal-soft/55' : 'border-line-strong bg-paper/45 hover:border-teal/55 hover:bg-white/75',
           )}
         >
           {loadingFile ? (
             <>
-              <Loader2 className="h-8 w-8 animate-spin text-coral" />
+              <Loader2 className="h-8 w-8 animate-spin text-teal" />
               <p className="mt-3 text-sm font-semibold text-ink">Reading image…</p>
             </>
           ) : (
             <>
-              <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-coral-soft text-coral-dark">
-                <Layers className="h-6 w-6" strokeWidth={2.2} />
-              </span>
-              <h3 className="mt-4 font-display text-xl font-semibold">Drop a multi-part mockup or chart here</h3>
-              <p className="mt-1 max-w-md text-[13px] leading-relaxed text-ink-soft">
-                For images that stack different stitch gauges — like a 50-column cap body above an 80-column cuff — or multi-panel patterns.
-                Drop or paste (⌘/Ctrl+V) a PNG, JPG, WebP, or Stitch Fiddle SVG.
+              {/* Inline schematic illustrating multi-panel split into separate charts */}
+              <div className="mb-5 flex items-center gap-4" aria-hidden="true">
+                <div className="flex h-16 w-20 items-center justify-center rounded-xl border border-line-strong bg-white shadow-soft">
+                  <svg viewBox="0 0 64 48" className="h-11 w-14">
+                    <rect x="6" y="4" width="52" height="23" rx="3" fill="#dcefe9" stroke="#22736c" strokeWidth="1.8" strokeDasharray="3 2" />
+                    <rect x="6" y="31" width="52" height="13" rx="3" fill="#fbe6dc" stroke="#e0603c" strokeWidth="1.8" strokeDasharray="3 2" />
+                  </svg>
+                </div>
+                <ArrowRight className="h-4 w-4 text-ink-soft/60" />
+                <div className="flex h-16 w-24 flex-col justify-center gap-1.5 rounded-xl border border-ink/25 bg-white px-2.5 shadow-soft">
+                  <div className="flex items-center justify-between rounded bg-teal-soft px-1.5 py-1 text-[8px] font-bold text-teal-dark">
+                    <span>Body</span>
+                    <span className="font-mono">50×40</span>
+                  </div>
+                  <div className="flex items-center justify-between rounded bg-coral-soft px-1.5 py-0.5 text-[8px] font-bold text-coral-dark">
+                    <span>Cuff</span>
+                    <span className="font-mono">80×16</span>
+                  </div>
+                </div>
+              </div>
+
+              <h3 className="font-display text-xl font-semibold text-ink sm:text-2xl">
+                Drop a multi-part mockup or pattern sheet
+              </h3>
+              <p className="mt-1.5 max-w-lg text-[13px] leading-relaxed text-ink-soft">
+                For stacked regions with different stitch counts or gauges — like a 50-column beanie body above an 80-column cuff. Paste from clipboard with{' '}
+                <kbd className="rounded border border-line-strong bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold text-ink">
+                  ⌘/Ctrl+V
+                </kbd>
+                .
               </p>
-              <button type="button" onClick={() => fileInputRef.current?.click()} className="btn btn-primary mt-4 px-4 py-2.5 text-[13px]">
-                <ImageIcon className="h-4 w-4" />
-                Choose image or SVG
-              </button>
-              <p className="mt-3 text-[11px] text-ink-soft/75">Stays on this machine · max ~30 MB · detected parts are confirmed by you</p>
+
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                <button type="button" onClick={() => fileInputRef.current?.click()} className="btn btn-primary px-5 py-2.5 text-[13.5px]">
+                  <Layers className="h-4 w-4" />
+                  Choose multi-part image or SVG
+                </button>
+                {onSwitchToSingleImage && (
+                  <button
+                    type="button"
+                    onClick={onSwitchToSingleImage}
+                    className="btn btn-outline px-4 py-2.5 text-[13px]"
+                  >
+                    <ImageIcon className="h-4 w-4" />
+                    Import single chart instead
+                  </button>
+                )}
+              </div>
+
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 border-t border-line/80 pt-4 text-[11.5px] text-ink-soft">
+                <span>01. Upload or paste</span>
+                <span aria-hidden="true">→</span>
+                <span>02. Review boxes &amp; panel grids</span>
+                <span aria-hidden="true">→</span>
+                <span>03. Create 1 composite project</span>
+              </div>
+              <p className="mt-2 text-[11px] text-ink-soft/75">PNG, JPG, WebP, GIF, SVG · processed locally · max 30 MB · you confirm every detected panel</p>
             </>
           )}
         </div>
       ) : (
-        <div className="grid gap-6 lg:grid-cols-[1.08fr_0.92fr]">
+        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_400px] xl:grid-cols-[minmax(0,1fr)_436px] 2xl:grid-cols-[minmax(0,1fr)_460px]">
           {/* Left: source overlay + cleanup + shared settings + palette */}
           <div className="min-w-0 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2616,12 +2662,12 @@ export function ProjectImportStudio({
                   <button
                     type="button"
                     onClick={() => setLoupeHidden(false)}
-                    className="h-[34px] rounded-lg border border-amber-400/70 bg-white px-2.5 text-[11px] font-semibold text-amber-900 transition hover:bg-amber-100 cursor-pointer"
+                    className="h-[34px] shrink-0 rounded-lg border border-amber-400/70 bg-white px-2.5 text-[11px] font-semibold whitespace-nowrap text-amber-900 transition hover:bg-amber-100 cursor-pointer"
                   >
                     Show zoom
                   </button>
                 )}
-                <div className="w-24">
+                <div className="w-24 shrink-0">
                   <NumIn
                     label="Cols in box"
                     value={selectedPart.boxCols}
@@ -2637,7 +2683,7 @@ export function ProjectImportStudio({
                     }}
                   />
                 </div>
-                <div className="w-24">
+                <div className="w-24 shrink-0">
                   <NumIn
                     label="Rows in box"
                     value={selectedPart.boxRows}
@@ -2653,7 +2699,7 @@ export function ProjectImportStudio({
                     }}
                   />
                 </div>
-                <label className="inline-flex h-[34px] cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-amber-900 select-none">
+                <label className="inline-flex h-[34px] shrink-0 cursor-pointer items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap text-amber-900 select-none">
                   <input
                     type="checkbox"
                     checked={snapMeasuredBox}
@@ -2672,7 +2718,7 @@ export function ProjectImportStudio({
                   <button
                     type="button"
                     onClick={() => updatePart(selectedPart.key, { calibratedBox: null, boxWasSnapped: false })}
-                    className="h-[34px] rounded-lg border border-amber-400/60 bg-white px-2 text-[10.5px] font-semibold text-amber-900 transition hover:bg-amber-100 cursor-pointer"
+                    className="h-[34px] shrink-0 rounded-lg border border-amber-400/60 bg-white px-2.5 text-[10.5px] font-semibold whitespace-nowrap text-amber-900 transition hover:bg-amber-100 cursor-pointer"
                   >
                     Clear box
                   </button>
@@ -2790,124 +2836,141 @@ export function ProjectImportStudio({
               );
             })()}
 
-            <div className="space-y-3 rounded-2xl border border-line bg-paper/50 p-3.5">
-              <div className="label mb-0 flex items-center gap-2">
-                <Sparkles className="h-3.5 w-3.5 text-coral" />
-                Shared sampling &amp; colors (applied to every part)
-              </div>
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-                <NumIn label="Max colors" value={maxColors} min={1} max={64} integer onChange={(v) => setMaxColors(clamp(Math.round(v), 1, 64))} />
-                <label className="block">
-                  <span className="mb-1 block text-[10.5px] font-semibold tracking-wide text-ink-soft uppercase">Sampling</span>
-                  <select
-                    value={sample}
-                    onChange={(e) => setSample(e.target.value as 'majority' | 'center')}
-                    className="input px-2 py-1 text-[12px] font-semibold"
-                  >
-                    <option value="majority">Majority area</option>
-                    <option value="center">Nearest center</option>
-                  </select>
-                </label>
-                <label className="block col-span-2 sm:col-span-1">
-                  <span className="mb-1 block text-[10.5px] font-semibold tracking-wide text-ink-soft uppercase">Background → empty</span>
-                  <select
-                    value={backgroundMode}
-                    onChange={(e) => setBackgroundMode(e.target.value as 'auto' | 'keep' | 'custom')}
-                    className="input px-2 py-1 text-[12px] font-semibold"
-                  >
-                    <option value="auto">Auto → empty</option>
-                    <option value="keep">Keep background</option>
-                    <option value="custom">Custom color…</option>
-                  </select>
-                </label>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-white/60 px-3 py-2">
-                <label htmlFor="project-import-clarity" className="shrink-0 text-[10.5px] font-semibold tracking-wide text-ink-soft uppercase">
-                  Image clarity
-                </label>
-                <input
-                  id="project-import-clarity"
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={5}
-                  value={clarity}
-                  onChange={(e) => setClarity(Number(e.target.value))}
-                  className="h-4 min-w-[120px] flex-1 accent-[#0f766e]"
-                />
-                <span className="w-10 shrink-0 rounded-full bg-paper px-1.5 py-0.5 text-center font-mono text-[10.5px] font-semibold text-ink tabular-nums">
-                  {clarity}%
-                </span>
-              </div>
-
-              {backgroundMode !== 'keep' && (
-                <div className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-white/60 px-3 py-2">
-                  {backgroundMode === 'custom' ? (
-                    <div className="flex items-center gap-2">
-                      <label className="flex items-center gap-2 text-[11.5px] font-semibold text-ink">
-                        <input
-                          type="color"
-                          value={/^#[0-9a-f]{6}$/i.test(bgColor) ? bgColor : '#ffffff'}
-                          onChange={(e) => setBgColor(e.target.value)}
-                          className="h-7 w-9 cursor-pointer rounded-md border border-line-strong bg-transparent p-0.5"
-                          aria-label="Background color to remove"
-                        />
-                        <span className="font-mono font-medium">{bgColor}</span>
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const next = !eyedropperMode;
-                          setEyedropperMode(next);
-                          setEyedropperHover(null);
-                          if (next) {
-                            setPanMode(false);
-                            setBoxMode(false);
-                          }
-                        }}
-                        aria-pressed={eyedropperMode}
-                        className={cn(
-                          'inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[10.5px] font-semibold transition cursor-pointer',
-                          eyedropperMode ? 'border-teal bg-teal text-white' : 'border-line bg-white text-ink-soft hover:border-teal/50 hover:text-teal-dark',
-                        )}
-                        title="Pick background color directly from the mockup"
-                      >
-                        <Pipette className="h-3 w-3" />
-                        {eyedropperMode ? 'Picking…' : 'Eyedropper'}
-                      </button>
-                    </div>
-                  ) : (
-                    <span className="flex items-center gap-2 text-[11.5px] font-semibold text-ink">
-                      {backgroundSwatch ? (
-                        <span className="h-5 w-5 rounded-md ring-1 ring-black/15" style={{ background: backgroundSwatch }} />
-                      ) : (
-                        <span className="h-5 w-5 rounded-md bg-[repeating-conic-gradient(#ddd_0%_25%,#fff_0%_50%)] bg-[length:8px_8px] ring-1 ring-black/15" />
-                      )}
-                      {backgroundSwatch ? (
-                        <>
-                          Removed <span className="font-mono font-medium">{backgroundSwatch}</span>
-                        </>
-                      ) : (
-                        'Transparent pixels only'
-                      )}
-                    </span>
-                  )}
-                  <label className="ml-auto flex min-w-[150px] flex-1 items-center gap-2 text-[11px] font-medium text-ink-soft">
-                    Tolerance
-                    <input
-                      type="range"
-                      min={0}
-                      max={140}
-                      step={1}
-                      value={bgTolerance}
-                      onChange={(e) => setBgTolerance(Number(e.target.value))}
-                      className="h-4 flex-1 accent-[#0f766e]"
-                    />
-                    <span className="w-7 text-right font-mono text-ink tabular-nums">{bgTolerance}</span>
+            <div className="grid gap-4 xl:grid-cols-2 xl:items-start">
+              <div className="space-y-3 rounded-2xl border border-line bg-paper/50 p-3.5">
+                <div className="label mb-0 flex items-center gap-2">
+                  <Sparkles className="h-3.5 w-3.5 text-coral" />
+                  Shared sampling &amp; colors (all parts)
+                </div>
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                  <NumIn label="Max colors" value={maxColors} min={1} max={64} integer onChange={(v) => setMaxColors(clamp(Math.round(v), 1, 64))} />
+                  <label className="block">
+                    <span className="mb-1 block text-[10.5px] font-semibold tracking-wide text-ink-soft uppercase">Sampling</span>
+                    <select
+                      value={sample}
+                      onChange={(e) => setSample(e.target.value as 'majority' | 'center')}
+                      className="input px-2 py-1 text-[12px] font-semibold"
+                    >
+                      <option value="majority">Majority area</option>
+                      <option value="center">Nearest center</option>
+                    </select>
+                  </label>
+                  <label className="block col-span-2 sm:col-span-1">
+                    <span className="mb-1 block text-[10.5px] font-semibold tracking-wide text-ink-soft uppercase">Background → empty</span>
+                    <select
+                      value={backgroundMode}
+                      onChange={(e) => setBackgroundMode(e.target.value as 'auto' | 'keep' | 'custom')}
+                      className="input px-2 py-1 text-[12px] font-semibold"
+                    >
+                      <option value="auto">Auto → empty</option>
+                      <option value="keep">Keep background</option>
+                      <option value="custom">Custom color…</option>
+                    </select>
                   </label>
                 </div>
-              )}
+
+                <div className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-white/60 px-3 py-2">
+                  <label htmlFor="project-import-clarity" className="shrink-0 text-[10.5px] font-semibold tracking-wide text-ink-soft uppercase">
+                    Image clarity
+                  </label>
+                  <input
+                    id="project-import-clarity"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={clarity}
+                    onChange={(e) => setClarity(Number(e.target.value))}
+                    className="h-4 min-w-[100px] flex-1 accent-[#0f766e]"
+                  />
+                  <span className="w-10 shrink-0 rounded-full bg-paper px-1.5 py-0.5 text-center font-mono text-[10.5px] font-semibold text-ink tabular-nums">
+                    {clarity}%
+                  </span>
+                </div>
+
+                {backgroundMode !== 'keep' && (
+                  <div className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-white/60 px-3 py-2">
+                    {backgroundMode === 'custom' ? (
+                      <div className="flex items-center gap-2">
+                        <label className="flex items-center gap-2 text-[11.5px] font-semibold text-ink">
+                          <input
+                            type="color"
+                            value={/^#[0-9a-f]{6}$/i.test(bgColor) ? bgColor : '#ffffff'}
+                            onChange={(e) => setBgColor(e.target.value)}
+                            className="h-7 w-9 cursor-pointer rounded-md border border-line-strong bg-transparent p-0.5"
+                            aria-label="Background color to remove"
+                          />
+                          <span className="font-mono font-medium">{bgColor}</span>
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = !eyedropperMode;
+                            setEyedropperMode(next);
+                            setEyedropperHover(null);
+                            if (next) {
+                              setPanMode(false);
+                              setBoxMode(false);
+                            }
+                          }}
+                          aria-pressed={eyedropperMode}
+                          className={cn(
+                            'inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[10.5px] font-semibold whitespace-nowrap transition cursor-pointer',
+                            eyedropperMode ? 'border-teal bg-teal text-white' : 'border-line bg-white text-ink-soft hover:border-teal/50 hover:text-teal-dark',
+                          )}
+                          title="Pick background color directly from the mockup"
+                        >
+                          <Pipette className="h-3 w-3" />
+                          {eyedropperMode ? 'Picking…' : 'Eyedropper'}
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="flex items-center gap-2 text-[11.5px] font-semibold text-ink">
+                        {backgroundSwatch ? (
+                          <span className="h-5 w-5 rounded-md ring-1 ring-black/15" style={{ background: backgroundSwatch }} />
+                        ) : (
+                          <span className="h-5 w-5 rounded-md bg-[repeating-conic-gradient(#ddd_0%_25%,#fff_0%_50%)] bg-[length:8px_8px] ring-1 ring-black/15" />
+                        )}
+                        {backgroundSwatch ? (
+                          <>
+                            Removed <span className="font-mono font-medium">{backgroundSwatch}</span>
+                          </>
+                        ) : (
+                          'Transparent pixels only'
+                        )}
+                      </span>
+                    )}
+                    <label className="ml-auto flex min-w-[140px] flex-1 items-center gap-2 text-[11px] font-medium text-ink-soft">
+                      Tolerance
+                      <input
+                        type="range"
+                        min={0}
+                        max={140}
+                        step={1}
+                        value={bgTolerance}
+                        onChange={(e) => setBgTolerance(Number(e.target.value))}
+                        className="h-4 flex-1 accent-[#0f766e]"
+                      />
+                      <span className="w-7 text-right font-mono text-ink tabular-nums">{bgTolerance}</span>
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              <GaugeForm
+                draft={gaugeDraft}
+                onChange={setGaugeDraft}
+                previews={parts.map((part, i) => {
+                  const res = analyzed[i];
+                  const dims = res && res.ok ? { cols: res.analysis.width, rows: res.analysis.height } : { cols: part.cols, rows: part.rows };
+                  return {
+                    label: part.label.trim() || `Part ${i + 1}`,
+                    cols: dims.cols,
+                    rows: dims.rows,
+                  };
+                })}
+                description="Optional: count one yarn swatch (e.g. 10 × 10 cm = 21 stitches × 30 rows) and apply it to every part to see finished widths and lengths in cm."
+              />
             </div>
 
             {/* Interactive project-wide palette editor */}
@@ -2934,7 +2997,7 @@ export function ProjectImportStudio({
                 <p className="text-[10.5px] leading-snug text-ink-soft">
                   Merge duplicate shades or delete a stray color across all parts at once — every part preview updates live.
                 </p>
-                <div className="thin-scroll grid max-h-[260px] grid-cols-1 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
+                <div className="thin-scroll grid max-h-[280px] grid-cols-1 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
                   {projectPalette.map((color, idx) => {
                     const hexKey = color.hex.toLowerCase();
                     const otherColors = projectPalette.filter((c) => c.hex.toLowerCase() !== hexKey);
@@ -3007,25 +3070,10 @@ export function ProjectImportStudio({
                 )}
               </div>
             )}
-
-            <GaugeForm
-              draft={gaugeDraft}
-              onChange={setGaugeDraft}
-              previews={parts.map((part, i) => {
-                const res = analyzed[i];
-                const dims = res && res.ok ? { cols: res.analysis.width, rows: res.analysis.height } : { cols: part.cols, rows: part.rows };
-                return {
-                  label: part.label.trim() || `Part ${i + 1}`,
-                  cols: dims.cols,
-                  rows: dims.rows,
-                };
-              })}
-              description="Optional: count one yarn swatch (e.g. 10 × 10 cm = 21 stitches × 30 rows) and apply it to every part to see finished widths and lengths in cm."
-            />
           </div>
 
           {/* Right: editable part list + sticky submit */}
-          <div className="flex min-w-0 flex-col">
+          <div className="flex min-w-0 flex-col border-t border-line pt-5 lg:sticky lg:top-[76px] lg:self-start lg:border-t-0 lg:border-l lg:pt-0 lg:pl-5">
             <div className="mb-2.5 flex items-center justify-between gap-2">
               <div className="label mb-0">Parts to create</div>
               <div className="flex items-center gap-2 text-[11.5px] font-semibold text-ink-soft tabular-nums">
@@ -3037,7 +3085,7 @@ export function ProjectImportStudio({
               </div>
             </div>
 
-            <div className="thin-scroll max-h-[680px] space-y-3 overflow-y-auto pr-1 pb-2">
+            <div className="thin-scroll space-y-3 pb-2 lg:max-h-[calc(100vh-235px)] lg:min-h-[340px] lg:overflow-y-auto lg:pr-1">
               {parts.length === 0 && (
                 <div className="rounded-2xl border border-dashed border-line-strong bg-paper/50 p-5 text-center text-[12px] text-ink-soft">
                   No parts yet. Drag a box over the mockup or click “Add part”.
@@ -3364,19 +3412,19 @@ export function ProjectImportStudio({
               <p className="mt-3 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">{shownError}</p>
             )}
 
-            <div className="sticky bottom-0 z-10 mt-auto -mx-5 border-t border-line bg-cream/95 px-5 pt-3.5 pb-1 backdrop-blur-sm sm:-mx-7 sm:px-7">
+            <div className="mt-3 border-t border-line bg-cream/95 pt-3.5 pb-1 backdrop-blur-sm">
               <button
                 type="button"
                 onClick={() => void submit()}
                 disabled={!canSubmit}
-                className="btn btn-primary w-full py-3 text-[15px]"
+                className="btn btn-primary w-full py-2.5 text-[14.5px] whitespace-nowrap"
               >
                 {pending || loadingFile || detecting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Layers className="h-4 w-4" strokeWidth={2.4} />}
                 Create project ({parts.length} part{parts.length === 1 ? '' : 's'})
                 <ArrowRight className="h-4 w-4" strokeWidth={2.4} />
               </button>
-              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-soft/80">
-                <span>Each part becomes its own editable chart placed at its crop.</span>
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-ink-soft/80">
+                <span>Each part becomes its own editable chart.</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -3384,7 +3432,7 @@ export function ProjectImportStudio({
                     setParts([single]);
                     setSelectedKey(single.key);
                   }}
-                  className="inline-flex items-center gap-1 font-semibold text-ink-soft underline-offset-2 hover:text-ink hover:underline cursor-pointer"
+                  className="inline-flex items-center gap-1 font-semibold text-ink-soft underline-offset-2 whitespace-nowrap hover:text-ink hover:underline cursor-pointer"
                 >
                   <Grid3x3 className="h-3 w-3" />
                   Reset to 1 full-image part

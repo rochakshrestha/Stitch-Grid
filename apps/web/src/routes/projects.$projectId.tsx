@@ -698,6 +698,41 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
       { hotkey: 'E', callback: () => setTool('eraser') },
       { hotkey: 'V', callback: () => setTool('select') },
       {
+        hotkey: '=',
+        callback: (e) => {
+          e.preventDefault();
+          setZoom((z) => clampProjectZoom(z * 1.25));
+        },
+      },
+      {
+        hotkey: '+',
+        callback: (e) => {
+          e.preventDefault();
+          setZoom((z) => clampProjectZoom(z * 1.25));
+        },
+      },
+      {
+        hotkey: '-',
+        callback: (e) => {
+          e.preventDefault();
+          setZoom((z) => clampProjectZoom(z / 1.25));
+        },
+      },
+      {
+        hotkey: '_',
+        callback: (e) => {
+          e.preventDefault();
+          setZoom((z) => clampProjectZoom(z / 1.25));
+        },
+      },
+      {
+        hotkey: '0',
+        callback: (e) => {
+          e.preventDefault();
+          setZoom(1);
+        },
+      },
+      {
         hotkey: { key: '=', mod: true },
         callback: (e) => {
           e.preventDefault();
@@ -740,6 +775,15 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
     '?',
     () => setHelpOpen(true),
     { enabled: !helpOpen, ignoreInputs: true, conflictBehavior: 'allow' },
+  );
+
+  useHotkey(
+    'Mod+/',
+    (e) => {
+      e.preventDefault();
+      setHelpOpen((v) => !v);
+    },
+    { enabled: !helpOpen, ignoreInputs: false, conflictBehavior: 'allow' },
   );
 
   const saveGauge = useCallback(

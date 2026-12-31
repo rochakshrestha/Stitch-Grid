@@ -410,7 +410,7 @@ function Segmented<T extends string>({
           aria-pressed={value === opt.value}
           onClick={() => onChange(opt.value)}
           className={cn(
-            'flex-1 rounded-[10px] px-2 py-1.5 text-[11.5px] font-semibold transition cursor-pointer disabled:cursor-not-allowed',
+            'flex-1 rounded-[10px] px-2 py-1.5 text-[11px] font-semibold leading-tight whitespace-nowrap transition cursor-pointer disabled:cursor-not-allowed',
             value === opt.value ? 'bg-ink text-cream shadow-[0_2px_0_#0a1517]' : 'text-ink-soft hover:bg-white/70 hover:text-ink',
           )}
         >
@@ -1945,7 +1945,7 @@ export function ImageImportStudio({
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={cn('relative grid gap-0', showFields && 'lg:grid-cols-[minmax(0,1fr)_minmax(360px,0.72fr)]')}
+      className="relative"
     >
       {source && draggingFile && (
         <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-teal bg-cream/85 backdrop-blur-[2px]">
@@ -1956,59 +1956,65 @@ export function ImageImportStudio({
         </div>
       )}
 
+      {header && <div className="px-5 pt-5 sm:px-6 sm:pt-6">{header}</div>}
+
+      <div
+        className={cn(
+          'grid gap-0',
+          source && showFields && 'lg:grid-cols-[minmax(0,1fr)_396px] xl:grid-cols-[minmax(0,1fr)_420px] 2xl:grid-cols-[minmax(0,1fr)_440px]',
+        )}
+      >
       {/* Left: source + quantized preview */}
-      <div className={cn('border-b border-line p-5 sm:p-7 lg:border-b-0', showFields && 'lg:border-r')}>
-        {!showFields && header && <div className="max-w-xl">{header}</div>}
+      <div className={cn('min-w-0 p-5 sm:p-6', source && showFields && 'border-b border-line lg:border-r lg:border-b-0')}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="label mb-0 flex items-center gap-2">
             <span className="flex h-5 w-5 items-center justify-center rounded-full bg-ink text-[10px] font-bold text-cream">1</span>
             Upload &amp; frame the artwork
           </div>
-          <div className="inline-flex items-center gap-1 rounded-xl border border-line bg-white/85 p-1 shadow-[0_1px_2px_rgba(29,43,47,0.04)]">
-            {source && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-semibold text-ink transition hover:bg-paper/80 cursor-pointer"
-                >
-                  <RefreshCw className="h-3.5 w-3.5 text-ink-soft" />
-                  Replace
-                </button>
-                <button
-                  type="button"
-                  onClick={clearSource}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-semibold text-ink-soft transition hover:bg-coral-soft hover:text-coral-dark cursor-pointer"
-                  title="Clear current image and return to upload"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  Clear
-                </button>
-                <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-line-strong/70" />
-              </>
-            )}
-            <button
-              type="button"
-              onClick={() => setShowFields((v) => !v)}
-              aria-pressed={showFields}
-              className={cn(
-                'inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-semibold transition cursor-pointer',
-                showFields ? 'bg-ink text-cream' : 'text-ink hover:bg-paper/80',
-              )}
-              title={showFields ? 'Hide tuning fields and expand the previews' : 'Show tuning fields'}
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              {showFields ? 'Hide fields' : 'Tune fields'}
-            </button>
-          </div>
+          {source && (
+            <div className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-line bg-white/85 p-1 shadow-[0_1px_2px_rgba(29,43,47,0.04)]">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-semibold whitespace-nowrap text-ink transition hover:bg-paper/80 cursor-pointer"
+              >
+                <RefreshCw className="h-3.5 w-3.5 text-ink-soft" />
+                Replace
+              </button>
+              <button
+                type="button"
+                onClick={clearSource}
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-semibold whitespace-nowrap text-ink-soft transition hover:bg-coral-soft hover:text-coral-dark cursor-pointer"
+                title="Clear current image and return to upload"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Clear
+              </button>
+              <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-line-strong/70" />
+              <button
+                type="button"
+                onClick={() => setShowFields((v) => !v)}
+                aria-pressed={showFields}
+                className={cn(
+                  'inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-semibold whitespace-nowrap transition cursor-pointer',
+                  showFields ? 'bg-ink text-cream' : 'text-ink hover:bg-paper/80',
+                )}
+                title={showFields ? 'Hide tuning fields and expand the previews' : 'Show tuning fields'}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                {showFields ? 'Hide fields' : 'Tune fields'}
+              </button>
+            </div>
+          )}
         </div>
         <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,image/svg+xml,.svg" className="hidden" onChange={handleFileInput} />
 
         {!source ? (
+          <>
           <div
             className={cn(
-              'mt-4 flex min-h-[340px] flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-10 text-center transition',
-              draggingFile ? 'border-teal bg-teal-soft/60' : 'border-line-strong bg-paper/50 hover:border-ink/30 hover:bg-white/60',
+              'mt-4 flex min-h-[340px] flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-10 text-center transition-colors duration-150',
+              draggingFile ? 'border-teal bg-teal-soft/55' : 'border-line-strong bg-paper/45 hover:border-coral/50 hover:bg-white/75',
             )}
           >
             {loadingFile ? (
@@ -2018,22 +2024,86 @@ export function ImageImportStudio({
               </>
             ) : (
               <>
-                <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-coral-soft text-coral-dark">
-                  <Upload className="h-6 w-6" strokeWidth={2.2} />
-                </span>
-                <h3 className="mt-4 font-display text-xl font-semibold">Drop a mockup image or SVG here</h3>
-                <p className="mt-1 max-w-sm text-[13px] leading-relaxed text-ink-soft">
-                  PNG, JPG, WebP, or a Stitch Fiddle SVG export — or paste from clipboard (⌘/Ctrl+V). StitchGrid detects the cell grid and colors
-                  and lets you nudge or crop before saving.
+                {/* Inline schematic illustrating single unified grid import */}
+                <div className="mb-5 flex items-center gap-4" aria-hidden="true">
+                  <div className="flex h-16 w-20 items-center justify-center rounded-xl border border-line-strong bg-white shadow-soft">
+                    <svg viewBox="0 0 64 48" className="h-11 w-14">
+                      <rect x="6" y="6" width="52" height="36" rx="4" fill="#fbe6dc" stroke="#e0603c" strokeWidth="2" />
+                      <path d="M18 32 L28 18 L38 28 L44 21 L52 32 Z" fill="#e0603c" opacity="0.7" />
+                      <circle cx="22" cy="15" r="4" fill="#f5c95b" />
+                    </svg>
+                  </div>
+                  <ArrowRight className="h-4 w-4 text-ink-soft/60" />
+                  <div className="flex h-16 w-20 items-center justify-center rounded-xl border border-ink/25 bg-white shadow-soft">
+                    <svg viewBox="0 0 64 48" className="h-11 w-14">
+                      <g stroke="#d2c4a9" strokeWidth="0.9">
+                        <rect x="6" y="6" width="52" height="36" fill="#fffcf5" />
+                        <line x1="19" y1="6" x2="19" y2="42" />
+                        <line x1="32" y1="6" x2="32" y2="42" />
+                        <line x1="45" y1="6" x2="45" y2="42" />
+                        <line x1="6" y1="18" x2="58" y2="18" />
+                        <line x1="6" y1="30" x2="58" y2="30" />
+                      </g>
+                      <rect x="19" y="18" width="13" height="12" fill="#e0603c" />
+                      <rect x="32" y="18" width="13" height="12" fill="#22736c" />
+                      <rect x="19" y="6" width="13" height="12" fill="#f5c95b" />
+                      <rect x="32" y="30" width="13" height="12" fill="#1d2b2f" />
+                    </svg>
+                  </div>
+                </div>
+
+                <h3 className="font-display text-xl font-semibold text-ink sm:text-2xl">
+                  Drop a single mockup image or SVG
+                </h3>
+                <p className="mt-1.5 max-w-md text-[13px] leading-relaxed text-ink-soft">
+                  Maps one motif, photo, or Stitch Fiddle SVG onto a single editable stitch grid. Paste from clipboard with{' '}
+                  <kbd className="rounded border border-line-strong bg-white px-1.5 py-0.5 font-mono text-[11px] font-semibold text-ink">
+                    ⌘/Ctrl+V
+                  </kbd>
+                  .
                 </p>
-                <button type="button" onClick={() => fileInputRef.current?.click()} className="btn btn-primary mt-4 px-4 py-2.5 text-[13px]">
-                  <ImageIcon className="h-4 w-4" />
-                  Choose image or SVG
-                </button>
-                <p className="mt-3 text-[11px] text-ink-soft/75">Stays on this machine · max ~30 MB</p>
+
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                  <button type="button" onClick={() => fileInputRef.current?.click()} className="btn btn-primary px-5 py-2.5 text-[13.5px]">
+                    <ImageIcon className="h-4 w-4" />
+                    Choose image or SVG
+                  </button>
+                  {onTransferToMultiPart && (
+                    <span className="text-[11.5px] text-ink-soft">
+                      Multi-panel mockup? We&apos;ll spot it automatically.
+                    </span>
+                  )}
+                </div>
+
+                <div className="mt-6 flex flex-wrap items-center justify-center gap-x-4 gap-y-1.5 border-t border-line/80 pt-4 text-[11.5px] text-ink-soft">
+                  <span>01. Upload or paste</span>
+                  <span aria-hidden="true">→</span>
+                  <span>02. Tune grid &amp; palette</span>
+                  <span aria-hidden="true">→</span>
+                  <span>03. Save as 1 chart</span>
+                </div>
+                <p className="mt-2 text-[11px] text-ink-soft/75">PNG, JPG, WebP, GIF, SVG · processed locally · max 30 MB</p>
               </>
             )}
           </div>
+          {!loadingFile && (
+            <ul className="mt-4 grid gap-2.5 border-t border-line/70 pt-4 text-[12px] text-ink-soft sm:grid-cols-2 lg:grid-cols-3">
+              {[
+                'Import Stitch Fiddle SVG exports directly with exact Grid layers and empty cells.',
+                'Crop to a single motif or cuff, or switch to Multi-part for stacked panels.',
+                'Auto-detected grid pitch, majority vs center sampling, and live palette editing.',
+              ].map((line) => (
+                <li key={line} className="flex items-start gap-2">
+                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal" strokeWidth={2.5} />
+                  <span>{line}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {shownError && (
+            <p className="mt-4 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">{shownError}</p>
+          )}
+        </>
         ) : (
           <div className="mt-3 space-y-3.5">
             <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-soft">
@@ -2110,7 +2180,7 @@ export function ImageImportStudio({
                 <button
                   type="button"
                   onClick={handleAutoDetect}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-ink px-2.5 text-[11.5px] font-semibold text-cream shadow-[0_1px_2px_rgba(10,21,23,0.2)] transition hover:bg-forest cursor-pointer"
+                  className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-ink px-2.5 text-[11.5px] font-semibold whitespace-nowrap text-cream shadow-[0_1px_2px_rgba(10,21,23,0.2)] transition hover:bg-forest cursor-pointer"
                   title="Automatically detect grid lines and stitch count"
                 >
                   <ScanSearch className="h-3.5 w-3.5" />
@@ -2129,7 +2199,7 @@ export function ImageImportStudio({
                   }}
                   aria-pressed={boxMode}
                   className={cn(
-                    'inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-semibold transition cursor-pointer',
+                    'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-semibold whitespace-nowrap transition cursor-pointer',
                     boxMode
                       ? 'border-amber-500 bg-amber-500 text-white shadow-[0_1px_2px_rgba(245,158,11,0.3)]'
                       : 'border-transparent bg-white/80 text-ink hover:border-line hover:bg-white',
@@ -2152,7 +2222,7 @@ export function ImageImportStudio({
                   }}
                   aria-pressed={eyedropperMode}
                   className={cn(
-                    'inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-semibold transition cursor-pointer',
+                    'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-semibold whitespace-nowrap transition cursor-pointer',
                     eyedropperMode
                       ? 'border-teal bg-teal text-white shadow-[0_1px_2px_rgba(34,115,108,0.28)]'
                       : 'border-transparent bg-white/80 text-ink hover:border-line hover:bg-white',
@@ -2166,7 +2236,7 @@ export function ImageImportStudio({
                 <button
                   type="button"
                   onClick={handleFitToCrop}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-transparent bg-white/80 px-2.5 text-[11.5px] font-semibold text-ink transition hover:border-line hover:bg-white cursor-pointer"
+                  className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-transparent bg-white/80 px-2.5 text-[11.5px] font-semibold whitespace-nowrap text-ink transition hover:border-line hover:bg-white cursor-pointer"
                   title="Stretch current columns & rows evenly across the crop"
                 >
                   <Grid3x3 className="h-3.5 w-3.5 text-ink-soft" />
@@ -2176,14 +2246,14 @@ export function ImageImportStudio({
                   type="button"
                   onClick={handleResetCrop}
                   disabled={crop.x === 0 && crop.y === 0 && crop.width === source.width && crop.height === source.height}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-transparent bg-white/80 px-2.5 text-[11.5px] font-semibold text-ink transition hover:border-line hover:bg-white disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                  className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-transparent bg-white/80 px-2.5 text-[11.5px] font-semibold whitespace-nowrap text-ink transition hover:border-line hover:bg-white disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                   title="Reset crop to full image"
                 >
                   <Crop className="h-3.5 w-3.5 text-ink-soft" />
                   Reset crop
                 </button>
 
-                <div className="ml-auto flex items-center gap-1.5">
+                <div className="ml-auto flex shrink-0 items-center gap-1.5">
                   {sourceZoom > 1 && (
                     <button
                       type="button"
@@ -2456,7 +2526,7 @@ export function ImageImportStudio({
                 <button
                   type="button"
                   onClick={() => setBackgroundMode('keep')}
-                  className="rounded-lg border border-ink/20 bg-white px-2.5 py-1 text-[11px] font-semibold text-ink transition hover:border-ink cursor-pointer"
+                  className="shrink-0 rounded-lg border border-ink/20 bg-white px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap text-ink transition hover:border-ink cursor-pointer"
                 >
                   Keep background
                 </button>
@@ -2476,7 +2546,7 @@ export function ImageImportStudio({
                 <div className="w-28">
                   <NumericField label="Rows in box" value={boxRows} min={1} max={200} integer onCommit={(v) => updateBoxCounts({ rows: v })} />
                 </div>
-                <label className="inline-flex h-[34px] cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-amber-900 select-none">
+                <label className="inline-flex h-[34px] shrink-0 cursor-pointer items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap text-amber-900 select-none">
                   <input
                     type="checkbox"
                     checked={snapMeasuredBox}
@@ -2502,18 +2572,18 @@ export function ImageImportStudio({
                   <button
                     type="button"
                     onClick={() => setLoupeHidden(false)}
-                    className="h-[34px] rounded-lg border border-amber-400/70 bg-white px-2.5 text-[11px] font-semibold text-amber-900 transition hover:bg-amber-100 cursor-pointer"
+                    className="h-[34px] shrink-0 rounded-lg border border-amber-400/70 bg-white px-2.5 text-[11px] font-semibold whitespace-nowrap text-amber-900 transition hover:bg-amber-100 cursor-pointer"
                   >
                     Show zoom
                   </button>
                 )}
-                <div className="w-28">
+                <div className="w-28 shrink-0">
                   <NumericField label="Cols in box" value={boxCols} min={1} max={200} integer onCommit={(v) => updateBoxCounts({ cols: v })} />
                 </div>
-                <div className="w-28">
+                <div className="w-28 shrink-0">
                   <NumericField label="Rows in box" value={boxRows} min={1} max={200} integer onCommit={(v) => updateBoxCounts({ rows: v })} />
                 </div>
-                <label className="inline-flex h-[34px] cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-amber-900 select-none">
+                <label className="inline-flex h-[34px] shrink-0 cursor-pointer items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap text-amber-900 select-none">
                   <input
                     type="checkbox"
                     checked={snapMeasuredBox}
@@ -2614,33 +2684,41 @@ export function ImageImportStudio({
                 </div>
               );
             })()}
-            <div className={cn('flex flex-wrap items-center gap-3 rounded-xl border border-line bg-paper/60 px-3 py-2', effectivePaletteMode === 'existing' && 'opacity-50')}>
-              <div className="flex min-w-[220px] flex-1 items-center gap-2.5">
-                <label htmlFor="import-image-clarity" className="shrink-0 text-[11px] font-semibold tracking-wide text-ink-soft uppercase">
-                  Image clarity
-                </label>
-                <input
-                  id="import-image-clarity"
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={5}
-                  value={clarity}
-                  disabled={effectivePaletteMode === 'existing'}
-                  onChange={(e) => setClarity(Number(e.target.value))}
-                  className="h-4 flex-1 accent-[#0f766e] disabled:cursor-not-allowed"
-                />
-                <span className="w-10 shrink-0 rounded-full bg-white px-1.5 py-0.5 text-center font-mono text-[10.5px] font-semibold text-ink tabular-nums">
-                  {clarity}%
-                </span>
+            <div className="grid gap-3 xl:grid-cols-[minmax(0,0.95fr)_minmax(0,1.05fr)] xl:items-end">
+              <div className={cn('space-y-1.5 rounded-xl border border-line bg-paper/60 px-3 py-2.5', effectivePaletteMode === 'existing' && 'opacity-50')}>
+                <div className="flex items-center gap-2.5">
+                  <label htmlFor="import-image-clarity" className="shrink-0 text-[11px] font-semibold tracking-wide text-ink-soft uppercase">
+                    Image clarity
+                  </label>
+                  <input
+                    id="import-image-clarity"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={clarity}
+                    disabled={effectivePaletteMode === 'existing'}
+                    onChange={(e) => setClarity(Number(e.target.value))}
+                    className="h-4 min-w-[90px] flex-1 accent-[#0f766e] disabled:cursor-not-allowed"
+                  />
+                  <span className="w-10 shrink-0 rounded-full bg-white px-1.5 py-0.5 text-center font-mono text-[10.5px] font-semibold text-ink tabular-nums">
+                    {clarity}%
+                  </span>
+                </div>
+                <p className="text-[10.5px] leading-snug text-ink-soft">
+                  Merges small gradients &amp; near-identical shades so noisy cells don’t split into extra colors.
+                </p>
               </div>
-              <span className="text-[10.5px] leading-snug text-ink-soft">
-                Merges small gradients &amp; near-identical shades so noisy cells don’t split into extra colors.
-              </span>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <NumericField label="Crop X" value={crop.x} min={0} max={Math.max(0, source.width - crop.width)} integer suffix="px" onCommit={(v) => updateCropField({ x: v })} />
+                <NumericField label="Crop Y" value={crop.y} min={0} max={Math.max(0, source.height - crop.height)} integer suffix="px" onCommit={(v) => updateCropField({ y: v })} />
+                <NumericField label="Crop W" value={crop.width} min={1} max={source.width} integer suffix="px" onCommit={(v) => updateCropField({ width: v })} />
+                <NumericField label="Crop H" value={crop.height} min={1} max={source.height} integer suffix="px" onCommit={(v) => updateCropField({ height: v })} />
+              </div>
             </div>
             {analysis && (
-              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-teal/25 bg-teal-soft/35 px-3 py-2">
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-ink select-none">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-teal/25 bg-teal-soft/35 px-3 py-2">
+                <label className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap text-ink select-none">
                   <input
                     type="checkbox"
                     checked={snapToTile}
@@ -2652,7 +2730,7 @@ export function ImageImportStudio({
                 </label>
                 {tileInfo && tileLoops ? (
                   <>
-                    <span className="rounded-full bg-white/75 px-2 py-0.5 font-mono text-[10px] font-semibold text-teal tabular-nums ring-1 ring-teal/20">
+                    <span className="shrink-0 rounded-full bg-white/75 px-2 py-0.5 font-mono text-[10px] font-semibold text-teal tabular-nums ring-1 ring-teal/20 whitespace-nowrap">
                       {tileLoops.x > 1 && tileLoops.y > 1
                         ? `${tileInfo.periodX}×${tileInfo.periodY} cell loop · ${tileLoops.x}×${tileLoops.y} repeats`
                         : tileLoops.x > 1
@@ -2676,48 +2754,18 @@ export function ImageImportStudio({
                 )}
               </div>
             )}
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-              <NumericField label="Crop X" value={crop.x} min={0} max={Math.max(0, source.width - crop.width)} integer suffix="px" onCommit={(v) => updateCropField({ x: v })} />
-              <NumericField label="Crop Y" value={crop.y} min={0} max={Math.max(0, source.height - crop.height)} integer suffix="px" onCommit={(v) => updateCropField({ y: v })} />
-              <NumericField label="Crop W" value={crop.width} min={1} max={source.width} integer suffix="px" onCommit={(v) => updateCropField({ width: v })} />
-              <NumericField label="Crop H" value={crop.height} min={1} max={source.height} integer suffix="px" onCommit={(v) => updateCropField({ height: v })} />
-            </div>
 
           </div>
         )}
       </div>
 
       {/* Right: settings + palette + submit */}
-      {showFields && (
-      <div className="flex flex-col p-5 sm:p-7">
-        {header}
-        {!source ? (
-          <div className="mt-6 flex flex-1 flex-col justify-center">
-            <p className="text-[12.5px] leading-relaxed text-ink-soft">
-              Once your image is loaded you can tune anything that affects the extracted grid:
-            </p>
-            <ul className="mt-3 space-y-2 text-[12.5px] text-ink-soft">
-              {[
-                'Drop a Stitch Fiddle SVG export to import its Grid layer exactly (cells, palette and empty cells).',
-                'Drag on the source image to import only the cap body or cuff from a mixed mockup.',
-                'Auto-suggested columns, rows, cell size and offset — nudge any value or choose majority vs centre sampling.',
-                'Dominant palette detection (or quantize into this chart’s existing palette).',
-                'Background color becomes empty cells; pick custom colors and tolerance.',
-                'Preview the quantized grid before creating the chart.',
-              ].map((line) => (
-                <li key={line} className="flex items-start gap-2">
-                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-teal" strokeWidth={2.5} />
-                  <span>{line}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : (
-          <>
-            <div className="label mb-2 flex items-center gap-2">
-              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-ink text-[10px] font-bold text-cream">2</span>
-              {isGenericMode ? 'Target chart size & dithering' : 'Tune grid & sampling'}
-            </div>
+      {source && showFields && (
+      <div className="flex min-w-0 flex-col bg-cream/35 p-5 sm:p-6">
+        <div className="label mb-2 flex items-center gap-2">
+          <span className="flex h-5 w-5 items-center justify-center rounded-full bg-ink text-[10px] font-bold text-cream">2</span>
+          {isGenericMode ? 'Target chart size & dithering' : 'Tune grid & sampling'}
+        </div>
 
             <div className="mb-3">
               <div className="label">Import mode</div>
@@ -2986,7 +3034,7 @@ export function ImageImportStudio({
                 <p className="mb-2 text-[10.5px] leading-snug text-ink-soft">
                   Merge a color into another or delete it to clear those cells — the quantized preview updates immediately.
                 </p>
-                <div className="thin-scroll grid max-h-[330px] grid-cols-1 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2">
+                <div className="thin-scroll grid max-h-[340px] grid-cols-1 gap-1.5 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-1">
                   {analysis.palette.map((color, i) => {
                     const count = analysis.stats.colorCounts[i] ?? 0;
                     const hexKey = color.hex.toLowerCase();
@@ -3058,22 +3106,25 @@ export function ImageImportStudio({
                 )}
               </div>
             )}
-          </>
-        )}
 
         {shownError && (
           <p className="mt-4 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">{shownError}</p>
         )}
 
-        <div
-          className={cn(
-            'mt-auto pt-4',
-            source && 'sticky bottom-0 z-10 -mx-5 border-t border-line bg-cream/95 px-5 pt-3.5 pb-1 backdrop-blur-sm sm:-mx-7 sm:px-7',
+        <div className="sticky bottom-0 z-10 mt-auto -mx-5 border-t border-line bg-cream/95 px-5 pt-3.5 pb-2 backdrop-blur-sm sm:-mx-6 sm:px-6">
+          {analysis && (
+            <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-medium text-ink-soft tabular-nums">
+              <span>
+                {analysis.width} × {analysis.height} stitches
+              </span>
+              <span>
+                {analysis.stats.colorsUsed} color{analysis.stats.colorsUsed === 1 ? '' : 's'} · {analysis.stats.filledCells.toLocaleString()} filled
+              </span>
+            </div>
           )}
-        >
           <div className="flex items-center gap-2">
             {onCancel && (
-              <button type="button" onClick={onCancel} className="btn btn-outline px-4 py-2.5 text-[13px]">
+              <button type="button" onClick={onCancel} className="btn btn-outline shrink-0 px-4 py-2.5 text-[13px] whitespace-nowrap">
                 Cancel
               </button>
             )}
@@ -3081,51 +3132,62 @@ export function ImageImportStudio({
               type="button"
               onClick={submit}
               disabled={!canSubmit || zeroStitches || !source}
-              className="btn btn-primary flex-1 py-3 text-[15px]"
+              className="btn btn-primary flex-1 py-2.5 text-[14.5px] whitespace-nowrap"
             >
               {pending || loadingFile ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" strokeWidth={2.4} />}
               {submitLabel}
               <ArrowRight className="h-4 w-4" strokeWidth={2.4} />
             </button>
           </div>
-          <p className="mt-2.5 text-center text-[11px] leading-relaxed text-ink-soft/80">
-            {source
-              ? 'The quantized grid preview above is what gets saved · rows & columns are 1-based in the editor'
-              : 'Adjustable grid overlay · cell sampling · palette detection · background to empty cells'}
+          <p className="mt-2 text-center text-[10.5px] leading-snug text-ink-soft/80">
+            Preview is what gets saved · 1-based rows &amp; columns
           </p>
         </div>
       </div>
       )}
 
-      {!showFields && (
-        <div className="border-t border-line p-4 sm:px-7">
+      {source && !showFields && (
+        <div className="sticky bottom-0 z-10 border-t border-line bg-cream/95 px-5 py-3.5 backdrop-blur-sm sm:px-6">
           {shownError && (
             <p className="mb-3 rounded-xl border border-coral/30 bg-coral-soft px-3 py-2 text-xs font-medium text-coral-dark">{shownError}</p>
           )}
-          <div className="flex items-center gap-2">
-            {onCancel && (
-              <button type="button" onClick={onCancel} className="btn btn-outline px-4 py-2.5 text-[13px]">
-                Cancel
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 text-[12px] text-ink-soft tabular-nums">
+              {analysis ? (
+                <>
+                  <span className="font-semibold text-ink">
+                    {analysis.width} × {analysis.height} stitches
+                  </span>
+                  {' · '}
+                  {analysis.stats.colorsUsed} color{analysis.stats.colorsUsed === 1 ? '' : 's'}
+                  {' · '}
+                  Preview is exactly what gets saved
+                </>
+              ) : (
+                'Preview is exactly what gets saved · rows & columns are 1-based in the editor'
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {onCancel && (
+                <button type="button" onClick={onCancel} className="btn btn-outline px-4 py-2.5 text-[13px] whitespace-nowrap">
+                  Cancel
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={submit}
+                disabled={!canSubmit || zeroStitches || !source}
+                className="btn btn-primary px-6 py-2.5 text-[14.5px] whitespace-nowrap sm:min-w-[220px]"
+              >
+                {pending || loadingFile ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" strokeWidth={2.4} />}
+                {submitLabel}
+                <ArrowRight className="h-4 w-4" strokeWidth={2.4} />
               </button>
-            )}
-            <button
-              type="button"
-              onClick={submit}
-              disabled={!canSubmit || zeroStitches || !source}
-              className="btn btn-primary flex-1 py-3 text-[15px]"
-            >
-              {pending || loadingFile ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" strokeWidth={2.4} />}
-              {submitLabel}
-              <ArrowRight className="h-4 w-4" strokeWidth={2.4} />
-            </button>
+            </div>
           </div>
-          <p className="mt-2 text-center text-[11px] leading-relaxed text-ink-soft/80">
-            {source
-              ? 'The quantized grid preview above is exactly what gets saved · rows & columns are 1-based in the editor'
-              : 'Adjustable grid overlay · cell sampling · palette detection · background to empty cells'}
-          </p>
         </div>
       )}
+      </div>
 
       {loupeVisible && loupePos && typeof document !== 'undefined'
         ? createPortal(

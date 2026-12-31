@@ -227,15 +227,68 @@ export function MakeMode({ chartId }: MakeModeProps) {
     });
   };
 
-  // Keyboard navigation and browser-style zoom shortcuts.
+  // Keyboard navigation and zoom shortcuts.
   useHotkeys(
     [
       { hotkey: 'ArrowRight', callback: () => setCursor(progress.cursor + 1) },
       { hotkey: 'ArrowDown', callback: () => setCursor(progress.cursor + 1) },
       { hotkey: 'ArrowLeft', callback: () => setCursor(progress.cursor - 1) },
       { hotkey: 'ArrowUp', callback: () => setCursor(progress.cursor - 1) },
+      {
+        hotkey: 'Space',
+        callback: (e) => {
+          const tag = (e.target as HTMLElement | null)?.tagName;
+          if (tag === 'BUTTON' || tag === 'A') return;
+          e.preventDefault();
+          setCursor(progress.cursor + 1);
+        },
+      },
+      {
+        hotkey: 'Shift+Space',
+        callback: (e) => {
+          const tag = (e.target as HTMLElement | null)?.tagName;
+          if (tag === 'BUTTON' || tag === 'A') return;
+          e.preventDefault();
+          setCursor(progress.cursor - 1);
+        },
+      },
       { hotkey: 'Home', callback: () => setCursor(1) },
       { hotkey: 'End', callback: () => setCursor(maxCursor) },
+      {
+        hotkey: '=',
+        callback: (e) => {
+          e.preventDefault();
+          zoomBy(1);
+        },
+      },
+      {
+        hotkey: '+',
+        callback: (e) => {
+          e.preventDefault();
+          zoomBy(1);
+        },
+      },
+      {
+        hotkey: '-',
+        callback: (e) => {
+          e.preventDefault();
+          zoomBy(-1);
+        },
+      },
+      {
+        hotkey: '_',
+        callback: (e) => {
+          e.preventDefault();
+          zoomBy(-1);
+        },
+      },
+      {
+        hotkey: '0',
+        callback: (e) => {
+          e.preventDefault();
+          fitToView();
+        },
+      },
       {
         hotkey: { key: '=', mod: true },
         callback: (e) => {
@@ -279,6 +332,15 @@ export function MakeMode({ chartId }: MakeModeProps) {
     '?',
     () => setHelpOpen(true),
     { enabled: loaded && !helpOpen, ignoreInputs: true, conflictBehavior: 'allow' },
+  );
+
+  useHotkey(
+    'Mod+/',
+    (e) => {
+      e.preventDefault();
+      setHelpOpen((v) => !v);
+    },
+    { enabled: loaded && !helpOpen, ignoreInputs: false, conflictBehavior: 'allow' },
   );
 
   // Trackpad pinch / Ctrl(⌘)+scroll zoom, anchored at the pointer.

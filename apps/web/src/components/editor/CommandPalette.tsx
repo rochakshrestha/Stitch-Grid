@@ -27,21 +27,26 @@ export function CommandPalette({
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    restoreFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setQuery('');
     setSelectedIndex(0);
     const t = window.setTimeout(() => inputRef.current?.focus(), 10);
-    return () => window.clearTimeout(t);
+    return () => {
+      window.clearTimeout(t);
+      restoreFocusRef.current?.focus?.();
+    };
   }, [open]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return items;
+    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return items;
     return items.filter((item) => {
-      const hay = `${item.label} ${item.group} ${item.description ?? ''} ${item.keywords ?? ''}`.toLowerCase();
-      return hay.includes(q);
+      const hay = `${item.label} ${item.group} ${item.description ?? ''} ${item.keywords ?? ''} ${item.shortcut ?? ''}`.toLowerCase();
+      return tokens.every((tok) => hay.includes(tok));
     });
   }, [items, query]);
 
@@ -62,6 +67,11 @@ export function CommandPalette({
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
+        if (query.trim().length > 0) {
+          setQuery('');
+          inputRef.current?.focus();
+          return;
+        }
         onClose();
         return;
       }
@@ -75,6 +85,18 @@ export function CommandPalette({
         setSelectedIndex((idx) => (filtered.length === 0 ? 0 : (idx - 1 + filtered.length) % filtered.length));
         return;
       }
+      if (e.key === 'Home') {
+        if (filtered.length === 0) return;
+        e.preventDefault();
+        setSelectedIndex(0);
+        return;
+      }
+      if (e.key === 'End') {
+        if (filtered.length === 0) return;
+        e.preventDefault();
+        setSelectedIndex(filtered.length - 1);
+        return;
+      }
       if (e.key === 'Enter') {
         const chosen = filtered[selectedIndex];
         if (!chosen) return;
@@ -85,7 +107,7 @@ export function CommandPalette({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [open, filtered, selectedIndex, onClose]);
+  }, [open, filtered, selectedIndex, onClose, query]);
 
   if (!open) return null;
 
@@ -124,12 +146,19 @@ export function CommandPalette({
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search tools, transforms, layers, exports…"
             aria-label="Search quick actions"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="command-palette-listbox"
+            aria-activedescendant={filtered[selectedIndex] ? `cmd-opt-${filtered[selectedIndex]!.id}` : undefined}
             className="w-full bg-transparent text-sm font-medium text-ink outline-none placeholder:text-ink-soft/65"
           />
           {query && (
             <button
               type="button"
-              onClick={() => setQuery('')}
+              onClick={() => {
+                setQuery('');
+                inputRef.current?.focus();
+              }}
               className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-soft hover:bg-paper hover:text-ink cursor-pointer"
               aria-label="Clear search"
             >
@@ -142,7 +171,7 @@ export function CommandPalette({
         </div>
 
         {/* Results list */}
-        <div ref={listRef} className="thin-scroll flex-1 overflow-y-auto p-2">
+        <div ref={listRef} id="command-palette-listbox" role="listbox" aria-label="Quick actions" className="thin-scroll flex-1 overflow-y-auto p-2">
           {filtered.length === 0 ? (
             <div className="py-10 text-center">
               <p className="font-display text-base font-semibold text-ink">No matching action</p>
@@ -161,6 +190,9 @@ export function CommandPalette({
                     return (
                       <button
                         key={item.id}
+                        id={`cmd-opt-${item.id}`}
+                        role="option"
+                        aria-selected={selected}
                         data-cmd-index={index}
                         type="button"
                         onMouseEnter={() => setSelectedIndex(index)}
@@ -203,7 +235,7 @@ export function CommandPalette({
                           {item.shortcut && (
                             <kbd
                               className={cn(
-                                'rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold',
+                                'rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold whitespace-nowrap',
                                 selected
                                   ? 'border-teal/35 bg-white text-teal-dark'
                                   : 'border-line-strong bg-cream text-ink-soft',
@@ -227,6 +259,8 @@ export function CommandPalette({
         <div className="flex items-center justify-between border-t border-line bg-paper/45 px-4 py-2 text-[11px] text-ink-soft">
           <span className="flex items-center gap-2">
             <span>↑↓ navigate</span>
+            <span>·</span>
+            <span>Home/End</span>
             <span>·</span>
             <span>↵ run</span>
           </span>

@@ -8,6 +8,21 @@ export default defineConfig({
   plugins: [tanstackRouter({ target: 'react', autoCodeSplitting: true }), react(), tailwindcss()],
   resolve: {
     alias: { '@': resolve(import.meta.dirname, 'src') },
+    dedupe: ['react', 'react-dom'],
+  },
+  optimizeDeps: {
+    include: [
+      'react',
+      'react-dom',
+      'react-dom/client',
+      'react/jsx-runtime',
+      'react/jsx-dev-runtime',
+      '@tanstack/react-form',
+      '@tanstack/react-hotkeys',
+      '@tanstack/react-query',
+      '@tanstack/react-router',
+      'lucide-react',
+    ],
   },
   define: {
     __MCP_ENTRY__: JSON.stringify(resolve(import.meta.dirname, '../mcp/src/index.ts')),

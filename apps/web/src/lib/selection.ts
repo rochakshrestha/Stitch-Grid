@@ -9,7 +9,7 @@ export interface RectSelection {
   col2: number;
 }
 
-export type CellsSelectionMode = 'color' | 'similar' | 'connected' | 'pattern' | 'combined';
+export type CellsSelectionMode = 'color' | 'similar' | 'connected' | 'pattern' | 'combined' | 'lasso' | 'brush' | 'inverted';
 
 /** Pixel-set selection: cells matched by color, similarity, connected area or repeated pattern. */
 export interface CellsSelection {
@@ -25,6 +25,8 @@ export interface CellsSelection {
 
 export type Selection = RectSelection | CellsSelection;
 export type WandMode = 'same' | 'similar' | 'connected';
+export type SelectShapeMode = 'rect' | 'lasso' | 'brush';
+export type SelectCombineOp = 'replace' | 'add' | 'subtract' | 'intersect';
 
 /** Default perceptual ΔE threshold for two palette colors to count as “similar”. */
 export const SIMILAR_COLOR_THRESHOLD = 40;
@@ -59,6 +61,352 @@ export function unionCellKeys(a: string[], b: string[]): string[] {
 export function subtractCellKeys(a: string[], removal: string[]): string[] {
   const remove = new Set(removal);
   return a.filter((k) => !remove.has(k));
+}
+
+/** Keys present in both `a` and `b` (deduplicated, order of `a` preserved). */
+export function intersectCellKeys(a: string[], b: string[]): string[] {
+  const keep = new Set(b);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const k of a) {
+    if (keep.has(k) && !seen.has(k)) {
+      seen.add(k);
+      out.push(k);
+    }
+  }
+  return out;
+}
+
+/** Expand any selection (rect or pixel-set) into deduplicated 1-based "row,col" keys. */
+export function selectionToCellKeys(sel: Selection): string[] {
+  if (isCellsSelection(sel)) return [...new Set(sel.cells)];
+  const r1 = Math.min(sel.row1, sel.row2);
+  const r2 = Math.max(sel.row1, sel.row2);
+  const c1 = Math.min(sel.col1, sel.col2);
+  const c2 = Math.max(sel.col1, sel.col2);
+  const out: string[] = [];
+  for (let r = r1; r <= r2; r++) {
+    for (let c = c1; c <= c2; c++) out.push(keyOf(r, c));
+  }
+  return out;
+}
+
+/** Convert a key list back into a minimal RectSelection if it forms an exact solid rectangle. */
+export function rectIfExactBox(keys: string[]): RectSelection | null {
+  if (keys.length === 0) return null;
+  let minR = Infinity;
+  let maxR = -Infinity;
+  let minC = Infinity;
+  let maxC = -Infinity;
+  const seen = new Set<string>();
+  for (const k of keys) {
+    if (seen.has(k)) continue;
+    seen.add(k);
+    const [r, c] = parseKey(k);
+    if (r < minR) minR = r;
+    if (r > maxR) maxR = r;
+    if (c < minC) minC = c;
+    if (c > maxC) maxC = c;
+  }
+  const area = (maxR - minR + 1) * (maxC - minC + 1);
+  if (area === seen.size) return { row1: minR, col1: minC, row2: maxR, col2: maxC };
+  return null;
+}
+
+/**
+ * Combine an existing selection (rect or irregular cells) with incoming cell keys
+ * using replace, add (union), subtract, or intersect. Returns null when empty.
+ */
+export function combineSelectionKeys(
+  prev: Selection | null,
+  incoming: string[],
+  op: SelectCombineOp,
+  meta?: { mode?: CellsSelectionMode; label?: string },
+): Selection | null {
+  const uniqueIncoming = [...new Set(incoming)];
+  const effectiveOp: SelectCombineOp = !prev ? (op === 'subtract' ? 'subtract' : 'replace') : op;
+
+  if (effectiveOp === 'replace') {
+    if (uniqueIncoming.length === 0) return null;
+    return {
+      kind: 'cells',
+      cells: uniqueIncoming,
+      mode: meta?.mode ?? 'combined',
+      label: meta?.label,
+    };
+  }
+
+  if (!prev) return null;
+  const baseKeys = selectionToCellKeys(prev);
+  let nextKeys: string[];
+  if (effectiveOp === 'add') nextKeys = unionCellKeys(baseKeys, uniqueIncoming);
+  else if (effectiveOp === 'subtract') nextKeys = subtractCellKeys(baseKeys, uniqueIncoming);
+  else nextKeys = intersectCellKeys(baseKeys, uniqueIncoming);
+
+  if (nextKeys.length === 0) return null;
+  const exact = rectIfExactBox(nextKeys);
+  if (exact && !isCellsSelection(prev) && effectiveOp !== 'subtract') return exact;
+  return {
+    kind: 'cells',
+    cells: nextKeys,
+    mode: 'combined',
+    colorId: isCellsSelection(prev) ? prev.colorId : undefined,
+    colorIds: isCellsSelection(prev) ? prev.colorIds : undefined,
+    label: meta?.label ?? (isCellsSelection(prev) ? prev.label : 'Custom selection'),
+  };
+}
+
+/**
+ * Rasterize a freeform polygon lasso (1-based cell coordinates) into all covered cells.
+ * Includes every boundary cell crossed by polygon edges plus cells whose center lies inside.
+ */
+export function rasterizePolygonCells(
+  points: Array<{ row: number; col: number }>,
+  docWidth: number,
+  docHeight: number,
+): string[] {
+  if (points.length === 0) return [];
+  const inside = (r: number, c: number) => r >= 1 && r <= docHeight && c >= 1 && c <= docWidth;
+  const out = new Set<string>();
+
+  const addLine = (r0: number, c0: number, r1: number, c1: number) => {
+    let dr = Math.abs(r1 - r0);
+    let dc = Math.abs(c1 - c0);
+    const sr = r0 < r1 ? 1 : -1;
+    const sc = c0 < c1 ? 1 : -1;
+    let err = dc - dr;
+    let r = r0;
+    let c = c0;
+    while (true) {
+      if (inside(r, c)) out.add(keyOf(r, c));
+      if (r === r1 && c === c1) break;
+      const e2 = 2 * err;
+      if (e2 > -dr) {
+        err -= dr;
+        c += sc;
+      }
+      if (e2 < dc) {
+        err += dc;
+        r += sr;
+      }
+    }
+  };
+
+  // Deduplicate consecutive identical points.
+  const pts: Array<{ row: number; col: number }> = [];
+  for (const p of points) {
+    const prev = pts[pts.length - 1];
+    if (!prev || prev.row !== p.row || prev.col !== p.col) pts.push(p);
+  }
+  if (pts.length === 1) {
+    if (inside(pts[0]!.row, pts[0]!.col)) out.add(keyOf(pts[0]!.row, pts[0]!.col));
+    return [...out];
+  }
+
+  let minR = Infinity;
+  let maxR = -Infinity;
+  let minC = Infinity;
+  let maxC = -Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i]!;
+    const b = pts[(i + 1) % pts.length]!;
+    if (a.row < minR) minR = a.row;
+    if (a.row > maxR) maxR = a.row;
+    if (a.col < minC) minC = a.col;
+    if (a.col > maxC) maxC = a.col;
+    addLine(a.row, a.col, b.row, b.col);
+  }
+
+  if (pts.length >= 3) {
+    const rLo = Math.max(1, minR);
+    const rHi = Math.min(docHeight, maxR);
+    const cLo = Math.max(1, minC);
+    const cHi = Math.min(docWidth, maxC);
+    for (let r = rLo; r <= rHi; r++) {
+      for (let c = cLo; c <= cHi; c++) {
+        const k = keyOf(r, c);
+        if (out.has(k)) continue;
+        // Ray-casting at cell center (r, c) against polygon vertices.
+        let hit = false;
+        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+          const ri = pts[i]!.row;
+          const ci = pts[i]!.col;
+          const rj = pts[j]!.row;
+          const cj = pts[j]!.col;
+          const crosses = (ri > r) !== (rj > r) && c < ((cj - ci) * (r - ri)) / (rj - ri) + ci;
+          if (crosses) hit = !hit;
+        }
+        if (hit) out.add(k);
+      }
+    }
+  }
+
+  return [...out];
+}
+
+/** Invert a selection against the entire chart (returns null if the entire chart was selected). */
+export function invertSelectionCells(sel: Selection, docWidth: number, docHeight: number): Selection | null {
+  const excluded = new Set(selectionToCellKeys(sel));
+  const out: string[] = [];
+  for (let r = 1; r <= docHeight; r++) {
+    for (let c = 1; c <= docWidth; c++) {
+      const k = keyOf(r, c);
+      if (!excluded.has(k)) out.push(k);
+    }
+  }
+  if (out.length === 0) return null;
+  const exact = rectIfExactBox(out);
+  if (exact) return exact;
+  return { kind: 'cells', cells: out, mode: 'inverted', label: 'Inverted selection' };
+}
+
+/** Expand a selection outward by 1 stitch (4-connected). */
+export function growSelectionCells(sel: Selection, docWidth: number, docHeight: number): Selection {
+  if (!isCellsSelection(sel)) {
+    const b = selectionBounds(sel);
+    if (!b) return sel;
+    return {
+      row1: Math.max(1, b.row1 - 1),
+      col1: Math.max(1, b.col1 - 1),
+      row2: Math.min(docHeight, b.row2 + 1),
+      col2: Math.min(docWidth, b.col2 + 1),
+    };
+  }
+  const out = new Set(sel.cells);
+  for (const k of sel.cells) {
+    const [r, c] = parseKey(k);
+    if (r > 1) out.add(keyOf(r - 1, c));
+    if (r < docHeight) out.add(keyOf(r + 1, c));
+    if (c > 1) out.add(keyOf(r, c - 1));
+    if (c < docWidth) out.add(keyOf(r, c + 1));
+  }
+  return {
+    kind: 'cells',
+    cells: [...out],
+    mode: 'combined',
+    label: sel.label,
+  };
+}
+
+/** Shrink a selection inward by 1 stitch (drops boundary cells missing a 4-connected neighbor). */
+export function shrinkSelectionCells(sel: Selection, docWidth: number, docHeight: number): Selection | null {
+  if (!isCellsSelection(sel)) {
+    const b = selectionBounds(sel);
+    if (!b) return null;
+    if (b.row2 - b.row1 < 2 || b.col2 - b.col1 < 2) return null;
+    return {
+      row1: b.row1 + 1,
+      col1: b.col1 + 1,
+      row2: b.row2 - 1,
+      col2: b.col2 - 1,
+    };
+  }
+  const set = new Set(sel.cells);
+  const kept: string[] = [];
+  for (const k of set) {
+    const [r, c] = parseKey(k);
+    if (r <= 1 || r >= docHeight || c <= 1 || c >= docWidth) continue;
+    if (
+      set.has(keyOf(r - 1, c)) &&
+      set.has(keyOf(r + 1, c)) &&
+      set.has(keyOf(r, c - 1)) &&
+      set.has(keyOf(r, c + 1))
+    ) {
+      kept.push(k);
+    }
+  }
+  if (kept.length === 0) return null;
+  return {
+    kind: 'cells',
+    cells: kept,
+    mode: 'combined',
+    label: sel.label,
+  };
+}
+
+/** Fill enclosed holes inside an irregular selection (flood-fills outside its bounding box). */
+export function fillSelectionHoles(sel: Selection, docWidth: number, docHeight: number): Selection {
+  const b = selectionBounds(sel);
+  if (!b || !isCellsSelection(sel)) return sel;
+  const r1 = Math.max(1, b.row1);
+  const r2 = Math.min(docHeight, b.row2);
+  const c1 = Math.max(1, b.col1);
+  const c2 = Math.min(docWidth, b.col2);
+  const selected = new Set(sel.cells);
+  const outside = new Set<string>();
+  const stack: Array<[number, number]> = [];
+
+  const pushIfOpen = (r: number, c: number) => {
+    const k = keyOf(r, c);
+    if (!selected.has(k) && !outside.has(k)) {
+      outside.add(k);
+      stack.push([r, c]);
+    }
+  };
+
+  for (let c = c1; c <= c2; c++) {
+    pushIfOpen(r1, c);
+    pushIfOpen(r2, c);
+  }
+  for (let r = r1; r <= r2; r++) {
+    pushIfOpen(r, c1);
+    pushIfOpen(r, c2);
+  }
+
+  while (stack.length) {
+    const [r, c] = stack.pop()!;
+    if (r > r1) pushIfOpen(r - 1, c);
+    if (r < r2) pushIfOpen(r + 1, c);
+    if (c > c1) pushIfOpen(r, c - 1);
+    if (c < c2) pushIfOpen(r, c + 1);
+  }
+
+  const out: string[] = [];
+  for (let r = r1; r <= r2; r++) {
+    for (let c = c1; c <= c2; c++) {
+      const k = keyOf(r, c);
+      if (selected.has(k) || !outside.has(k)) out.push(k);
+    }
+  }
+  const exact = rectIfExactBox(out);
+  if (exact) return exact;
+  return { kind: 'cells', cells: out, mode: sel.mode, colorId: sel.colorId, colorIds: sel.colorIds, label: sel.label };
+}
+
+/**
+ * Keep only filled (non-empty) stitches inside the given selection (or across the whole layer
+ * when `sel` is null/omitted). Returns null when no filled stitches remain.
+ */
+export function nonEmptyCellsSelection(
+  cells: number[][],
+  docWidth: number,
+  docHeight: number,
+  sel?: Selection | null,
+): CellsSelection | null {
+  const keys = sel ? selectionToCellKeys(sel) : null;
+  const out: string[] = [];
+  if (keys) {
+    for (const k of keys) {
+      const [r, c] = parseKey(k);
+      if (r < 1 || r > docHeight || c < 1 || c > docWidth) continue;
+      if ((cells[r - 1]?.[c - 1] ?? -1) >= 0) out.push(k);
+    }
+  } else {
+    for (let r = 1; r <= docHeight; r++) {
+      const row = cells[r - 1];
+      if (!row) continue;
+      for (let c = 1; c <= docWidth; c++) {
+        if ((row[c - 1] ?? -1) >= 0) out.push(keyOf(r, c));
+      }
+    }
+  }
+  if (out.length === 0) return null;
+  return {
+    kind: 'cells',
+    cells: out,
+    mode: sel && isCellsSelection(sel) ? sel.mode : 'combined',
+    label: sel ? 'Filled stitches' : 'All stitches',
+  };
 }
 
 /**
