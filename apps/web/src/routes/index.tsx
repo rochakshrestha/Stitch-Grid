@@ -6,6 +6,7 @@ import { toast as sonnerToast } from 'sonner';
 import {
   ArrowRight,
   Bot,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -34,6 +35,7 @@ import { ChartCard } from '@/components/ChartCard';
 import { ProjectCard } from '@/components/ProjectCard';
 import { ProjectGroupDialog, type ProjectGroupSelection } from '@/components/ProjectGroupDialog';
 import { ShortcutsHelpDialog } from '@/components/ShortcutsHelpDialog';
+import { SpringPopover } from '@/components/SpringPopover';
 import { api, garmentRenderUrl } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { workspaceShortcutGroups } from '@/lib/shortcuts';
@@ -451,58 +453,10 @@ function HomePage() {
     <div className="paper-dots min-h-screen overflow-x-clip">
       {/* Logged-in Studio Header */}
       <header className="sticky top-0 z-30 border-b border-line-strong/80 bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:h-16 sm:gap-6 sm:px-5">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:h-16 sm:px-5">
           <Brand hideWordmarkOnTiny />
 
-          <nav className="hidden items-center gap-6 text-sm font-medium text-ink-soft md:flex" aria-label="Studio">
-            <a href="#projects" className="whitespace-nowrap shrink-0 transition hover:text-ink">
-              Projects
-            </a>
-            <a href="#garment-studio" className="whitespace-nowrap shrink-0 transition hover:text-ink">
-              Garments
-            </a>
-            <a href="#charts" className="whitespace-nowrap shrink-0 transition hover:text-ink">
-              Charts
-            </a>
-            <Link to="/features" className="whitespace-nowrap shrink-0 transition hover:text-ink">
-              Features
-            </Link>
-            <Link to="/profile" search={{ section: 'agents' }} className="whitespace-nowrap shrink-0 transition hover:text-ink">
-              Agents
-            </Link>
-          </nav>
-
-          <div className="flex shrink-0 items-center gap-2">
-            <div className="hidden items-center gap-1.5 md:flex">
-              <Link
-                to="/profile"
-                className="btn btn-outline max-w-[150px] px-3 py-2 text-[13px] whitespace-nowrap shrink-0"
-                title={authEnabled ? `Profile, API keys & Trash (${user.email})` : 'Profile, Trash & studio overview'}
-              >
-                <User className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{authEnabled ? user.name || 'Profile' : 'Profile'}</span>
-              </Link>
-              {authEnabled && (
-                <button
-                  type="button"
-                  onClick={() => void handleSignOut()}
-                  disabled={signingOut}
-                  className="icon-btn"
-                  aria-label="Sign out"
-                  title={`Sign out (${user.email})`}
-                >
-                  <LogOut className="h-4 w-4" />
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={openNewGarmentModal}
-              className="hidden btn border border-coral/40 bg-coral-soft px-3 py-2 text-[13px] text-coral-dark hover:border-coral hover:bg-coral hover:text-white whitespace-nowrap shrink-0 sm:inline-flex"
-            >
-              <Shirt className="h-3.5 w-3.5" />
-              <span>New garment</span>
-            </button>
+          <div className="relative flex shrink-0 items-center gap-2">
             <a
               href="#charts"
               onClick={(e) => {
@@ -515,83 +469,184 @@ function HomePage() {
               <span className="hidden sm:inline">New chart</span>
               <ArrowRight className="h-3.5 w-3.5" strokeWidth={2.5} />
             </a>
+
             <button
               type="button"
               onClick={() => setMobileNavOpen((v) => !v)}
-              className="icon-btn md:hidden"
+              className={cn(
+                'inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-[13px] font-semibold transition whitespace-nowrap cursor-pointer',
+                mobileNavOpen
+                  ? 'border-ink bg-ink text-cream'
+                  : 'border-line-strong bg-white text-ink hover:border-ink/40 hover:bg-paper',
+              )}
               aria-label={mobileNavOpen ? 'Close menu' : 'Open menu'}
+              aria-haspopup="menu"
               aria-expanded={mobileNavOpen}
-              aria-controls="home-mobile-nav"
+              aria-controls="home-header-menu"
             >
-              {mobileNavOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+              {mobileNavOpen ? <X className="h-4 w-4 shrink-0" /> : <Menu className="h-4 w-4 shrink-0" />}
+              <span className="hidden sm:inline">Menu</span>
+              <ChevronDown
+                className={cn(
+                  'hidden h-3.5 w-3.5 opacity-70 transition-transform duration-200 sm:inline',
+                  mobileNavOpen && 'rotate-180',
+                )}
+              />
             </button>
+
+            <SpringPopover
+              open={mobileNavOpen}
+              onClose={closeMobileNav}
+              placement="down"
+              role="menu"
+              aria-label="Studio navigation and account"
+              className="absolute right-0 top-full z-40 mt-2 w-[264px] rounded-2xl border border-line bg-white p-1.5 shadow-pop"
+            >
+              <div id="home-header-menu" className="space-y-1">
+                <div className="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold text-ink-soft">
+                  Navigate
+                </div>
+                <nav className="grid grid-cols-2 gap-1 px-0.5 text-[13px] font-medium text-ink" aria-label="Studio">
+                  <a
+                    href="#projects"
+                    onClick={closeMobileNav}
+                    role="menuitem"
+                    className="rounded-lg px-2.5 py-2 transition hover:bg-paper"
+                  >
+                    Projects
+                  </a>
+                  <a
+                    href="#garment-studio"
+                    onClick={closeMobileNav}
+                    role="menuitem"
+                    className="rounded-lg px-2.5 py-2 transition hover:bg-paper"
+                  >
+                    Garments
+                  </a>
+                  <a
+                    href="#charts"
+                    onClick={closeMobileNav}
+                    role="menuitem"
+                    className="rounded-lg px-2.5 py-2 transition hover:bg-paper"
+                  >
+                    Charts{charts.length > 0 ? ` (${charts.length})` : ''}
+                  </a>
+                  <Link
+                    to="/features"
+                    onClick={closeMobileNav}
+                    role="menuitem"
+                    className="rounded-lg px-2.5 py-2 transition hover:bg-paper"
+                  >
+                    Features
+                  </Link>
+                  <Link
+                    to="/"
+                    search={{ view: 'home' }}
+                    onClick={closeMobileNav}
+                    role="menuitem"
+                    className="rounded-lg px-2.5 py-2 transition hover:bg-paper"
+                  >
+                    Overview
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeMobileNav();
+                      openNewGarmentModal();
+                    }}
+                    role="menuitem"
+                    className="rounded-lg px-2.5 py-2 text-left text-coral-dark transition hover:bg-coral-soft cursor-pointer"
+                  >
+                    New garment
+                  </button>
+                </nav>
+
+                <div className="my-1 h-px bg-line" />
+
+                <div className="space-y-0.5 px-0.5 text-[12.5px] font-medium text-ink-soft">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeMobileNav();
+                      setShortcutsOpen(true);
+                    }}
+                    role="menuitem"
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition hover:bg-paper hover:text-ink cursor-pointer"
+                  >
+                    <Keyboard className="h-3.5 w-3.5 shrink-0" />
+                    <span>Shortcuts</span>
+                  </button>
+                  <Link
+                    to="/profile"
+                    search={{ section: 'agents' }}
+                    onClick={closeMobileNav}
+                    role="menuitem"
+                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 transition hover:bg-paper hover:text-ink"
+                  >
+                    <Bot className="h-3.5 w-3.5 shrink-0" />
+                    <span>Agents &amp; MCP</span>
+                  </Link>
+                  <Link
+                    to="/profile"
+                    search={{ section: 'trash' }}
+                    onClick={closeMobileNav}
+                    role="menuitem"
+                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 transition hover:bg-paper hover:text-ink"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>Trash</span>
+                  </Link>
+                  <a
+                    href="/docs"
+                    target="_blank"
+                    rel="noreferrer"
+                    onClick={closeMobileNav}
+                    role="menuitem"
+                    className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 transition hover:bg-paper hover:text-ink"
+                  >
+                    <span>API docs</span>
+                    <ExternalLink className="h-3 w-3 shrink-0" />
+                  </a>
+                </div>
+
+                <div className="my-1 h-px bg-line" />
+
+                <div className="space-y-1 px-0.5 pb-0.5">
+                  <Link
+                    to="/profile"
+                    onClick={closeMobileNav}
+                    role="menuitem"
+                    className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 transition hover:bg-paper"
+                  >
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-paper text-ink">
+                      <User className="h-3.5 w-3.5" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[13px] font-semibold text-ink">
+                        {authEnabled ? user.name || 'Profile' : 'Profile'}
+                      </span>
+                      {authEnabled && user.email && (
+                        <span className="block truncate text-[11px] text-ink-soft">{user.email}</span>
+                      )}
+                    </span>
+                  </Link>
+                  {authEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => void handleSignOut()}
+                      disabled={signingOut}
+                      role="menuitem"
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium text-coral-dark transition hover:bg-coral-soft disabled:opacity-50 cursor-pointer"
+                    >
+                      <LogOut className="h-3.5 w-3.5 shrink-0" />
+                      <span>{signingOut ? 'Signing out…' : 'Sign out'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </SpringPopover>
           </div>
         </div>
-
-        {mobileNavOpen && (
-          <div
-            id="home-mobile-nav"
-            className="animate-pop absolute inset-x-0 top-full z-40 border-b border-line-strong bg-white p-2 shadow-pop md:hidden"
-          >
-            <nav className="grid grid-cols-2 gap-1 text-[13px] font-semibold text-ink">
-              <button
-                type="button"
-                onClick={openNewGarmentModal}
-                className="rounded-xl px-3 py-2.5 text-left text-coral-dark transition hover:bg-coral-soft"
-              >
-                New garment
-              </button>
-              <a href="#projects" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
-                Projects
-              </a>
-              <a href="#garment-studio" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
-                Garment Studio
-              </a>
-              <a href="#charts" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
-                Charts{charts.length > 0 ? ` (${charts.length})` : ''}
-              </a>
-              <Link to="/features" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 text-teal-dark transition hover:bg-teal-soft">
-                Features
-              </Link>
-              <Link to="/profile" search={{ section: 'agents' }} onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
-                Agents &amp; MCP
-              </Link>
-              <Link to="/profile" search={{ section: 'trash' }} onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 text-ink-soft transition hover:bg-paper">
-                Trash
-              </Link>
-              <a
-                href="/docs"
-                target="_blank"
-                rel="noreferrer"
-                onClick={closeMobileNav}
-                className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2.5 text-ink-soft transition hover:bg-paper"
-              >
-                API docs <ExternalLink className="h-3 w-3" />
-              </a>
-            </nav>
-            <div className="mt-2 flex items-center justify-between gap-2 border-t border-line px-1 pt-2">
-              <Link
-                to="/profile"
-                onClick={closeMobileNav}
-                className="btn btn-outline min-w-0 flex-1 justify-start truncate px-3 py-1.5 text-xs"
-              >
-                <User className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{authEnabled ? user.name || user.email : 'Profile'}</span>
-              </Link>
-              {authEnabled && (
-                <button
-                  type="button"
-                  onClick={() => void handleSignOut()}
-                  disabled={signingOut}
-                  className="btn btn-outline px-3 py-1.5 text-xs shrink-0"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  Sign out
-                </button>
-              )}
-            </div>
-          </div>
-        )}
       </header>
 
       <DevicePairDialog open={Boolean(pairCode)} code={pairCode} onClose={closePairDialog} />
@@ -600,8 +655,8 @@ function HomePage() {
 
       <main>
         {/* Focused Workspace Header + Quick Start */}
-        <section className="mx-auto max-w-6xl px-4 pt-8 pb-8 sm:px-5 sm:pt-10 sm:pb-10">
-          <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+        <section className="mx-auto max-w-6xl px-4 pt-7 pb-8 sm:px-5 sm:pt-9 sm:pb-10">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-ink-soft tabular-nums">
                 <span>{authEnabled ? 'Studio workspace' : 'Local studio'}</span>
@@ -623,84 +678,74 @@ function HomePage() {
               </h1>
             </div>
 
-            <div className="flex flex-wrap items-center gap-4 text-xs font-semibold text-ink-soft">
+            <div className="flex shrink-0 items-center">
               <button
                 type="button"
                 onClick={() => setShortcutsOpen(true)}
-                className="inline-flex items-center gap-1.5 transition hover:text-ink whitespace-nowrap cursor-pointer"
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold text-ink-soft transition hover:bg-white hover:text-ink whitespace-nowrap cursor-pointer"
+                title="Keyboard shortcuts (?)"
               >
                 <Keyboard className="h-3.5 w-3.5" />
-                Shortcuts
+                <span>Shortcuts</span>
               </button>
-              <Link to="/profile" search={{ section: 'trash' }} className="inline-flex items-center gap-1.5 transition hover:text-ink whitespace-nowrap">
-                <Trash2 className="h-3.5 w-3.5" />
-                Trash
-              </Link>
-              <Link to="/profile" search={{ section: 'agents' }} className="inline-flex items-center gap-1.5 transition hover:text-ink whitespace-nowrap">
-                <Bot className="h-3.5 w-3.5" />
-                Agents &amp; MCP
-              </Link>
-              <Link to="/" search={{ view: 'home' }} className="inline-flex items-center gap-1.5 transition hover:text-ink whitespace-nowrap">
-                Overview
-              </Link>
             </div>
           </div>
 
-          {/* 4-way quick-start strip */}
-          <div className="mt-6 grid grid-cols-1 gap-2.5 border-b border-line pb-8 sm:grid-cols-2 lg:grid-cols-4">
+          {/* Unified 4-way quick-start strip */}
+          <div className="mt-5 grid grid-cols-2 overflow-hidden rounded-2xl border border-line bg-cream/90 lg:grid-cols-4">
             <button
               type="button"
               onClick={() => openNewChart('blank')}
-              className="group flex items-start gap-3 rounded-2xl border border-line bg-cream px-4 py-3.5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-ink/40 hover:bg-white hover:shadow-soft cursor-pointer"
+              className="group flex items-center gap-3 border-b border-r border-line px-3.5 py-3 text-left transition hover:bg-white cursor-pointer sm:px-4 lg:border-b-0"
             >
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-paper text-ink transition group-hover:bg-ink group-hover:text-cream">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-paper text-ink transition group-hover:bg-ink group-hover:text-cream">
                 <Pencil className="h-4 w-4" strokeWidth={2.2} />
               </span>
               <span className="min-w-0">
-                <span className="block text-[13.5px] font-semibold text-ink">Draw blank</span>
-                <span className="mt-0.5 block text-[11.5px] leading-snug text-ink-soft">Empty stitch grid for any craft</span>
+                <span className="block truncate text-[13px] font-semibold text-ink">Draw blank</span>
+                <span className="block truncate text-[11px] text-ink-soft">Empty stitch grid</span>
               </span>
             </button>
 
             <button
               type="button"
               onClick={() => openNewChart('image')}
-              className="group flex items-start gap-3 rounded-2xl border border-line bg-cream px-4 py-3.5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-coral/50 hover:bg-white hover:shadow-soft cursor-pointer"
+              className="group flex items-center gap-3 border-b border-line px-3.5 py-3 text-left transition hover:bg-white cursor-pointer sm:px-4 lg:border-b-0 lg:border-r"
             >
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-coral-soft text-coral-dark transition group-hover:bg-coral group-hover:text-white">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-coral-soft text-coral-dark transition group-hover:bg-coral group-hover:text-white">
                 <ImageIcon className="h-4 w-4" strokeWidth={2.2} />
               </span>
               <span className="min-w-0">
-                <span className="block text-[13.5px] font-semibold text-ink">Single image</span>
-                <span className="mt-0.5 block text-[11.5px] leading-snug text-ink-soft">1 motif or SVG on one grid</span>
+                <span className="block truncate text-[13px] font-semibold text-ink">Single image</span>
+                <span className="block truncate text-[11px] text-ink-soft">Motif or SVG</span>
               </span>
             </button>
 
             <button
               type="button"
               onClick={() => openNewChart('project')}
-              className="group flex items-start gap-3 rounded-2xl border border-line bg-cream px-4 py-3.5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-teal/50 hover:bg-white hover:shadow-soft cursor-pointer"
+              className="group flex items-center gap-3 border-r border-line px-3.5 py-3 text-left transition hover:bg-white cursor-pointer sm:px-4"
             >
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-teal-soft text-teal-dark transition group-hover:bg-teal group-hover:text-white">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-teal-soft text-teal-dark transition group-hover:bg-teal group-hover:text-white">
                 <Layers className="h-4 w-4" strokeWidth={2.2} />
               </span>
               <span className="min-w-0">
-                <span className="block text-[13.5px] font-semibold text-ink">Multi-part project</span>
-                <span className="mt-0.5 block text-[11.5px] leading-snug text-ink-soft">Split 2+ panels &amp; gauges</span>
+                <span className="block truncate text-[13px] font-semibold text-ink">Multi-part</span>
+                <span className="block truncate text-[11px] text-ink-soft">Split 2+ panels</span>
               </span>
             </button>
 
             <button
               type="button"
               onClick={openNewGarmentModal}
-              className="group flex items-start gap-3 rounded-2xl border border-line bg-cream px-4 py-3.5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-coral/50 hover:bg-white hover:shadow-soft cursor-pointer"
+              className="group flex items-center gap-3 px-3.5 py-3 text-left transition hover:bg-white cursor-pointer sm:px-4"
             >
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-butter-soft text-[#7c5506] transition group-hover:bg-ink group-hover:text-butter">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-butter-soft text-[#7c5506] transition group-hover:bg-ink group-hover:text-butter">
                 <Shirt className="h-4 w-4" strokeWidth={2.2} />
               </span>
               <span className="min-w-0">
-                <span className="block text-[13.5px] font-semibold text-ink">New garment</span>
-                <span className="mt-0.5 block text-[11.5px] leading-snug text-ink-soft">Compose beanie, sweater or mittens</span>
+                <span className="block truncate text-[13px] font-semibold text-ink">New garment</span>
+                <span className="block truncate text-[11px] text-ink-soft">Beanie, sweater, mittens</span>
               </span>
             </button>
           </div>
@@ -933,25 +978,25 @@ function HomePage() {
           )}
 
           {recentCharts.length > 0 && (
-            <div className="mt-6 pt-5 border-t border-line/70">
-              <div className="mb-2.5 text-xs font-semibold text-ink-soft">
+            <div className="mt-6 border-t border-line/70 pt-4">
+              <div className="mb-2 text-xs font-medium text-ink-soft">
                 Quick-fit a chart onto a garment
               </div>
-              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {recentCharts.slice(0, 6).map((chart) => (
+              <div className="grid divide-y divide-line/60 sm:grid-cols-2 sm:gap-x-6 sm:divide-y-0">
+                {recentCharts.slice(0, 4).map((chart) => (
                   <Link
                     key={chart.id}
                     to="/garment/$chartId"
                     params={{ chartId: chart.id }}
-                    className="group flex items-center justify-between gap-3 rounded-xl border border-line bg-cream/85 px-3.5 py-2.5 transition hover:border-coral/45 hover:bg-white"
+                    className="group flex items-center justify-between gap-3 border-b border-line/60 py-2.5 transition hover:text-coral-dark"
                   >
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-semibold text-ink group-hover:text-coral-dark">{chart.title}</div>
-                      <div className="mt-0.5 text-[11.5px] text-ink-soft tabular-nums">
+                    <div className="flex min-w-0 items-baseline gap-2">
+                      <span className="truncate text-sm font-semibold text-ink group-hover:text-coral-dark">{chart.title}</span>
+                      <span className="shrink-0 text-[11.5px] text-ink-soft tabular-nums">
                         {CRAFT_META[chart.craft]?.short ?? chart.craft} · {chart.width}×{chart.height}
-                      </div>
+                      </span>
                     </div>
-                    <ArrowRight className="h-4 w-4 shrink-0 text-ink-soft transition group-hover:translate-x-0.5 group-hover:text-coral-dark" />
+                    <ArrowRight className="h-3.5 w-3.5 shrink-0 text-ink-soft transition group-hover:translate-x-0.5 group-hover:text-coral-dark" />
                   </Link>
                 ))}
               </div>
@@ -1081,8 +1126,8 @@ function HomePage() {
             </div>
           ) : (
             <div className="space-y-4">
-              {/* Quick search, craft filter chips & sort */}
-              <div className="card flex flex-col gap-3 p-3 sm:p-3.5">
+              {/* Search, craft filter tabs & sort */}
+              <div className="space-y-3 border-b border-line pb-3.5">
                 <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
                   <div className="relative flex-1">
                     <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-ink-soft" />
@@ -1091,9 +1136,9 @@ function HomePage() {
                       type="search"
                       value={chartSearch}
                       onChange={(e) => setChartSearch(e.target.value)}
-                      placeholder="Search charts by name or craft… ( / )"
+                      placeholder="Search charts… ( / )"
                       aria-label="Search charts"
-                      className="input py-2 pl-9 pr-9 text-xs sm:text-sm"
+                      className="input bg-white py-2 pl-9 pr-9 text-xs sm:text-sm"
                     />
                     {chartSearch && (
                       <button
@@ -1107,15 +1152,17 @@ function HomePage() {
                     )}
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 sm:justify-end">
-                    <span className="text-[11px] font-medium text-ink-soft tabular-nums sm:whitespace-nowrap">
-                      {hasActiveChartFilter ? `${filteredCharts.length} of ${charts.length}` : `${charts.length} total`}
+                  <div className="flex shrink-0 items-center justify-between gap-3 sm:justify-end">
+                    <span className="text-xs font-medium text-ink-soft tabular-nums whitespace-nowrap">
+                      {hasActiveChartFilter
+                        ? `${filteredCharts.length} of ${charts.length}`
+                        : `${charts.length} chart${charts.length === 1 ? '' : 's'}`}
                     </span>
                     <select
                       value={chartSort}
                       onChange={(e) => setChartSort(e.target.value as 'recent' | 'name' | 'stitches' | 'size')}
                       aria-label="Sort charts"
-                      className="rounded-xl border border-line-strong bg-white px-2.5 py-2 text-xs font-semibold text-ink outline-none focus:border-teal focus:ring-2 focus:ring-teal/20 cursor-pointer"
+                      className="rounded-xl border border-line-strong bg-white px-3 py-2 text-xs font-semibold text-ink outline-none focus:border-teal focus:ring-2 focus:ring-teal/20 cursor-pointer"
                     >
                       <option value="recent">Recent first</option>
                       <option value="name">Name A–Z</option>
@@ -1126,19 +1173,19 @@ function HomePage() {
                 </div>
 
                 {craftCounts.length > 1 && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5" role="group" aria-label="Filter charts by craft">
+                  <div className="flex items-center gap-1 overflow-x-auto pb-0.5" role="group" aria-label="Filter charts by craft">
                     <button
                       type="button"
                       onClick={() => setChartCraft('all')}
                       aria-pressed={chartCraft === 'all'}
                       className={cn(
-                        'inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition cursor-pointer',
+                        'inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition cursor-pointer',
                         chartCraft === 'all'
-                          ? 'border-forest bg-forest text-cream'
-                          : 'border-line bg-white text-ink-soft hover:border-line-strong hover:text-ink',
+                          ? 'bg-forest text-cream'
+                          : 'text-ink-soft hover:bg-white hover:text-ink',
                       )}
                     >
-                      All <span className="opacity-75 tabular-nums">{charts.length}</span>
+                      All <span className="opacity-70 tabular-nums">{charts.length}</span>
                     </button>
                     {craftCounts.map(([craftId, count]) => {
                       const meta = CRAFT_META[craftId];
@@ -1150,13 +1197,12 @@ function HomePage() {
                           onClick={() => setChartCraft(active ? 'all' : craftId)}
                           aria-pressed={active}
                           className={cn(
-                            'inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition cursor-pointer',
+                            'inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition cursor-pointer',
                             active
-                              ? 'border-ink bg-ink text-cream'
-                              : 'border-line bg-white text-ink-soft hover:border-line-strong hover:text-ink',
+                              ? 'bg-ink text-cream'
+                              : 'text-ink-soft hover:bg-white hover:text-ink',
                           )}
                         >
-                          <span className={cn('h-2 w-2 rounded-full', active ? 'bg-butter' : meta.dotClass)} />
                           {meta.short}
                           <span className="opacity-70 tabular-nums">{count}</span>
                         </button>
@@ -1192,7 +1238,7 @@ function HomePage() {
                   {chartTotalPages > 1 && (
                     <nav
                       aria-label="Charts pagination"
-                      className="flex flex-col items-center justify-between gap-3 rounded-2xl border border-line bg-white/80 px-3.5 py-3 sm:flex-row"
+                      className="flex flex-col items-center justify-between gap-3 border-t border-line pt-4 sm:flex-row"
                     >
                       <p className="text-xs text-ink-soft tabular-nums">
                         Showing{' '}
@@ -1257,26 +1303,22 @@ function HomePage() {
       </main>
 
       <footer className="border-t border-line/70">
-        <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-2 px-4 py-6 text-center text-xs text-ink-soft sm:flex-row sm:px-5 sm:py-7 sm:text-left">
-          <span>StitchGrid — local-first pattern &amp; garment studio.</span>
-          <div className="flex flex-wrap items-center justify-center gap-3">
-            <Link to="/profile" search={{ section: 'agents' }} className="transition hover:text-ink">
+        <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-3 px-4 py-6 text-xs text-ink-soft sm:flex-row sm:px-5">
+          <span>StitchGrid</span>
+          <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
+            <Link to="/features" className="transition hover:text-ink whitespace-nowrap">
+              Features
+            </Link>
+            <Link to="/profile" search={{ section: 'agents' }} className="transition hover:text-ink whitespace-nowrap">
               Agents &amp; MCP
             </Link>
-            <span aria-hidden="true">·</span>
-            <Link to="/features" className="transition hover:text-ink">
-              Features guide
-            </Link>
-            <span aria-hidden="true">·</span>
-            <Link to="/profile" search={{ section: 'trash' }} className="transition hover:text-ink">
+            <Link to="/profile" search={{ section: 'trash' }} className="transition hover:text-ink whitespace-nowrap">
               Trash
             </Link>
-            <span aria-hidden="true">·</span>
-            <a href="/beanie-design" className="transition hover:text-ink">
+            <a href="/beanie-design" className="transition hover:text-ink whitespace-nowrap">
               Beanie design
             </a>
-            <span aria-hidden="true">·</span>
-            <a href="/docs" target="_blank" rel="noreferrer" className="transition hover:text-ink">
+            <a href="/docs" target="_blank" rel="noreferrer" className="transition hover:text-ink whitespace-nowrap">
               API docs
             </a>
           </div>

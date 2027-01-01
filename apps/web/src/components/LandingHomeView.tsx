@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Bot,
   CheckCircle2,
+  ChevronDown,
   ExternalLink,
   Eye,
   GitBranch,
@@ -21,6 +22,7 @@ import {
 import { Brand } from '@/components/Brand';
 import { MCP_TOOL_COUNT, McpSetup, ToolChips } from '@/components/McpSetup';
 import { PixelBirdArt } from '@/components/PixelBirdArt';
+import { SpringPopover } from '@/components/SpringPopover';
 import { REST_ENDPOINTS } from '@/lib/restEndpoints';
 import { cn } from '@/lib/utils';
 
@@ -102,72 +104,19 @@ export function LandingHomeView({
     <div className="paper-dots min-h-screen overflow-x-clip">
       {/* Public Homepage Header */}
       <header className="sticky top-0 z-30 border-b border-line-strong/80 bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:h-16 sm:gap-6 sm:px-5">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-4 px-4 sm:h-16 sm:px-5">
           <Brand hideWordmarkOnTiny />
 
-          <nav className="hidden items-center gap-5 text-sm font-semibold text-ink-soft md:flex" aria-label="Homepage">
-            <a href="#highlights" className="whitespace-nowrap shrink-0 transition hover:text-coral-dark">
-              What&apos;s new
-            </a>
-            {isAuthed ? (
-              <Link to="/features" className="whitespace-nowrap shrink-0 transition hover:text-teal-dark">
-                Features
-              </Link>
-            ) : (
-              <a href="#highlights" className="whitespace-nowrap shrink-0 transition hover:text-teal-dark">
-                Features
-              </a>
-            )}
-            <a href="#agents" className="whitespace-nowrap shrink-0 transition hover:text-ink">
-              Agents
-            </a>
-            <a
-              href="/docs"
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition hover:text-ink"
-            >
-              API docs <ExternalLink className="h-3 w-3 opacity-70" />
-            </a>
-          </nav>
-
-          <div className="flex shrink-0 items-center gap-2">
-            {isAuthed ? (
-              <>
-                <button
-                  type="button"
-                  onClick={onOpenStudio}
-                  className="hidden btn btn-outline px-3 py-2 text-[13px] whitespace-nowrap shrink-0 md:inline-flex"
-                >
-                  <LayoutDashboard className="h-3.5 w-3.5" />
-                  <span>Studio</span>
-                </button>
-                <Link
-                  to="/profile"
-                  className="hidden btn btn-outline max-w-[140px] px-3 py-2 text-[13px] whitespace-nowrap shrink-0 lg:inline-flex"
-                  title="Profile, API keys & Trash"
-                >
-                  <User className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">{userName || 'Profile'}</span>
-                </Link>
-              </>
-            ) : (
+          <div className="relative flex shrink-0 items-center gap-2">
+            {!isAuthed && (
               <button
                 type="button"
                 onClick={onSignIn}
-                className="btn btn-outline px-3 py-2 text-[13px] whitespace-nowrap shrink-0"
+                className="btn btn-outline px-3 py-1.5 text-[13px] whitespace-nowrap shrink-0"
               >
                 Sign in
               </button>
             )}
-            <button
-              type="button"
-              onClick={handleNewGarment}
-              className="hidden btn border border-coral/40 bg-coral-soft px-3 py-2 text-[13px] text-coral-dark hover:border-coral hover:bg-coral hover:text-white whitespace-nowrap shrink-0 sm:inline-flex"
-            >
-              <Shirt className="h-3.5 w-3.5" />
-              <span>New garment</span>
-            </button>
             <button
               type="button"
               onClick={handleNewChart}
@@ -180,60 +129,131 @@ export function LandingHomeView({
             <button
               type="button"
               onClick={() => setMobileNavOpen((v) => !v)}
-              className="icon-btn md:hidden"
+              className={cn(
+                'inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3 text-[13px] font-semibold transition whitespace-nowrap cursor-pointer',
+                mobileNavOpen
+                  ? 'border-ink bg-ink text-cream'
+                  : 'border-line-strong bg-white text-ink hover:border-ink/40 hover:bg-paper',
+              )}
               aria-label={mobileNavOpen ? 'Close menu' : 'Open menu'}
+              aria-haspopup="menu"
               aria-expanded={mobileNavOpen}
+              aria-controls="landing-header-menu"
             >
-              {mobileNavOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+              {mobileNavOpen ? <X className="h-4 w-4 shrink-0" /> : <Menu className="h-4 w-4 shrink-0" />}
+              <span className="hidden sm:inline">Menu</span>
+              <ChevronDown
+                className={cn(
+                  'hidden h-3.5 w-3.5 opacity-70 transition-transform duration-200 sm:inline',
+                  mobileNavOpen && 'rotate-180',
+                )}
+              />
             </button>
-          </div>
-        </div>
 
-        {mobileNavOpen && (
-          <div className="animate-pop absolute inset-x-0 top-full z-40 border-b border-line-strong bg-white p-2 shadow-pop md:hidden">
-            <nav className="grid grid-cols-2 gap-1 text-[13px] font-semibold text-ink">
-              <a href="#highlights" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 text-coral-dark transition hover:bg-coral-soft">
-                What&apos;s new
-              </a>
-              <a href="#agents" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
-                Agents &amp; MCP
-              </a>
-              {isAuthed && (
-                <>
-                  <Link to="/features" onClick={closeMobileNav} className="rounded-xl px-3 py-2.5 text-teal-dark transition hover:bg-teal-soft">
-                    Features
-                  </Link>
+            <SpringPopover
+              open={mobileNavOpen}
+              onClose={closeMobileNav}
+              placement="down"
+              role="menu"
+              aria-label="Homepage navigation"
+              className="absolute right-0 top-full z-40 mt-2 w-[256px] rounded-2xl border border-line bg-white p-1.5 shadow-pop"
+            >
+              <div id="landing-header-menu" className="space-y-1">
+                <div className="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold text-ink-soft">
+                  Explore
+                </div>
+                <nav className="grid grid-cols-2 gap-1 px-0.5 text-[13px] font-medium text-ink" aria-label="Homepage">
+                  <a
+                    href="#highlights"
+                    onClick={closeMobileNav}
+                    role="menuitem"
+                    className="rounded-lg px-2.5 py-2 transition hover:bg-paper"
+                  >
+                    What&apos;s new
+                  </a>
+                  {isAuthed ? (
+                    <Link
+                      to="/features"
+                      onClick={closeMobileNav}
+                      role="menuitem"
+                      className="rounded-lg px-2.5 py-2 transition hover:bg-paper"
+                    >
+                      Features
+                    </Link>
+                  ) : (
+                    <a
+                      href="#highlights"
+                      onClick={closeMobileNav}
+                      role="menuitem"
+                      className="rounded-lg px-2.5 py-2 transition hover:bg-paper"
+                    >
+                      Features
+                    </a>
+                  )}
+                  <a
+                    href="#agents"
+                    onClick={closeMobileNav}
+                    role="menuitem"
+                    className="rounded-lg px-2.5 py-2 transition hover:bg-paper"
+                  >
+                    Agents
+                  </a>
                   <button
                     type="button"
-                    onClick={() => {
-                      closeMobileNav();
-                      onOpenStudio?.();
-                    }}
-                    className="rounded-xl px-3 py-2.5 text-left transition hover:bg-paper"
+                    onClick={handleNewGarment}
+                    role="menuitem"
+                    className="rounded-lg px-2.5 py-2 text-left text-coral-dark transition hover:bg-coral-soft cursor-pointer"
                   >
-                    Open studio
+                    New garment
                   </button>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={handleNewGarment}
-                className="rounded-xl px-3 py-2.5 text-left text-coral-dark transition hover:bg-coral-soft"
-              >
-                New garment
-              </button>
-              <a
-                href="/docs"
-                target="_blank"
-                rel="noreferrer"
-                onClick={closeMobileNav}
-                className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2.5 text-ink-soft transition hover:bg-paper"
-              >
-                API docs <ExternalLink className="h-3 w-3" />
-              </a>
-            </nav>
+                </nav>
+
+                <div className="my-1 h-px bg-line" />
+
+                <a
+                  href="/docs"
+                  target="_blank"
+                  rel="noreferrer"
+                  onClick={closeMobileNav}
+                  role="menuitem"
+                  className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[12.5px] font-medium text-ink-soft transition hover:bg-paper hover:text-ink"
+                >
+                  <span>API docs</span>
+                  <ExternalLink className="h-3 w-3 shrink-0" />
+                </a>
+
+                {isAuthed && (
+                  <>
+                    <div className="my-1 h-px bg-line" />
+                    <div className="space-y-0.5 px-0.5 pb-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          closeMobileNav();
+                          onOpenStudio?.();
+                        }}
+                        role="menuitem"
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[12.5px] font-medium text-ink transition hover:bg-paper cursor-pointer"
+                      >
+                        <LayoutDashboard className="h-3.5 w-3.5 shrink-0 text-ink-soft" />
+                        <span>Open studio</span>
+                      </button>
+                      <Link
+                        to="/profile"
+                        onClick={closeMobileNav}
+                        role="menuitem"
+                        className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-[12.5px] font-medium text-ink transition hover:bg-paper"
+                      >
+                        <User className="h-3.5 w-3.5 shrink-0 text-ink-soft" />
+                        <span className="truncate">{userName || 'Profile'}</span>
+                      </Link>
+                    </div>
+                  </>
+                )}
+              </div>
+            </SpringPopover>
           </div>
-        )}
+        </div>
       </header>
 
       <main>

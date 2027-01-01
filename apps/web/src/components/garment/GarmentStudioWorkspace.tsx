@@ -1797,93 +1797,34 @@ export function GarmentStudioWorkspace({
               )}
             </span>
 
-            <span className="flex shrink-0 items-center gap-1.5">
-              {layout.wrapX && (
-                <>
-                  <span className="hidden font-semibold text-[#1b5c56] xl:inline">
-                    {canvasStatus.isBackFocused ? 'Round · Back' : 'Round · Front'}
-                  </span>
-                  <span className="hidden text-[#d0d5dd] xl:inline">·</span>
-                </>
-              )}
-              <span className="hidden tabular-nums lg:inline">
-                {canvasComposed.grid.cols}×{canvasComposed.grid.rows} {rowUnit}
-                {activeCanvasPanel === 'sleeves' ? ' · Sleeve' : ''}
-              </span>
-              <span className="hidden text-[#d0d5dd] lg:inline">·</span>
-              <span className="hidden font-semibold text-[#1b5c56] tabular-nums lg:inline">
-                {canvasComposed.grid.actualWidthCm}×{canvasComposed.grid.actualHeightCm} cm
-                {layout.wrapX && activeCanvasPanel === 'body' && (
-                  <span className="font-normal text-[#667085]">
-                    {' '}(~{Math.round((canvasComposed.grid.actualWidthCm / 2) * 10) / 10} cm flat)
-                  </span>
+            <span className="flex shrink-0 items-center gap-2">
+              <span className="hidden items-center gap-1.5 tabular-nums lg:inline-flex">
+                <span>
+                  {canvasComposed.grid.cols}×{canvasComposed.grid.rows} {rowUnit}
+                  {activeCanvasPanel === 'sleeves' ? ' · Sleeve' : ''}
+                </span>
+                <span className="text-[#d0d5dd]" aria-hidden="true">·</span>
+                <span className="font-semibold text-[#1b5c56]">
+                  {canvasComposed.grid.actualWidthCm}×{canvasComposed.grid.actualHeightCm} cm
+                </span>
+                {warnCount > 0 && (
+                  <>
+                    <span className="text-[#d0d5dd]" aria-hidden="true">·</span>
+                    <span className="font-semibold text-[#b45309]">
+                      {warnCount} warning{warnCount === 1 ? '' : 's'}
+                    </span>
+                  </>
                 )}
-              </span>
-              <span className="hidden text-[#d0d5dd] xl:inline">·</span>
-              <span className={cn('hidden tabular-nums xl:inline', warnCount > 0 ? 'font-semibold text-[#b45309]' : '')}>
-                {warnCount > 0
-                  ? `${warnCount} warning${warnCount === 1 ? '' : 's'}`
-                  : `${composed.doc.palette.length} color${composed.doc.palette.length === 1 ? '' : 's'}`}
               </span>
               <span className="hidden h-4 w-px bg-[#e4e7ec] lg:inline-block" aria-hidden="true" />
 
-              {/* Focus zoom, Guides, Symbols */}
-              <button
-                type="button"
-                onClick={() => setLoupeEnabled((v) => !v)}
-                className={cn(
-                  'hidden h-7 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition whitespace-nowrap sm:inline-flex',
-                  loupeEnabled
-                    ? 'border-[#161e24] bg-[#161e24] text-white'
-                    : 'border-[#e4e7ec] bg-white text-[#475467] hover:border-[#cfd4dc] hover:text-[#161e24]',
-                )}
-                aria-pressed={loupeEnabled}
-                aria-label="Focus zoom"
-                title="Magnify stitches under your cursor (F)"
-              >
-                <Search className="h-3 w-3" />
-                <span className="hidden md:inline">Focus</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowGuides((v) => !v)}
-                className={cn(
-                  'hidden h-7 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition whitespace-nowrap sm:inline-flex',
-                  showGuides
-                    ? 'border-teal/40 bg-teal-soft text-teal-dark'
-                    : 'border-[#e4e7ec] bg-white text-[#475467] hover:border-[#cfd4dc] hover:text-[#161e24]',
-                )}
-                aria-pressed={showGuides}
-                aria-label="Guides"
-                title="Toggle shaping & ribbing zone guides (G)"
-              >
-                <Grid3x3 className="h-3 w-3" />
-                <span className="hidden md:inline">Guides</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSymbols((v) => !v)}
-                className={cn(
-                  'hidden h-7 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition whitespace-nowrap sm:inline-flex',
-                  showSymbols
-                    ? 'border-[#161e24] bg-[#161e24] text-white'
-                    : 'border-[#e4e7ec] bg-white text-[#475467] hover:border-[#cfd4dc] hover:text-[#161e24]',
-                )}
-                aria-pressed={showSymbols}
-                aria-label="Symbols"
-                title="Show chart symbols when zoomed in (Y)"
-              >
-                {showSymbols ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
-                <span className="hidden md:inline">Symbols</span>
-              </button>
-
-              {/* View menu (opens upward above footer) */}
+              {/* View menu (opens upward above footer — Display toggles + Grid numbering) */}
               <div className="relative hidden sm:block">
                 <button
                   type="button"
                   onClick={() => setViewMenuOpen((v) => !v)}
                   className={cn(
-                    'inline-flex h-7 cursor-pointer items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition whitespace-nowrap',
+                    'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-semibold transition whitespace-nowrap',
                     viewMenuOpen
                       ? 'border-[#161e24] bg-[#161e24] text-white'
                       : 'border-[#e4e7ec] bg-white text-[#475467] hover:border-[#cfd4dc] hover:text-[#161e24]',
@@ -1891,7 +1832,7 @@ export function GarmentStudioWorkspace({
                   aria-haspopup="menu"
                   aria-expanded={viewMenuOpen}
                   aria-label="View options"
-                  title="View — row/column numbers, direction and alternate numbering"
+                  title="View — guides, symbols, focus zoom & numbering"
                 >
                   <SlidersHorizontal className="h-3 w-3" />
                   <span className="hidden md:inline">View</span>
@@ -1908,7 +1849,58 @@ export function GarmentStudioWorkspace({
                   placement="up"
                   className="absolute right-0 bottom-full mb-2 w-[264px] rounded-xl border border-[#dce1e8] bg-white p-2 shadow-[0_14px_34px_-12px_rgba(22,30,36,0.28)]"
                 >
-                      <div className="flex items-center justify-between px-1.5 pb-1.5">
+                      <div className="px-1.5 pb-1.5">
+                        <span className="text-[10px] font-bold tracking-[0.08em] text-[#667085] uppercase">Display</span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1 px-1 pb-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setLoupeEnabled((v) => !v)}
+                          aria-pressed={loupeEnabled}
+                          title="Magnify stitches under your cursor (F)"
+                          className={cn(
+                            'inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-md border px-1.5 text-[11px] font-semibold transition whitespace-nowrap',
+                            loupeEnabled
+                              ? 'border-[#161e24] bg-[#161e24] text-white'
+                              : 'border-[#e4e7ec] bg-[#fafbfc] text-[#475467] hover:bg-[#f2f4f7] hover:text-[#161e24]',
+                          )}
+                        >
+                          <Search className="h-3 w-3 shrink-0" />
+                          <span>Focus</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowGuides((v) => !v)}
+                          aria-pressed={showGuides}
+                          title="Toggle shaping & ribbing zone guides (G)"
+                          className={cn(
+                            'inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-md border px-1.5 text-[11px] font-semibold transition whitespace-nowrap',
+                            showGuides
+                              ? 'border-teal/40 bg-teal-soft text-teal-dark'
+                              : 'border-[#e4e7ec] bg-[#fafbfc] text-[#475467] hover:bg-[#f2f4f7] hover:text-[#161e24]',
+                          )}
+                        >
+                          <Grid3x3 className="h-3 w-3 shrink-0" />
+                          <span>Guides</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowSymbols((v) => !v)}
+                          aria-pressed={showSymbols}
+                          title="Show chart symbols when zoomed in (Y)"
+                          className={cn(
+                            'inline-flex h-8 cursor-pointer items-center justify-center gap-1 rounded-md border px-1.5 text-[11px] font-semibold transition whitespace-nowrap',
+                            showSymbols
+                              ? 'border-[#161e24] bg-[#161e24] text-white'
+                              : 'border-[#e4e7ec] bg-[#fafbfc] text-[#475467] hover:bg-[#f2f4f7] hover:text-[#161e24]',
+                          )}
+                        >
+                          {showSymbols ? <Eye className="h-3 w-3 shrink-0" /> : <EyeOff className="h-3 w-3 shrink-0" />}
+                          <span>Symbols</span>
+                        </button>
+                      </div>
+
+                      <div className="flex items-center justify-between border-t border-[#e4e7ec] px-1.5 pt-2 pb-1.5">
                         <span className="text-[10px] font-bold tracking-[0.08em] text-[#667085] uppercase">Grid numbering</span>
                         <button
                           type="button"

@@ -45,6 +45,7 @@ import {
   Loader2,
   Lock,
   Maximize2,
+  Menu,
   Minimize2,
   Minus,
   MoreHorizontal,
@@ -127,6 +128,7 @@ import { RepeatDialog } from '@/components/editor/RepeatDialog';
 import { RepeatHintBanner } from '@/components/editor/RepeatHintBanner';
 import { RepeatSplitDialog } from '@/components/editor/RepeatSplitDialog';
 import { EditorViewMenu } from '@/components/editor/EditorViewMenu';
+import { SmoothCollapse } from '@/components/SmoothCollapse';
 import { SpringPopover } from '@/components/SpringPopover';
 import { loadEditorViewOptions, saveEditorViewOptions, type EditorViewOptions } from '@/lib/editor-view';
 import { buildLayerHighlight, LAYER_HIGHLIGHT_DURATION_MS } from '@/lib/layer-highlight';
@@ -426,7 +428,6 @@ function EditorPage() {
   const [exportDialogOpen, setExportDialogOpen] = useState(false);
   const [arrangeOpen, setArrangeOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [studioMoreOpen, setStudioMoreOpen] = useState(false);
   const [showToolLabels, setShowToolLabels] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem('stitchgrid:editor-tool-labels') === '1';
@@ -658,6 +659,34 @@ function EditorPage() {
     }
   });
   const [selection, setSelection] = useState<Selection | null>(null);
+  const [selectionMoreOpen, setSelectionMoreOpen] = useState(false);
+  const [selectionBarMounted, setSelectionBarMounted] = useState(false);
+  const [selectionBarShown, setSelectionBarShown] = useState(false);
+  const lastSelectionToolbarRef = useRef<React.ReactNode>(null);
+  useEffect(() => {
+    if (!selection) setSelectionMoreOpen(false);
+  }, [selection]);
+  useEffect(() => {
+    if (selection) {
+      setSelectionBarMounted(true);
+      let raf2 = 0;
+      const raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          setSelectionBarShown(true);
+        });
+      });
+      return () => {
+        window.cancelAnimationFrame(raf1);
+        window.cancelAnimationFrame(raf2);
+      };
+    }
+    setSelectionBarShown(false);
+    const timer = window.setTimeout(() => {
+      setSelectionBarMounted(false);
+      lastSelectionToolbarRef.current = null;
+    }, 190);
+    return () => window.clearTimeout(timer);
+  }, [selection]);
   const [clipboard, setClipboard] = useState<ClipboardData | null>(null);
   const [pasteMode, setPasteMode] = useState(false);
   const [pasteNewLayer, setPasteNewLayer] = useState(false);
@@ -3182,7 +3211,7 @@ function EditorPage() {
           setArrangeOpen(false);
           setViewOpen(false);
           setMoreOpen(false);
-          setStudioMoreOpen(false);
+          setSelectionMoreOpen(false);
           setContextMenu(null);
         },
       },
@@ -3469,7 +3498,6 @@ function EditorPage() {
       setArrangeOpen(false);
       setViewOpen(false);
       setMoreOpen(false);
-      setStudioMoreOpen(false);
       setCommandOpen(false);
       setHelpOpen(true);
     },
@@ -3501,7 +3529,6 @@ function EditorPage() {
       setArrangeOpen(false);
       setViewOpen(false);
       setMoreOpen(false);
-      setStudioMoreOpen(false);
       setCommandOpen(false);
       setHelpOpen((v) => !v);
     },
@@ -3534,7 +3561,6 @@ function EditorPage() {
       setArrangeOpen(false);
       setViewOpen(false);
       setMoreOpen(false);
-      setStudioMoreOpen(false);
       setContextMenu(null);
       setCommandOpen((v) => !v);
     },
@@ -3826,19 +3852,17 @@ function EditorPage() {
   const selW = rectSel ? rectSel.col2 - rectSel.col1 + 1 : 0;
   const selH = rectSel ? rectSel.row2 - rectSel.row1 + 1 : 0;
 
+  const selectionBarSurfaceCls = selectionBarPinned
+    ? 'pointer-events-none absolute inset-0 -z-10 rounded-t-none rounded-b-2xl border border-t-0 border-line bg-cream/95 shadow-sm backdrop-blur'
+    : 'pointer-events-none absolute inset-0 -z-10 rounded-2xl border border-line bg-cream/95 shadow-pop backdrop-blur';
+
   const selectionBarCardCls = cn(
-    selectionBarPinned
-      ? 'card pointer-events-auto flex min-w-0 max-w-full gap-0.5 rounded-t-none rounded-b-2xl border-t-0 border-line bg-cream/95 p-1.5 shadow-sm backdrop-blur'
-      : 'card pointer-events-auto flex min-w-0 max-w-full gap-0.5 rounded-2xl bg-cream/95 p-1.5 shadow-pop backdrop-blur',
+    'relative isolate pointer-events-auto flex min-w-0 max-w-full gap-0.5 overflow-visible p-1.5',
     selectionBarVertical
       ? selectionBarPinned
-        ? selectionBarLabels
-          ? 'max-h-[calc(100dvh-9rem)] flex-col items-stretch overflow-y-auto max-sm:max-h-none max-sm:flex-row max-sm:items-center max-sm:overflow-x-auto max-sm:overflow-y-visible'
-          : 'flex-col items-stretch overflow-visible max-sm:flex-row max-sm:items-center max-sm:overflow-x-auto'
-        : 'flex-col items-center overflow-visible max-sm:flex-row max-sm:items-center max-sm:overflow-x-auto'
-      : selectionBarPinned
-        ? 'flex-row flex-nowrap items-center overflow-x-auto sm:flex-wrap sm:overflow-visible'
-        : 'flex-row items-center overflow-x-auto sm:overflow-visible',
+        ? 'flex-col items-stretch max-sm:flex-row max-sm:flex-wrap max-sm:items-center'
+        : 'flex-col items-center max-sm:flex-row max-sm:flex-wrap max-sm:items-center'
+      : 'flex-row flex-wrap items-center justify-center',
   );
 
   const rectCoversAllCols = rectSel ? rectSel.col1 === 1 && rectSel.col2 === doc.width : false;
@@ -3864,37 +3888,24 @@ function EditorPage() {
       ? `${cellsSel.cells.length} ${cellsSel.cells.length === 1 ? 'cell' : 'cells'}`
       : undefined;
 
+  const closeSelectionMoreAnd = (fn: () => void) => () => {
+    setSelectionMoreOpen(false);
+    fn();
+  };
+
+  const selectionMorePopoverCls = selectionBarVertical
+    ? 'fixed inset-x-3 top-28 z-40 max-h-[min(70dvh,460px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-0 sm:right-full sm:mr-2 sm:w-64'
+    : 'fixed inset-x-3 top-28 z-40 max-h-[min(70dvh,460px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:w-64';
+
   const selectionToolbar = rectSel ? (
     <div className={selectionBarCardCls} role="toolbar" aria-label="Selection actions" aria-orientation={selectionBarVertical ? 'vertical' : 'horizontal'}>
+      <div className={selectionBarSurfaceCls} aria-hidden="true" />
       {selectionSummary && !selectionBarVertical && (
         <span className="shrink-0 px-1.5 text-[11px] font-semibold text-ink-soft whitespace-nowrap tabular-nums">{selectionSummary}</span>
       )}
       <SelectionAction icon={Copy} label="Copy" hint="⌘C" showLabel={selectionBarLabels} onClick={() => copySelection()} />
-      <SelectionAction icon={Scissors} label="Cut" hint="⌘X" showLabel={selectionBarLabels} onClick={cutSelection} />
-      <SelectionAction icon={ClipboardPaste} label="Paste" hint="⌘V · paste onto the active layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode()} />
-      <SelectionAction icon={ClipboardPlus} label="Paste new" hint="paste onto a new layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode(true)} />
-      <ToolbarSep vertical={selectionBarVertical} />
-      <SelectionAction icon={Layers} label="Move to layer" hint="move selected stitches to a new layer" showLabel={selectionBarLabels} onClick={moveSelectionToNewLayer} />
-      <SelectionAction icon={SquareStack} label="Copy to layer" hint="copy selected stitches to a new layer" showLabel={selectionBarLabels} onClick={copySelectionToNewLayer} />
-      <ToolbarSep vertical={selectionBarVertical} />
       <SelectionAction icon={CopyPlus} label="Duplicate" hint="⌘D" showLabel={selectionBarLabels} onClick={() => duplicateSelection()} />
-      <SelectionAction icon={LayoutGrid} label="Repeat" hint="tile this section across & down" showLabel={selectionBarLabels} onClick={() => setRepeatOpen(true)} />
-      <SelectionAction
-        icon={Expand}
-        label="Double"
-        hint="scale this section 2× onto a new layer — the original design stays intact"
-        showLabel={selectionBarLabels}
-        disabled={!canDouble}
-        onClick={() => scaleSelection(2)}
-      />
-      <SelectionAction
-        icon={Shrink}
-        label="Halve"
-        hint="halve this section onto a new layer — the original design stays intact"
-        showLabel={selectionBarLabels}
-        disabled={!canHalve}
-        onClick={() => scaleSelection(0.5)}
-      />
+      <SelectionAction icon={PaintBucket} label="Fill" hint={`with ${currentColor.name} · F`} showLabel={selectionBarLabels} onClick={fillSelection} />
       <SelectionAction
         icon={Trash2}
         label="Delete"
@@ -3904,123 +3915,165 @@ function EditorPage() {
         onClick={deleteSelection}
       />
       <ToolbarSep vertical={selectionBarVertical} />
-      <SelectionAction icon={FlipHorizontal2} label="Mirror H" hint="H" showLabel={selectionBarLabels} onClick={() => mirrorSelection('horizontal')} />
-      <SelectionAction icon={FlipVertical2} label="Mirror V" hint="V" showLabel={selectionBarLabels} onClick={() => mirrorSelection('vertical')} />
-      {showRotate && (
-        <>
-          <SelectionAction icon={RotateCcw} label="Rotate L" showLabel={selectionBarLabels} onClick={() => rotateSelection('ccw')} />
-          <SelectionAction icon={RotateCw} label="Rotate R" showLabel={selectionBarLabels} onClick={() => rotateSelection('cw')} />
-        </>
-      )}
-      <ToolbarSep vertical={selectionBarVertical} />
-      <SelectionAction icon={PaintBucket} label="Fill" hint={`with ${currentColor.name} · F`} showLabel={selectionBarLabels} onClick={fillSelection} />
-      <SelectionAction icon={Frame} label="Border" hint={`1-cell outline in ${currentColor.name}`} showLabel={selectionBarLabels} onClick={addBorder} />
-      <SelectionAction icon={Crop} label="Crop" hint="crop the chart to this section" showLabel={selectionBarLabels} onClick={cropToSelection} />
-      <SelectionAction icon={ScanSearch} label="Matches" hint="select every copy of this pattern in the chart" showLabel={selectionBarLabels} onClick={patternSelectMatches} />
-      <ToolbarSep vertical={selectionBarVertical} />
-      <SelectionAction icon={Contrast} label="Invert" hint="⌘⇧I · flip selected & unselected" showLabel={selectionBarLabels} onClick={invertSelection} />
-      <SelectionAction icon={Maximize2} label="Grow" hint="expand selection by 1 stitch" showLabel={selectionBarLabels} onClick={growSelection} />
-      <SelectionAction icon={Minimize2} label="Shrink" hint="shrink selection by 1 stitch" showLabel={selectionBarLabels} onClick={shrinkSelection} />
-      <SelectionAction icon={Frame} label="Outline" hint="keep only the 1-stitch boundary of the selection" showLabel={selectionBarLabels} onClick={outlineSelection} />
-      <SelectionAction icon={Sparkles} label="Trim empty" hint="keep only colored stitches" showLabel={selectionBarLabels} onClick={trimEmptyFromSelection} />
-      <ToolbarSep vertical={selectionBarVertical} />
-      <SelectionAction icon={X} label="Deselect" hint="Esc" showLabel={selectionBarLabels} onClick={clearSelection} />
-      {(showAddRow || showAddColumn) && (
-        <>
-          <ToolbarSep vertical={selectionBarVertical} />
-          {showAddRow && (
-            <SelectionAction
-              icon={BetweenHorizontalStart}
-              label="Add row"
-              hint="insert a blank row above the selection"
-              showLabel={selectionBarLabels}
-              onClick={() => addRowOrColumn('row')}
-            />
-          )}
-          {showAddColumn && (
+      <div className="relative shrink-0">
+        <SelectionAction
+          icon={MoreHorizontal}
+          label="More"
+          hint="Cut, transforms, layers & refine"
+          active={selectionMoreOpen}
+          ariaHasPopup="menu"
+          ariaExpanded={selectionMoreOpen}
+          showLabel={selectionBarLabels}
+          onClick={() => setSelectionMoreOpen((v) => !v)}
+        />
+        <SpringPopover
+          open={selectionMoreOpen}
+          onClose={() => setSelectionMoreOpen(false)}
+          placement={selectionBarVertical ? 'left' : 'down'}
+          role="menu"
+          aria-label="More selection actions"
+          className={selectionMorePopoverCls}
+        >
+          <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Clipboard &amp; layers</div>
+          <SelectionMenuItem icon={Scissors} label="Cut" hint="⌘X" onClick={closeSelectionMoreAnd(cutSelection)} />
+          <SelectionMenuItem icon={ClipboardPaste} label="Paste" hint="⌘V" disabled={!clipboard} onClick={closeSelectionMoreAnd(() => enterPasteMode())} />
+          <SelectionMenuItem icon={ClipboardPlus} label="Paste onto new layer" disabled={!clipboard} onClick={closeSelectionMoreAnd(() => enterPasteMode(true))} />
+          <SelectionMenuItem icon={Layers} label="Move to new layer" onClick={closeSelectionMoreAnd(moveSelectionToNewLayer)} />
+          <SelectionMenuItem icon={SquareStack} label="Copy to new layer" onClick={closeSelectionMoreAnd(copySelectionToNewLayer)} />
+
+          <div className="my-1 h-px bg-line" />
+          <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Transform &amp; repeat</div>
+          <SelectionMenuItem icon={FlipHorizontal2} label="Mirror horizontally" hint="H" onClick={closeSelectionMoreAnd(() => mirrorSelection('horizontal'))} />
+          <SelectionMenuItem icon={FlipVertical2} label="Mirror vertically" hint="V" onClick={closeSelectionMoreAnd(() => mirrorSelection('vertical'))} />
+          {showRotate && (
             <>
-              <SelectionAction
-                icon={BetweenVerticalStart}
-                label="Add col left"
-                hint="insert blank column(s) left of the selection"
-                showLabel={selectionBarLabels}
-                onClick={() => addRowOrColumn('col', 'before')}
-              />
-              <SelectionAction
-                icon={BetweenVerticalEnd}
-                label="Add col right"
-                hint="insert blank column(s) right of the selection"
-                showLabel={selectionBarLabels}
-                onClick={() => addRowOrColumn('col', 'after')}
-              />
+              <SelectionMenuItem icon={RotateCcw} label="Rotate left" onClick={closeSelectionMoreAnd(() => rotateSelection('ccw'))} />
+              <SelectionMenuItem icon={RotateCw} label="Rotate right" onClick={closeSelectionMoreAnd(() => rotateSelection('cw'))} />
             </>
           )}
-        </>
-      )}
-      <ToolbarSep vertical={selectionBarVertical} />
-      <SelectionAction
-        icon={selectionBarVertical ? Rows3 : Columns3}
-        label={selectionBarVertical ? 'Horizontal layout' : 'Vertical layout'}
-        hint="switch toolbar orientation"
-        showLabel={selectionBarLabels}
-        onClick={toggleSelectionBarLayout}
-      />
+          <SelectionMenuItem icon={LayoutGrid} label="Repeat / tile…" onClick={closeSelectionMoreAnd(() => setRepeatOpen(true))} />
+          <SelectionMenuItem icon={Expand} label="Scale 2× (new layer)" disabled={!canDouble} onClick={closeSelectionMoreAnd(() => scaleSelection(2))} />
+          <SelectionMenuItem icon={Shrink} label="Scale ½× (new layer)" disabled={!canHalve} onClick={closeSelectionMoreAnd(() => scaleSelection(0.5))} />
+
+          <div className="my-1 h-px bg-line" />
+          <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Shape &amp; selection</div>
+          <SelectionMenuItem icon={Frame} label="Add border" onClick={closeSelectionMoreAnd(addBorder)} />
+          <SelectionMenuItem icon={Crop} label="Crop chart to selection" onClick={closeSelectionMoreAnd(cropToSelection)} />
+          <SelectionMenuItem icon={ScanSearch} label="Find matching patterns" onClick={closeSelectionMoreAnd(patternSelectMatches)} />
+          <SelectionMenuItem icon={Contrast} label="Invert selection" hint="⌘⇧I" onClick={closeSelectionMoreAnd(invertSelection)} />
+          <SelectionMenuItem icon={Maximize2} label="Grow by 1 stitch" onClick={closeSelectionMoreAnd(growSelection)} />
+          <SelectionMenuItem icon={Minimize2} label="Shrink by 1 stitch" onClick={closeSelectionMoreAnd(shrinkSelection)} />
+          <SelectionMenuItem icon={Frame} label="Keep outline only" onClick={closeSelectionMoreAnd(outlineSelection)} />
+          <SelectionMenuItem icon={Sparkles} label="Trim empty stitches" onClick={closeSelectionMoreAnd(trimEmptyFromSelection)} />
+
+          {(showAddRow || showAddColumn) && (
+            <>
+              <div className="my-1 h-px bg-line" />
+              <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Rows &amp; columns</div>
+              {showAddRow && (
+                <SelectionMenuItem icon={BetweenHorizontalStart} label="Add row above" onClick={closeSelectionMoreAnd(() => addRowOrColumn('row'))} />
+              )}
+              {showAddColumn && (
+                <>
+                  <SelectionMenuItem icon={BetweenVerticalStart} label="Add column left" onClick={closeSelectionMoreAnd(() => addRowOrColumn('col', 'before'))} />
+                  <SelectionMenuItem icon={BetweenVerticalEnd} label="Add column right" onClick={closeSelectionMoreAnd(() => addRowOrColumn('col', 'after'))} />
+                </>
+              )}
+            </>
+          )}
+
+          <div className="my-1 h-px bg-line" />
+          <SelectionMenuItem
+            icon={selectionBarVertical ? Rows3 : Columns3}
+            label={selectionBarVertical ? 'Switch to horizontal bar' : 'Switch to vertical bar'}
+            onClick={closeSelectionMoreAnd(toggleSelectionBarLayout)}
+          />
+        </SpringPopover>
+      </div>
+      <SelectionAction icon={X} label="Deselect" hint="Esc" showLabel={selectionBarLabels} onClick={clearSelection} />
     </div>
   ) : cellsSel ? (
     <div className={selectionBarCardCls} role="toolbar" aria-label="Selection actions" aria-orientation={selectionBarVertical ? 'vertical' : 'horizontal'}>
+      <div className={selectionBarSurfaceCls} aria-hidden="true" />
       {selectionSummary && !selectionBarVertical && (
         <span className="shrink-0 px-1.5 text-[11px] font-semibold text-ink-soft whitespace-nowrap tabular-nums">{selectionSummary}</span>
       )}
       <SelectionAction icon={Copy} label="Copy" hint="⌘C" showLabel={selectionBarLabels} onClick={() => copySelection()} />
-      <SelectionAction icon={Scissors} label="Cut" hint="⌘X" showLabel={selectionBarLabels} onClick={cutSelection} />
-      <SelectionAction icon={ClipboardPaste} label="Paste" hint="⌘V · paste onto the active layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode()} />
-      <SelectionAction icon={ClipboardPlus} label="Paste new" hint="paste onto a new layer" showLabel={selectionBarLabels} disabled={!clipboard} onClick={() => enterPasteMode(true)} />
       <SelectionAction icon={CopyPlus} label="Duplicate" hint="⌘D" showLabel={selectionBarLabels} onClick={() => duplicateSelection()} />
-      <ToolbarSep vertical={selectionBarVertical} />
-      {(cellsSel.mode === 'color' || cellsSel.mode === 'similar') && (
-        <SelectionAction
-          icon={Wand2}
-          label={cellsSel.mode === 'similar' ? 'Exact only' : 'Add similar'}
-          hint="also select palette colors close to this one"
-          active={cellsSel.mode === 'similar'}
-          showLabel={selectionBarLabels}
-          onClick={toggleSimilarCells}
-        />
-      )}
-      {cellsSel.mode !== 'pattern' && (
-        <>
-          <SelectionAction icon={FlipHorizontal2} label="Mirror H" hint="H" showLabel={selectionBarLabels} onClick={() => mirrorSelection('horizontal')} />
-          <SelectionAction icon={FlipVertical2} label="Mirror V" hint="V" showLabel={selectionBarLabels} onClick={() => mirrorSelection('vertical')} />
-          <SelectionAction icon={RotateCcw} label="Rotate L" showLabel={selectionBarLabels} onClick={() => transformCellsSelection('rotate-ccw')} />
-          <SelectionAction icon={RotateCw} label="Rotate R" showLabel={selectionBarLabels} onClick={() => transformCellsSelection('rotate-cw')} />
-          <ToolbarSep vertical={selectionBarVertical} />
-        </>
-      )}
       <SelectionAction icon={PaintBucket} label="Fill" hint={`with ${currentColor.name} · F`} showLabel={selectionBarLabels} onClick={fillCellsSelection} />
-      <SelectionAction icon={Layers} label="Move to layer" hint="move selected stitches to a new layer" showLabel={selectionBarLabels} onClick={moveSelectionToNewLayer} />
-      <SelectionAction icon={SquareStack} label="Copy to layer" hint="copy selected stitches to a new layer" showLabel={selectionBarLabels} onClick={copySelectionToNewLayer} />
-      <SelectionAction icon={Crop} label="Crop" hint="crop the chart to these cells" showLabel={selectionBarLabels} onClick={cropCellsSelection} />
       <SelectionAction icon={Trash2} label="Delete" hint="⌫" danger showLabel={selectionBarLabels} onClick={deleteCellsSelection} />
       <ToolbarSep vertical={selectionBarVertical} />
-      <SelectionAction icon={Contrast} label="Invert" hint="⌘⇧I · flip selected & unselected" showLabel={selectionBarLabels} onClick={invertSelection} />
-      <SelectionAction icon={Maximize2} label="Grow" hint="expand selection by 1 stitch" showLabel={selectionBarLabels} onClick={growSelection} />
-      <SelectionAction icon={Minimize2} label="Shrink" hint="shrink selection by 1 stitch" showLabel={selectionBarLabels} onClick={shrinkSelection} />
-      <SelectionAction icon={Frame} label="Outline" hint="keep only the 1-stitch boundary of the selection" showLabel={selectionBarLabels} onClick={outlineSelection} />
-      <SelectionAction icon={Square} label="Fill holes" hint="include enclosed gaps inside this selection" showLabel={selectionBarLabels} onClick={fillHolesInSelection} />
-      <SelectionAction icon={Sparkles} label="Trim empty" hint="keep only colored stitches" showLabel={selectionBarLabels} onClick={trimEmptyFromSelection} />
-      <SelectionAction icon={BoxSelect} label="To box" hint="expand to rectangular bounding box" showLabel={selectionBarLabels} onClick={selectionToBox} />
-      <ToolbarSep vertical={selectionBarVertical} />
+      <div className="relative shrink-0">
+        <SelectionAction
+          icon={MoreHorizontal}
+          label="More"
+          hint="Cut, transforms, layers & refine"
+          active={selectionMoreOpen}
+          ariaHasPopup="menu"
+          ariaExpanded={selectionMoreOpen}
+          showLabel={selectionBarLabels}
+          onClick={() => setSelectionMoreOpen((v) => !v)}
+        />
+        <SpringPopover
+          open={selectionMoreOpen}
+          onClose={() => setSelectionMoreOpen(false)}
+          placement={selectionBarVertical ? 'left' : 'down'}
+          role="menu"
+          aria-label="More selection actions"
+          className={selectionMorePopoverCls}
+        >
+          <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Clipboard &amp; layers</div>
+          <SelectionMenuItem icon={Scissors} label="Cut" hint="⌘X" onClick={closeSelectionMoreAnd(cutSelection)} />
+          <SelectionMenuItem icon={ClipboardPaste} label="Paste" hint="⌘V" disabled={!clipboard} onClick={closeSelectionMoreAnd(() => enterPasteMode())} />
+          <SelectionMenuItem icon={ClipboardPlus} label="Paste onto new layer" disabled={!clipboard} onClick={closeSelectionMoreAnd(() => enterPasteMode(true))} />
+          <SelectionMenuItem icon={Layers} label="Move to new layer" onClick={closeSelectionMoreAnd(moveSelectionToNewLayer)} />
+          <SelectionMenuItem icon={SquareStack} label="Copy to new layer" onClick={closeSelectionMoreAnd(copySelectionToNewLayer)} />
+
+          {cellsSel.mode !== 'pattern' && (
+            <>
+              <div className="my-1 h-px bg-line" />
+              <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Transform</div>
+              <SelectionMenuItem icon={FlipHorizontal2} label="Mirror horizontally" hint="H" onClick={closeSelectionMoreAnd(() => mirrorSelection('horizontal'))} />
+              <SelectionMenuItem icon={FlipVertical2} label="Mirror vertically" hint="V" onClick={closeSelectionMoreAnd(() => mirrorSelection('vertical'))} />
+              <SelectionMenuItem icon={RotateCcw} label="Rotate left" onClick={closeSelectionMoreAnd(() => transformCellsSelection('rotate-ccw'))} />
+              <SelectionMenuItem icon={RotateCw} label="Rotate right" onClick={closeSelectionMoreAnd(() => transformCellsSelection('rotate-cw'))} />
+            </>
+          )}
+
+          <div className="my-1 h-px bg-line" />
+          <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Shape &amp; selection</div>
+          {(cellsSel.mode === 'color' || cellsSel.mode === 'similar') && (
+            <SelectionMenuItem
+              icon={Wand2}
+              label={cellsSel.mode === 'similar' ? 'Exact color only' : 'Add similar colors'}
+              active={cellsSel.mode === 'similar'}
+              onClick={closeSelectionMoreAnd(toggleSimilarCells)}
+            />
+          )}
+          <SelectionMenuItem icon={Crop} label="Crop chart to cells" onClick={closeSelectionMoreAnd(cropCellsSelection)} />
+          <SelectionMenuItem icon={Contrast} label="Invert selection" hint="⌘⇧I" onClick={closeSelectionMoreAnd(invertSelection)} />
+          <SelectionMenuItem icon={Maximize2} label="Grow by 1 stitch" onClick={closeSelectionMoreAnd(growSelection)} />
+          <SelectionMenuItem icon={Minimize2} label="Shrink by 1 stitch" onClick={closeSelectionMoreAnd(shrinkSelection)} />
+          <SelectionMenuItem icon={Frame} label="Keep outline only" onClick={closeSelectionMoreAnd(outlineSelection)} />
+          <SelectionMenuItem icon={Square} label="Fill enclosed holes" onClick={closeSelectionMoreAnd(fillHolesInSelection)} />
+          <SelectionMenuItem icon={Sparkles} label="Trim empty stitches" onClick={closeSelectionMoreAnd(trimEmptyFromSelection)} />
+          <SelectionMenuItem icon={BoxSelect} label="Expand to bounding box" onClick={closeSelectionMoreAnd(selectionToBox)} />
+
+          <div className="my-1 h-px bg-line" />
+          <SelectionMenuItem
+            icon={selectionBarVertical ? Rows3 : Columns3}
+            label={selectionBarVertical ? 'Switch to horizontal bar' : 'Switch to vertical bar'}
+            onClick={closeSelectionMoreAnd(toggleSelectionBarLayout)}
+          />
+        </SpringPopover>
+      </div>
       <SelectionAction icon={X} label="Deselect" hint="Esc" showLabel={selectionBarLabels} onClick={clearSelection} />
-      <ToolbarSep vertical={selectionBarVertical} />
-      <SelectionAction
-        icon={selectionBarVertical ? Rows3 : Columns3}
-        label={selectionBarVertical ? 'Horizontal layout' : 'Vertical layout'}
-        hint="switch toolbar orientation"
-        showLabel={selectionBarLabels}
-        onClick={toggleSelectionBarLayout}
-      />
     </div>
   ) : null;
+  if (selectionToolbar) {
+    lastSelectionToolbarRef.current = selectionToolbar;
+  }
+  const renderedSelectionToolbar = selectionToolbar ?? lastSelectionToolbarRef.current;
 
   const contextMenuTitle = contextMenu
     ? rectSel || cellsSel
@@ -4415,26 +4468,6 @@ function EditorPage() {
                 <span className="shrink-0 whitespace-nowrap tabular-nums">
                   {doc.width}×{doc.height}
                 </span>
-                <span aria-hidden="true" className="hidden opacity-45 md:inline">·</span>
-                <span
-                  className="hidden max-w-[120px] truncate md:inline"
-                  title={`Active layer: ${activeLayer.name}`}
-                >
-                  {activeLayer.name}
-                  {activeLayer.locked ? ' (locked)' : ''}
-                  {!activeLayer.visible ? ' (hidden)' : ''}
-                </span>
-                {finishedSize && (
-                  <>
-                    <span aria-hidden="true" className="hidden opacity-45 xl:inline">·</span>
-                    <span
-                      className="hidden shrink-0 whitespace-nowrap tabular-nums text-teal-dark xl:inline"
-                      title="Finished size calculated from your swatch gauge"
-                    >
-                      {formatFinishedSize(finishedSize)}
-                    </span>
-                  </>
-                )}
                 {presence.filter((p) => p.id !== clientIdRef.current).length > 0 && (
                   <>
                     <span aria-hidden="true" className="hidden opacity-45 sm:inline">·</span>
@@ -4486,406 +4519,18 @@ function EditorPage() {
             </div>
           </div>
 
-          {/* Right: primary controls + sidebar toggles */}
+          {/* Right: Export, Details panel toggle & unified Menu dropdown */}
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-            {/* Quick transition to Garment Studio */}
             <button
               type="button"
-              onClick={openOrReturnGarment}
-              className="hidden h-9 shrink-0 touch-manipulation items-center gap-1.5 rounded-xl border border-line-strong bg-cream px-2.5 text-[12px] font-semibold text-ink transition active:scale-95 hover:border-teal/50 hover:bg-white sm:inline-flex cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 whitespace-nowrap"
-              title={returnTo ? 'Return to Garment Studio (⌘⇧G)' : 'Open in Garment Studio (⌘⇧G)'}
-              aria-label={returnTo ? 'Return to Garment Studio' : 'Open in Garment Studio'}
+              onClick={() => setShowPanel((v) => !v)}
+              className={cn('hidden icon-btn qtip touch-manipulation sm:inline-flex', showPanel && 'bg-ink/8 text-ink')}
+              data-tip={showPanel ? 'Hide details panel · \\' : 'Show details panel · \\'}
+              aria-label="Toggle details panel"
+              aria-pressed={showPanel}
             >
-              <Shirt className="h-3.5 w-3.5 text-teal" />
-              <span className="hidden lg:inline">{returnTo ? 'Garment' : 'Garment Studio'}</span>
+              <PanelRight className="h-4 w-4" />
             </button>
-
-            {/* Arrange menu — whole-chart transforms */}
-            <div className="relative hidden sm:block">
-              <button
-                type="button"
-                onClick={() => {
-                  setArrangeOpen((v) => !v);
-                  setExportOpen(false);
-                  setViewOpen(false);
-                  setMoreOpen(false);
-                  setStudioMoreOpen(false);
-                }}
-                className={cn(
-                  'inline-flex h-9 shrink-0 items-center gap-1 rounded-xl border border-line-strong bg-cream px-2.5 text-[12px] font-semibold whitespace-nowrap transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40',
-                  arrangeOpen ? 'border-ink bg-ink text-cream' : 'text-ink hover:border-ink/35 hover:bg-white',
-                )}
-                aria-haspopup="menu"
-                aria-expanded={arrangeOpen}
-                aria-label="Arrange whole chart"
-                title="Arrange — mirror, rotate, resize, or import"
-              >
-                <FlipHorizontal2 className="h-3.5 w-3.5" />
-                <span className="hidden md:inline">Arrange</span>
-                <ChevronDown className={cn('hidden h-3.5 w-3.5 opacity-70 transition-transform duration-200 md:inline', arrangeOpen && 'rotate-180')} />
-              </button>
-              <SpringPopover
-                open={arrangeOpen}
-                onClose={() => setArrangeOpen(false)}
-                placement="down"
-                role="menu"
-                aria-label="Arrange whole chart"
-                className="fixed inset-x-2 top-16 mt-0 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:max-h-none sm:w-64"
-              >
-                    <div className="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Whole chart</div>
-                    <ArrangeItem
-                      icon={FlipHorizontal2}
-                      label="Mirror horizontally"
-                      onClick={() => {
-                        setArrangeOpen(false);
-                        applyOpsAndSave([{ type: 'flip', axis: 'horizontal' }], 'Mirror horizontal');
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={FlipVertical2}
-                      label="Mirror vertically"
-                      onClick={() => {
-                        setArrangeOpen(false);
-                        applyOpsAndSave([{ type: 'flip', axis: 'vertical' }], 'Mirror vertical');
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={RotateCcw}
-                      label="Rotate left"
-                      onClick={() => {
-                        setArrangeOpen(false);
-                        setSelection(null);
-                        applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'ccw', allLayers: true }], 'Rotate left');
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={RotateCw}
-                      label="Rotate right"
-                      onClick={() => {
-                        setArrangeOpen(false);
-                        setSelection(null);
-                        applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'cw', allLayers: true }], 'Rotate right');
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={Move}
-                      label="Move whole chart…"
-                      onClick={() => {
-                        setArrangeOpen(false);
-                        setShiftOpen(true);
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={ScanSearch}
-                      label="Find repeating pattern…"
-                      onClick={() => {
-                        setArrangeOpen(false);
-                        openRepeatDetector();
-                      }}
-                    />
-                    <div className="my-1 h-px bg-line" />
-                    <ArrangeItem
-                      icon={Scaling}
-                      label="Rows, columns & canvas size…"
-                      onClick={() => {
-                        setArrangeOpen(false);
-                        setResizeOpen(true);
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={ImageIcon}
-                      label="Import from image…"
-                      onClick={() => {
-                        setArrangeOpen(false);
-                        setImportError(null);
-                        setImportPending(false);
-                        setImportOpen(true);
-                      }}
-                    />
-                    <div className="px-3 pt-1.5 pb-1 text-[10.5px] leading-relaxed text-ink-soft">
-                      Rotation is anchored top-left and cell moves clip at the canvas edge — use Rows, columns &amp; canvas size… to make room.
-                    </div>
-                  </SpringPopover>
-            </div>
-
-            {/* Desktop secondary tools (progressive disclosure) */}
-            <div className="hidden items-center gap-1 sm:flex">
-              <button
-                type="button"
-                onClick={openRepeatDetector}
-                className="icon-btn qtip touch-manipulation"
-                data-tip="Find repeating pattern on active layer"
-                aria-label="Find repeating pattern"
-              >
-                <ScanSearch className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={toggleToolLabels}
-                className={cn('icon-btn qtip touch-manipulation', showToolLabels && 'bg-ink/8 text-ink')}
-                data-tip={showToolLabels ? 'Hide tool labels sidebar' : 'Show tool labels sidebar'}
-                aria-label="Toggle tool labels sidebar"
-                aria-pressed={showToolLabels}
-              >
-                <PanelLeft className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowPanel((v) => !v)}
-                className={cn('icon-btn qtip touch-manipulation', showPanel && 'bg-ink/8 text-ink')}
-                data-tip={showPanel ? 'Hide details panel · \\' : 'Show details panel · \\'}
-                aria-label="Toggle details panel"
-                aria-pressed={showPanel}
-              >
-                <PanelRight className="h-4 w-4" />
-              </button>
-            </div>
-
-            {/* Mobile overflow menu exposing hidden studio actions */}
-            <div className="relative sm:hidden">
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreOpen((v) => !v);
-                  setViewOpen(false);
-                  setArrangeOpen(false);
-                  setExportOpen(false);
-                }}
-                className={cn('icon-btn', moreOpen && 'bg-ink text-cream hover:bg-ink hover:text-cream')}
-                aria-haspopup="menu"
-                aria-expanded={moreOpen}
-                aria-label="More actions"
-              >
-                <MoreHorizontal className="h-4 w-4" />
-              </button>
-              <SpringPopover
-                open={moreOpen}
-                onClose={() => setMoreOpen(false)}
-                placement="down"
-                role="menu"
-                aria-label="More actions"
-                className="fixed inset-x-2 top-16 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop"
-              >
-                    <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Studio</div>
-                    <ArrangeItem
-                      icon={Search}
-                      label="Quick actions & switch chart…"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setCommandOpen(true);
-                      }}
-                    />
-                    <Link
-                      to="/make/$chartId"
-                      params={{ chartId: doc.id }}
-                      onClick={() => setMoreOpen(false)}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-semibold text-ink transition hover:bg-paper"
-                    >
-                      <Hand className="h-4 w-4 shrink-0 text-teal" strokeWidth={2.1} />
-                      Make mode (row by row)
-                    </Link>
-                    <ArrangeItem
-                      icon={Plus}
-                      label="New chart"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setNewChartOpen(true);
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={FileText}
-                      label="Written instructions"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setInstructionsOpen(true);
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={ListChecks}
-                      label="Pattern check"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setCheckOpen(true);
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={ScanSearch}
-                      label="Find repeating pattern…"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        openRepeatDetector();
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={Shirt}
-                      label="Knit preview"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setKnitOpen(true);
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={History}
-                      label={`Version history (v${doc.version})`}
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setHistoryOpen(true);
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={PanelRight}
-                      label={showPanel ? 'Hide details panel' : 'Show details panel'}
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setShowPanel((v) => !v);
-                      }}
-                    />
-                    <div className="my-1 h-px bg-line" />
-                    <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Whole chart</div>
-                    <ArrangeItem
-                      icon={FlipHorizontal2}
-                      label="Mirror horizontally"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        applyOpsAndSave([{ type: 'flip', axis: 'horizontal' }], 'Mirror horizontal');
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={FlipVertical2}
-                      label="Mirror vertically"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        applyOpsAndSave([{ type: 'flip', axis: 'vertical' }], 'Mirror vertical');
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={RotateCcw}
-                      label="Rotate left"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setSelection(null);
-                        applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'ccw', allLayers: true }], 'Rotate left');
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={RotateCw}
-                      label="Rotate right"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setSelection(null);
-                        applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'cw', allLayers: true }], 'Rotate right');
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={Move}
-                      label="Move whole chart…"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setShiftOpen(true);
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={Scaling}
-                      label="Rows, columns & canvas size…"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setResizeOpen(true);
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={ImageIcon}
-                      label="Import from image…"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setImportError(null);
-                        setImportPending(false);
-                        setImportOpen(true);
-                      }}
-                    />
-                    <div className="my-1 h-px bg-line" />
-                    <ArrangeItem
-                      icon={Keyboard}
-                      label="Keyboard shortcuts"
-                      onClick={() => {
-                        setMoreOpen(false);
-                        setHelpOpen(true);
-                      }}
-                    />
-                    <div className="my-1 h-px bg-line" />
-                    <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Canvas</div>
-                    <ArrangeItem
-                      icon={Grid3x3}
-                      label={viewOptions.showGrid ? 'Hide grid lines' : 'Show grid lines'}
-                      onClick={() => {
-                        updateViewOptions({ showGrid: !viewOptions.showGrid });
-                        setMoreOpen(false);
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={FlipHorizontal2}
-                      label={symmetry.horizontal ? 'Mirror draw L↔R: On' : 'Mirror draw L↔R: Off'}
-                      onClick={() => {
-                        setSymmetry((s) => ({ ...s, horizontal: !s.horizontal }));
-                        setMoreOpen(false);
-                      }}
-                    />
-                    <ArrangeItem
-                      icon={FlipVertical2}
-                      label={symmetry.vertical ? 'Mirror draw T↕B: On' : 'Mirror draw T↕B: Off'}
-                      onClick={() => {
-                        setSymmetry((s) => ({ ...s, vertical: !s.vertical }));
-                        setMoreOpen(false);
-                      }}
-                    />
-                    <div className="grid grid-cols-3 gap-1 px-1.5 pt-1 pb-0.5">
-                      <button
-                        type="button"
-                        onClick={() => zoom(-1)}
-                        className="btn btn-outline h-8 px-2 py-0 text-xs"
-                        aria-label="Zoom out"
-                      >
-                        <ZoomOut className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          fitToScreen();
-                          setMoreOpen(false);
-                        }}
-                        className="btn btn-outline h-8 px-2 py-0 text-xs tabular-nums"
-                        aria-label="Fit to screen"
-                      >
-                        {Math.round((cellSize / 28) * 100)}%
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => zoom(1)}
-                        className="btn btn-outline h-8 px-2 py-0 text-xs"
-                        aria-label="Zoom in"
-                      >
-                        <ZoomIn className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                    <div className="my-1 h-px bg-line" />
-                    <Link
-                      to="/features"
-                      onClick={() => setMoreOpen(false)}
-                      className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-medium text-teal-dark transition hover:bg-teal-soft/70"
-                    >
-                      <BookOpen className="h-4 w-4 shrink-0" /> Feature guide
-                    </Link>
-              </SpringPopover>
-            </div>
-
-            <Link
-              to="/make/$chartId"
-              params={{ chartId: doc.id }}
-              className="btn btn-outline hidden h-9 shrink-0 px-3 py-0 text-[12px] md:inline-flex"
-              title="Open make mode — follow the chart row by row"
-            >
-              <Hand className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">Make</span>
-            </Link>
 
             <div className="relative">
               <button
@@ -5049,6 +4694,298 @@ function EditorPage() {
                 </div>
               </SpringPopover>
             </div>
+
+            {/* Unified collapsible Menu dropdown (mobile + desktop) */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen((v) => !v);
+                  setViewOpen(false);
+                  setExportOpen(false);
+                }}
+                className={cn(
+                  'inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-[12.5px] font-semibold transition whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40',
+                  moreOpen
+                    ? 'border-ink bg-ink text-cream'
+                    : 'border-line-strong bg-white text-ink hover:border-ink/40 hover:bg-paper',
+                )}
+                aria-haspopup="menu"
+                aria-expanded={moreOpen}
+                aria-label={moreOpen ? 'Close menu' : 'Open menu'}
+                aria-controls="editor-header-menu"
+              >
+                {moreOpen ? <X className="h-4 w-4 shrink-0" /> : <Menu className="h-4 w-4 shrink-0" />}
+                <span className="hidden sm:inline">Menu</span>
+                <ChevronDown
+                  className={cn(
+                    'hidden h-3.5 w-3.5 opacity-70 transition-transform duration-200 sm:inline',
+                    moreOpen && 'rotate-180',
+                  )}
+                />
+              </button>
+              <SpringPopover
+                open={moreOpen}
+                onClose={() => setMoreOpen(false)}
+                placement="down"
+                role="menu"
+                aria-label="Chart editor menu"
+                className="fixed inset-x-2 top-16 z-40 max-h-[calc(100dvh-80px)] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop sm:absolute sm:inset-x-auto sm:top-full sm:right-0 sm:mt-2 sm:w-72"
+              >
+                <div id="editor-header-menu">
+                  <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Workspace</div>
+                  <ArrangeItem
+                    icon={Shirt}
+                    label={returnTo ? 'Return to Garment Studio' : 'Open in Garment Studio'}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      openOrReturnGarment();
+                    }}
+                  />
+                  <Link
+                    to="/make/$chartId"
+                    params={{ chartId: doc.id }}
+                    onClick={() => setMoreOpen(false)}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-semibold text-ink transition hover:bg-paper"
+                  >
+                    <Hand className="h-4 w-4 shrink-0 text-teal" strokeWidth={2.1} />
+                    Make mode (row by row)
+                  </Link>
+                  <ArrangeItem
+                    icon={Search}
+                    label="Quick actions & switch chart…"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setCommandOpen(true);
+                    }}
+                  />
+                  <ArrangeItem
+                    icon={Plus}
+                    label="New chart"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setNewChartOpen(true);
+                    }}
+                  />
+                  <ArrangeItem
+                    icon={PanelLeft}
+                    label={showToolLabels ? 'Hide tool labels sidebar' : 'Show tool labels sidebar'}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      toggleToolLabels();
+                    }}
+                  />
+                  <ArrangeItem
+                    icon={PanelRight}
+                    label={showPanel ? 'Hide details panel' : 'Show details panel'}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setShowPanel((v) => !v);
+                    }}
+                  />
+
+                  <div className="my-1 h-px bg-line" />
+                  <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Inspect &amp; history</div>
+                  <ArrangeItem
+                    icon={FileText}
+                    label="Written instructions"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setInstructionsOpen(true);
+                    }}
+                  />
+                  <ArrangeItem
+                    icon={ListChecks}
+                    label="Pattern check"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setCheckOpen(true);
+                    }}
+                  />
+                  <ArrangeItem
+                    icon={ScanSearch}
+                    label="Find repeating pattern…"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      openRepeatDetector();
+                    }}
+                  />
+                  <ArrangeItem
+                    icon={Shirt}
+                    label="Knit preview mockup"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setKnitOpen(true);
+                    }}
+                  />
+                  <ArrangeItem
+                    icon={GitBranch}
+                    label="Review draft branches"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setDraftsOpen(true);
+                    }}
+                  />
+                  <ArrangeItem
+                    icon={History}
+                    label={`Version history (v${doc.version})`}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setHistoryOpen(true);
+                    }}
+                  />
+
+                  <div className="my-1 h-px bg-line" />
+                  <button
+                    type="button"
+                    onClick={() => setArrangeOpen((v) => !v)}
+                    aria-expanded={arrangeOpen}
+                    className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-[12px] font-semibold text-ink-soft transition hover:bg-paper hover:text-ink cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <FlipHorizontal2 className="h-3.5 w-3.5 shrink-0" />
+                      Whole chart transforms
+                    </span>
+                    <ChevronDown className={cn('h-3.5 w-3.5 transition-transform duration-200', arrangeOpen && 'rotate-180')} />
+                  </button>
+                  <SmoothCollapse open={arrangeOpen}>
+                    <div className="space-y-0.5 pt-0.5 pb-1">
+                      <ArrangeItem
+                        icon={FlipHorizontal2}
+                        label="Mirror horizontally"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          applyOpsAndSave([{ type: 'flip', axis: 'horizontal' }], 'Mirror horizontal');
+                        }}
+                      />
+                      <ArrangeItem
+                        icon={FlipVertical2}
+                        label="Mirror vertically"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          applyOpsAndSave([{ type: 'flip', axis: 'vertical' }], 'Mirror vertical');
+                        }}
+                      />
+                      <ArrangeItem
+                        icon={RotateCcw}
+                        label="Rotate left"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          setSelection(null);
+                          applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'ccw', allLayers: true }], 'Rotate left');
+                        }}
+                      />
+                      <ArrangeItem
+                        icon={RotateCw}
+                        label="Rotate right"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          setSelection(null);
+                          applyOpsAndSave([{ type: 'rotateRegion', row1: 1, col1: 1, row2: doc.height, col2: doc.width, direction: 'cw', allLayers: true }], 'Rotate right');
+                        }}
+                      />
+                      <ArrangeItem
+                        icon={Move}
+                        label="Move whole chart…"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          setShiftOpen(true);
+                        }}
+                      />
+                      <ArrangeItem
+                        icon={Scaling}
+                        label="Rows, columns & canvas size…"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          setResizeOpen(true);
+                        }}
+                      />
+                      <ArrangeItem
+                        icon={ImageIcon}
+                        label="Import from image…"
+                        onClick={() => {
+                          setMoreOpen(false);
+                          setImportError(null);
+                          setImportPending(false);
+                          setImportOpen(true);
+                        }}
+                      />
+                    </div>
+                  </SmoothCollapse>
+
+                  <div className="my-1 h-px bg-line" />
+                  <div className="px-2.5 pt-1 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Canvas &amp; help</div>
+                  <ArrangeItem
+                    icon={Grid3x3}
+                    label={viewOptions.showGrid ? 'Hide grid lines' : 'Show grid lines'}
+                    onClick={() => {
+                      updateViewOptions({ showGrid: !viewOptions.showGrid });
+                      setMoreOpen(false);
+                    }}
+                  />
+                  <ArrangeItem
+                    icon={FlipHorizontal2}
+                    label={symmetry.horizontal ? 'Mirror draw L↔R: On' : 'Mirror draw L↔R: Off'}
+                    onClick={() => {
+                      setSymmetry((s) => ({ ...s, horizontal: !s.horizontal }));
+                      setMoreOpen(false);
+                    }}
+                  />
+                  <ArrangeItem
+                    icon={FlipVertical2}
+                    label={symmetry.vertical ? 'Mirror draw T↕B: On' : 'Mirror draw T↕B: Off'}
+                    onClick={() => {
+                      setSymmetry((s) => ({ ...s, vertical: !s.vertical }));
+                      setMoreOpen(false);
+                    }}
+                  />
+                  <div className="grid grid-cols-3 gap-1 px-1.5 pt-1 pb-1 sm:hidden">
+                    <button
+                      type="button"
+                      onClick={() => zoom(-1)}
+                      className="btn btn-outline h-8 px-2 py-0 text-xs"
+                      aria-label="Zoom out"
+                    >
+                      <ZoomOut className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        fitToScreen();
+                        setMoreOpen(false);
+                      }}
+                      className="btn btn-outline h-8 px-2 py-0 text-xs tabular-nums"
+                      aria-label="Fit to screen"
+                    >
+                      {Math.round((cellSize / 28) * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => zoom(1)}
+                      className="btn btn-outline h-8 px-2 py-0 text-xs"
+                      aria-label="Zoom in"
+                    >
+                      <ZoomIn className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <ArrangeItem
+                    icon={Keyboard}
+                    label="Keyboard shortcuts (?)"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      setHelpOpen(true);
+                    }}
+                  />
+                  <Link
+                    to="/features"
+                    onClick={() => setMoreOpen(false)}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] font-medium text-teal-dark transition hover:bg-teal-soft/70"
+                  >
+                    <BookOpen className="h-4 w-4 shrink-0" /> Feature guide
+                  </Link>
+                </div>
+              </SpringPopover>
+            </div>
           </div>
         </div>
       </header>
@@ -5184,15 +5121,19 @@ function EditorPage() {
             </div>
           )}
 
-          {selectionToolbar && (
+          {(selectionBarMounted || selectionToolbar) && renderedSelectionToolbar && (
             <div
+              aria-hidden={!selection}
               className={cn(
-                'pointer-events-none flex shrink-0 items-start px-3',
-                selectionBarPinned ? 'pt-0' : 'pt-3',
+                'pointer-events-none flex shrink-0 items-start px-3 transition-[transform,opacity] will-change-[transform,opacity] motion-reduce:transition-none',
+                selectionBarPinned ? 'origin-top pt-0' : 'origin-top pt-3',
                 selectionBarVertical ? 'justify-end' : 'justify-center',
+                selectionBarShown && selection
+                  ? 'translate-y-0 scale-100 opacity-100 duration-[300ms] ease-[cubic-bezier(0.22,1.38,0.36,1)]'
+                  : '-translate-y-2 scale-[0.95] opacity-0 duration-[185ms] ease-[cubic-bezier(0.4,0,1,1)] [&_*]:!pointer-events-none',
               )}
             >
-              {selectionToolbar}
+              {renderedSelectionToolbar}
             </div>
           )}
 
@@ -5953,9 +5894,6 @@ function EditorPage() {
               <span className="font-semibold text-teal-dark tabular-nums">{formatFinishedSize(finishedSize)}</span>
             </>
           )}
-          <span className="hidden tabular-nums xl:inline">{stats.totalStitches} sts</span>
-          <span className="hidden text-ink-soft/40 xl:inline">·</span>
-          <span className="hidden tabular-nums md:inline">v{doc.version}</span>
           <span className="hidden h-4 w-px bg-line sm:inline-block" aria-hidden="true" />
           {/* View menu */}
           <EditorViewMenu
@@ -5966,7 +5904,6 @@ function EditorPage() {
                 setArrangeOpen(false);
                 setExportOpen(false);
                 setMoreOpen(false);
-                setStudioMoreOpen(false);
               }
             }}
             options={viewOptions}
@@ -6012,106 +5949,6 @@ function EditorPage() {
               <ZoomIn className="h-3.5 w-3.5" />
             </button>
           </div>
-          {/* More tools menu (opens upward above footer) */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setStudioMoreOpen((v) => !v);
-                setArrangeOpen(false);
-                setViewOpen(false);
-                setExportOpen(false);
-              }}
-              className={cn(
-                'inline-flex h-7 w-7 items-center justify-center rounded-lg border transition cursor-pointer',
-                studioMoreOpen
-                  ? 'border-ink bg-ink text-cream'
-                  : 'border-line-strong bg-white text-ink-soft hover:border-ink/35 hover:text-ink',
-              )}
-              aria-haspopup="menu"
-              aria-expanded={studioMoreOpen}
-              aria-label="More studio tools"
-              title="More tools (instructions, check, history, drafts, preview)"
-            >
-              <MoreHorizontal className="h-3.5 w-3.5" />
-            </button>
-            <SpringPopover
-              open={studioMoreOpen}
-              onClose={() => setStudioMoreOpen(false)}
-              placement="up"
-              role="menu"
-              className="absolute right-0 bottom-full mb-2 w-64 rounded-2xl border border-line bg-cream p-1.5 shadow-pop"
-            >
-                  <div className="px-2.5 pt-1.5 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">Inspect &amp; history</div>
-                  <ArrangeItem
-                    icon={FileText}
-                    label="Written instructions"
-                    onClick={() => {
-                      setStudioMoreOpen(false);
-                      setInstructionsOpen(true);
-                    }}
-                  />
-                  <ArrangeItem
-                    icon={ListChecks}
-                    label="Pattern check"
-                    onClick={() => {
-                      setStudioMoreOpen(false);
-                      setCheckOpen(true);
-                    }}
-                  />
-                  <ArrangeItem
-                    icon={ScanSearch}
-                    label="Find repeating pattern…"
-                    onClick={() => {
-                      setStudioMoreOpen(false);
-                      openRepeatDetector();
-                    }}
-                  />
-                  <ArrangeItem
-                    icon={Shirt}
-                    label="Knit preview mockup"
-                    onClick={() => {
-                      setStudioMoreOpen(false);
-                      setKnitOpen(true);
-                    }}
-                  />
-                  <div className="my-1 h-px bg-line" />
-                  <ArrangeItem
-                    icon={GitBranch}
-                    label="Review draft branches"
-                    onClick={() => {
-                      setStudioMoreOpen(false);
-                      setDraftsOpen(true);
-                    }}
-                  />
-                  <ArrangeItem
-                    icon={History}
-                    label={`Version history (v${doc.version})`}
-                    onClick={() => {
-                      setStudioMoreOpen(false);
-                      setHistoryOpen(true);
-                    }}
-                  />
-                  <div className="my-1 h-px bg-line" />
-                  <ArrangeItem
-                    icon={Keyboard}
-                    label="Keyboard shortcuts (?)"
-                    onClick={() => {
-                      setStudioMoreOpen(false);
-                      setHelpOpen(true);
-                    }}
-                  />
-            </SpringPopover>
-          </div>
-          <button
-            type="button"
-            onClick={() => setHelpOpen(true)}
-            title="Keyboard shortcuts (?)"
-            aria-label="Keyboard shortcuts"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-ink-soft transition hover:bg-paper hover:text-ink cursor-pointer"
-          >
-            <Keyboard className="h-3.5 w-3.5" />
-          </button>
         </span>
       </footer>
       )}
@@ -6749,6 +6586,8 @@ function SelectionAction({
   danger,
   active,
   showLabel,
+  ariaHasPopup,
+  ariaExpanded,
 }: {
   icon: typeof Copy;
   label: string;
@@ -6758,6 +6597,8 @@ function SelectionAction({
   danger?: boolean;
   active?: boolean;
   showLabel?: boolean;
+  ariaHasPopup?: 'menu';
+  ariaExpanded?: boolean;
 }) {
   return (
     <button
@@ -6767,7 +6608,9 @@ function SelectionAction({
       data-tip={showLabel ? undefined : hint ? `${label} · ${hint}` : label}
       title={showLabel ? (hint ? `${label} · ${hint}` : label) : undefined}
       aria-label={label}
-      aria-pressed={active}
+      aria-pressed={ariaHasPopup ? undefined : active}
+      aria-haspopup={ariaHasPopup}
+      aria-expanded={ariaExpanded}
       className={cn(
         showLabel
           ? 'inline-flex h-8 shrink-0 items-center justify-start gap-1.5 rounded-lg px-2 text-[11.5px] font-semibold whitespace-nowrap transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal/40 disabled:opacity-35 disabled:cursor-not-allowed'
@@ -6806,6 +6649,41 @@ function ArrangeItem({ icon: Icon, label, onClick }: { icon: typeof Copy; label:
     >
       <Icon className="h-4 w-4 shrink-0 text-ink-soft" strokeWidth={2.1} />
       {label}
+    </button>
+  );
+}
+
+function SelectionMenuItem({
+  icon: Icon,
+  label,
+  hint,
+  disabled,
+  active,
+  onClick,
+}: {
+  icon: typeof Copy;
+  label: string;
+  hint?: string;
+  disabled?: boolean;
+  active?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      disabled={disabled}
+      onClick={onClick}
+      className={cn(
+        'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-[12.5px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer',
+        active ? 'bg-teal-soft/80 text-teal-dark hover:bg-teal-soft' : 'text-ink hover:bg-paper',
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-2.5">
+        <Icon className={cn('h-3.5 w-3.5 shrink-0', active ? 'text-teal-dark' : 'text-ink-soft')} strokeWidth={2.1} />
+        <span className="truncate">{label}</span>
+      </span>
+      {hint && <span className="shrink-0 font-mono text-[10.5px] font-medium text-ink-soft">{hint}</span>}
     </button>
   );
 }

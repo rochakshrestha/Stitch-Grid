@@ -5,7 +5,7 @@ interface SpringPopoverProps {
   open: boolean;
   onClose: () => void;
   /** Direction the popover opens relative to its trigger. */
-  placement?: 'up' | 'down';
+  placement?: 'up' | 'down' | 'left' | 'right';
   /** Extra classes for the floating panel container (positioning, width, border, bg, padding). */
   className?: string;
   /** Optional inline positioning styles for fixed-coordinate popovers. */
@@ -61,14 +61,30 @@ export function SpringPopover({
 
   if (!mounted) return null;
 
-  const closedTransform = placement === 'up' ? 'translate-y-2 scale-[0.94]' : '-translate-y-2 scale-[0.94]';
+  const originCls =
+    placement === 'up'
+      ? 'origin-bottom-right'
+      : placement === 'left'
+        ? 'origin-top-right'
+        : placement === 'right'
+          ? 'origin-top-left'
+          : 'origin-top-right';
+
+  const closedTransform =
+    placement === 'up'
+      ? 'translate-y-2 scale-[0.93]'
+      : placement === 'left'
+        ? 'translate-x-2 scale-[0.93]'
+        : placement === 'right'
+          ? '-translate-x-2 scale-[0.93]'
+          : '-translate-y-2 scale-[0.93]';
 
   return (
     <>
       <div
         className={cn(
           'fixed inset-0 z-30 transition-opacity motion-reduce:transition-none',
-          shown ? 'opacity-100 duration-200 ease-out' : 'pointer-events-none opacity-0 duration-150 ease-in',
+          shown ? 'opacity-100 duration-200 ease-out' : 'pointer-events-none opacity-0 duration-160 ease-in',
         )}
         onClick={onClose}
         aria-hidden="true"
@@ -80,10 +96,10 @@ export function SpringPopover({
         data-state={shown ? 'open' : 'closed'}
         className={cn(
           'spring-popover z-40 transition-[transform,opacity] will-change-[transform,opacity] motion-reduce:transition-none',
-          placement === 'up' ? 'origin-bottom-right' : 'origin-top-right',
+          originCls,
           shown
-            ? 'translate-y-0 scale-100 opacity-100 duration-[280ms] ease-[cubic-bezier(0.34,1.56,0.64,1)]'
-            : cn('pointer-events-none opacity-0 duration-[180ms] ease-[cubic-bezier(0.4,0,1,1)]', closedTransform),
+            ? 'translate-x-0 translate-y-0 scale-100 opacity-100 duration-[300ms] ease-[cubic-bezier(0.22,1.38,0.36,1)]'
+            : cn('pointer-events-none opacity-0 duration-[185ms] ease-[cubic-bezier(0.4,0,1,1)]', closedTransform),
           className,
         )}
       >

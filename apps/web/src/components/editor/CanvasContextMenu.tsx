@@ -141,7 +141,7 @@ export function CanvasContextMenu({
           onCloseAutoFocus={(event) => event.preventDefault()}
           onKeyDown={handleMenuKeyDown}
           onContextMenu={(event) => event.preventDefault()}
-          className="animate-pop z-[71] max-h-[calc(100dvh-20px)] w-[248px] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop outline-none"
+          className="context-menu-popover z-[71] max-h-[calc(100dvh-20px)] w-[248px] overflow-y-auto rounded-2xl border border-line bg-cream p-1.5 shadow-pop outline-none"
         >
           {(title || subtitle) && (
             <div className="mb-1 flex items-center justify-between gap-2 border-b border-line/80 px-2.5 pt-1 pb-2">
