@@ -10,7 +10,7 @@ export interface RectSelection {
   col2: number;
 }
 
-export type CellsSelectionMode = 'color' | 'similar' | 'connected' | 'pattern' | 'combined' | 'lasso' | 'brush' | 'inverted';
+export type CellsSelectionMode = 'color' | 'similar' | 'connected' | 'pattern' | 'combined' | 'lasso' | 'brush' | 'inverted' | 'outline';
 
 /** Pixel-set selection: cells matched by color, similarity, connected area or repeated pattern. */
 export interface CellsSelection {
@@ -325,6 +325,47 @@ export function shrinkSelectionCells(sel: Selection, docWidth: number, docHeight
   };
 }
 
+/**
+ * Keep only the 1-stitch perimeter/outline of a selection (cells touching an
+ * unselected cell or the chart edge in 4 directions).
+ */
+export function selectionOutlineCells(sel: Selection, docWidth: number, docHeight: number): Selection | null {
+  const keys = selectionToCellKeys(sel);
+  const set = new Set<string>();
+  for (const k of keys) {
+    const [r, c] = parseKey(k);
+    if (r >= 1 && r <= docHeight && c >= 1 && c <= docWidth) set.add(k);
+  }
+  if (set.size === 0) return null;
+  const outline: string[] = [];
+  for (const k of set) {
+    const [r, c] = parseKey(k);
+    if (
+      r === 1 ||
+      r === docHeight ||
+      c === 1 ||
+      c === docWidth ||
+      !set.has(keyOf(r - 1, c)) ||
+      !set.has(keyOf(r + 1, c)) ||
+      !set.has(keyOf(r, c - 1)) ||
+      !set.has(keyOf(r, c + 1))
+    ) {
+      outline.push(k);
+    }
+  }
+  if (outline.length === 0) return null;
+  const exact = rectIfExactBox(outline);
+  if (exact) return exact;
+  return {
+    kind: 'cells',
+    cells: outline,
+    mode: 'outline',
+    colorId: isCellsSelection(sel) ? sel.colorId : undefined,
+    colorIds: isCellsSelection(sel) ? sel.colorIds : undefined,
+    label: 'Selection outline',
+  };
+}
+
 /** Fill enclosed holes inside an irregular selection (flood-fills outside its bounding box). */
 export function fillSelectionHoles(sel: Selection, docWidth: number, docHeight: number): Selection {
   const b = selectionBounds(sel);
@@ -407,6 +448,41 @@ export function nonEmptyCellsSelection(
     cells: out,
     mode: sel && isCellsSelection(sel) ? sel.mode : 'combined',
     label: sel ? 'Filled stitches' : 'All stitches',
+  };
+}
+
+/**
+ * Keep only empty cells inside the given selection (or across the whole layer
+ * when `sel` is null/omitted). Returns null when no empty cells match.
+ */
+export function emptyCellsSelection(
+  cells: number[][],
+  docWidth: number,
+  docHeight: number,
+  sel?: Selection | null,
+): CellsSelection | null {
+  const keys = sel ? selectionToCellKeys(sel) : null;
+  const out: string[] = [];
+  if (keys) {
+    for (const k of keys) {
+      const [r, c] = parseKey(k);
+      if (r < 1 || r > docHeight || c < 1 || c > docWidth) continue;
+      if ((cells[r - 1]?.[c - 1] ?? -1) < 0) out.push(k);
+    }
+  } else {
+    for (let r = 1; r <= docHeight; r++) {
+      const row = cells[r - 1];
+      for (let c = 1; c <= docWidth; c++) {
+        if ((row?.[c - 1] ?? -1) < 0) out.push(keyOf(r, c));
+      }
+    }
+  }
+  if (out.length === 0) return null;
+  return {
+    kind: 'cells',
+    cells: out,
+    mode: 'combined',
+    label: sel ? 'Empty in selection' : 'All empty cells',
   };
 }
 

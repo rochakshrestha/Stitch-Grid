@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Link } from '@tanstack/react-router';
 import {
   AlertTriangle,
@@ -29,8 +29,9 @@ import {
   type ResampledGrid,
 } from '@stitchgrid/core';
 import { Brand } from '@/components/Brand';
-import { Knit3DPreview } from '@/components/three/Knit3DPreview';
 import { cn } from '@/lib/utils';
+
+const Knit3DPreview = lazy(() => import('@/components/three/Knit3DPreview'));
 
 /* ------------------------------------------------------------------ */
 /* Built-in sample artwork: a 24×24 Nordic snowflake motif             */
@@ -328,18 +329,31 @@ function BeanieRoundPreview({
   label?: string;
 }) {
   return (
-    <Knit3DPreview
-      cells={cells}
-      palette={palette}
-      baseColorHex={baseColorHex}
-      shape="beanie"
-      crownRows={crownRows}
-      brimRows={brimRows}
-      rotationDeg={rotationDeg}
-      onRotationChange={onRotationChange}
-      className={className}
-      label={label ?? 'Interactive 3D beanie preview — drag to rotate'}
-    />
+    <Suspense
+      fallback={
+        <div
+          className={cn(
+            'flex h-[300px] w-full max-w-[440px] items-center justify-center rounded-2xl border border-line bg-cream/80 text-xs font-medium text-ink-soft',
+            className,
+          )}
+        >
+          Loading 3D beanie preview…
+        </div>
+      }
+    >
+      <Knit3DPreview
+        cells={cells}
+        palette={palette}
+        baseColorHex={baseColorHex}
+        shape="beanie"
+        crownRows={crownRows}
+        brimRows={brimRows}
+        rotationDeg={rotationDeg}
+        onRotationChange={onRotationChange}
+        className={className}
+        label={label ?? 'Interactive 3D beanie preview — drag to rotate'}
+      />
+    </Suspense>
   );
 }
 

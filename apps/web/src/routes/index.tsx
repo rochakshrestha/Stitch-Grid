@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useMemo, useState, type ComponentType } from
 import { Link, createFileRoute, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
+import { toast as sonnerToast } from 'sonner';
 import {
   ArrowRight,
   Bot,
@@ -25,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { garmentTypeLabel, type CraftId, type GarmentType } from '@stitchgrid/core';
+import { AnimatedDialog } from '@/components/AnimatedDialog';
 import { Brand } from '@/components/Brand';
 import { DevicePairDialog } from '@/components/DevicePairDialog';
 import type { CreateChartMode } from '@/components/CreateChartPanel';
@@ -136,7 +138,7 @@ function HomePage() {
     try {
       await logout();
     } catch (err) {
-      window.alert((err as Error)?.message || 'Sign out failed. Please check your connection and try again.');
+      sonnerToast.error((err as Error)?.message || 'Sign out failed. Please check your connection and try again.');
     } finally {
       setSigningOut(false);
     }
@@ -154,8 +156,12 @@ function HomePage() {
     mutationFn: (garment: GarmentType) => api.createGarment({ garment }),
     onSuccess: (created) => {
       setNewGarmentModalOpen(false);
+      sonnerToast.success(`Created "${created.title}"`);
       void queryClient.invalidateQueries({ queryKey: ['garments'] });
       void navigate({ to: '/garments/$garmentId', params: { garmentId: created.id } });
+    },
+    onError: (err) => {
+      sonnerToast.error((err as Error)?.message || 'Could not create the garment.');
     },
   });
 
@@ -168,15 +174,23 @@ function HomePage() {
       }),
     onSuccess: (created) => {
       setNewProjectModalOpen(false);
+      sonnerToast.success(`Created project "${created.title}"`);
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
       void navigate({ to: '/projects/$projectId', params: { projectId: created.id } });
+    },
+    onError: (err) => {
+      sonnerToast.error((err as Error)?.message || 'Could not create the project.');
     },
   });
 
   const duplicateGarmentMut = useMutation({
     mutationFn: (id: string) => api.duplicateGarment(id),
-    onSuccess: () => {
+    onSuccess: (copy) => {
+      sonnerToast.success(`Duplicated "${copy.title}"`);
       void queryClient.invalidateQueries({ queryKey: ['garments'] });
+    },
+    onError: (err) => {
+      sonnerToast.error((err as Error)?.message || 'Could not duplicate the garment.');
     },
   });
 
@@ -184,7 +198,11 @@ function HomePage() {
     mutationFn: (input: { id: string; version: number }) => api.deleteGarment(input.id, input.version),
     onSuccess: () => {
       setConfirmDeleteGarmentId(null);
+      sonnerToast.success('Garment deleted.');
       void queryClient.invalidateQueries({ queryKey: ['garments'] });
+    },
+    onError: (err) => {
+      sonnerToast.error((err as Error)?.message || 'Could not delete the garment.');
     },
   });
 
@@ -323,17 +341,16 @@ function HomePage() {
     },
   );
 
-  const newGarmentModal = newGarmentModalOpen && (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/45 p-4 backdrop-blur-xs"
-      role="dialog"
-      aria-modal="true"
+  const newGarmentModal = (
+    <AnimatedDialog
+      open={newGarmentModalOpen}
+      onClose={() => setNewGarmentModalOpen(false)}
+      canClose={!createGarmentMut.isPending}
+      closeOnEscape={false}
+      backdropClassName="bg-ink/45 backdrop-blur-xs"
+      panelClassName="card w-full max-w-md overflow-hidden"
       aria-label="New garment"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) setNewGarmentModalOpen(false);
-      }}
     >
-      <div className="animate-pop card w-full max-w-md overflow-hidden">
         <div className="flex items-center justify-between border-b border-line px-5 py-4">
           <div>
             <h2 className="font-display text-xl font-semibold text-ink">New garment</h2>
@@ -374,8 +391,7 @@ function HomePage() {
             {(createGarmentMut.error as Error)?.message || 'Could not create garment project.'}
           </p>
         )}
-      </div>
-    </div>
+    </AnimatedDialog>
   );
 
   const newProjectDialog = (

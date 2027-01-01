@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useForm } from '@tanstack/react-form';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
+import { toast as sonnerToast } from 'sonner';
 import {
   ArrowRight,
   Check,
@@ -268,9 +269,12 @@ function ImageImportPanel({
         gauge: payload.gauge ?? null,
       });
       queryClient.invalidateQueries({ queryKey: ['charts'] });
+      sonnerToast.success(`Created "${chart.title}"`);
       void navigate({ to: '/charts/$chartId', params: { chartId: chart.id } }).catch(() => {});
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not create the chart.');
+      const msg = err instanceof Error ? err.message : 'Could not create the chart.';
+      setError(msg);
+      sonnerToast.error(msg);
       setPending(false);
     }
   };
@@ -415,9 +419,12 @@ function QrChartPanel({ crafts }: { crafts: CraftDef[] }) {
         lightHex,
       });
       queryClient.invalidateQueries({ queryKey: ['charts'] });
+      sonnerToast.success(`Created QR chart "${chart.title}"`);
       void navigate({ to: '/charts/$chartId', params: { chartId: chart.id } }).catch(() => {});
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Could not create the QR chart.');
+      const msg = err instanceof Error ? err.message : 'Could not create the QR chart.';
+      setSubmitError(msg);
+      sonnerToast.error(msg);
       setPending(false);
     }
   };
@@ -607,9 +614,12 @@ function BlankChartForm({ crafts }: { crafts: CraftDef[] }) {
           height: value.height,
         });
         queryClient.invalidateQueries({ queryKey: ['charts'] });
+        sonnerToast.success(`Created "${chart.title}"`);
         void navigate({ to: '/charts/$chartId', params: { chartId: chart.id } }).catch(() => {});
       } catch (err) {
-        setSubmitError(err instanceof Error ? err.message : 'Could not create the chart.');
+        const msg = err instanceof Error ? err.message : 'Could not create the chart.';
+        setSubmitError(msg);
+        sonnerToast.error(msg);
       }
     },
   });

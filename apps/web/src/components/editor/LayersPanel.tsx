@@ -33,12 +33,14 @@ import {
 } from '@stitchgrid/core';
 import {
   DndContext,
+  DragOverlay,
   KeyboardSensor,
   PointerSensor,
   closestCenter,
   useSensor,
   useSensors,
   type DragEndEvent,
+  type DragStartEvent,
 } from '@dnd-kit/core';
 import {
   SortableContext,
@@ -128,19 +130,34 @@ export function LayersPanel({
   );
   const sortableIds = useMemo(() => display.map((l) => l.id), [display]);
 
+  const [draggingLayerId, setDraggingLayerId] = useState<string | null>(null);
+  const draggingLayer = draggingLayerId ? layers.find((l) => l.id === draggingLayerId) ?? null : null;
+
+  const handleDragStart = (event: DragStartEvent) => {
+    setDraggingLayerId(String(event.active.id));
+  };
+
   const handleDragEnd = (event: DragEndEvent) => {
+    setDraggingLayerId(null);
     const { active, over } = event;
     if (!over || active.id === over.id) return;
     const source = layers.find((l) => l.id === active.id);
     const target = layers.find((l) => l.id === over.id);
     if (!source || !target) return;
-    if ((source.groupId ?? null) !== (target.groupId ?? null)) {
-      onNotify?.('Move layers within their group, or ungroup them before reordering across groups.', 'error');
-      return;
-    }
     const targetIndex = layers.findIndex((l) => l.id === target.id);
     if (targetIndex < 0) return;
-    onOps([{ type: 'layerReorder', id: source.id, toIndex: targetIndex }], `Reorder ${source.name}`);
+
+    const ops: ChartOp[] = [];
+    const targetGroupId = target.groupId ?? null;
+    if ((source.groupId ?? null) !== targetGroupId) {
+      if (targetGroupId) {
+        ops.push({ type: 'layerGroupAssign', id: targetGroupId, layerIds: [source.id] });
+      } else {
+        ops.push({ type: 'layerGroupUnassign', layerIds: [source.id] });
+      }
+    }
+    ops.push({ type: 'layerReorder', id: source.id, toIndex: targetIndex });
+    onOps(ops, `Reorder ${source.name}`);
   };
 
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -585,7 +602,13 @@ export function LayersPanel({
         </div>
       )}
 
-      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+      <DndContext
+        sensors={sensors}
+        collisionDetection={closestCenter}
+        onDragStart={handleDragStart}
+        onDragCancel={() => setDraggingLayerId(null)}
+        onDragEnd={handleDragEnd}
+      >
         <SortableContext items={sortableIds} strategy={verticalListSortingStrategy}>
       <div className="space-y-1">
         {items.map((item) => {
@@ -717,6 +740,22 @@ export function LayersPanel({
         })}
       </div>
         </SortableContext>
+        <DragOverlay dropAnimation={null}>
+          {draggingLayer ? (
+            <div className="flex items-center gap-1.5 rounded-lg border-2 border-teal bg-white px-2 py-1.5 text-xs shadow-pop">
+              <GripVertical className="h-3 w-3 shrink-0 text-teal" />
+              {draggingLayer.visible ? (
+                <Eye className="h-3.5 w-3.5 shrink-0 text-ink-soft" />
+              ) : (
+                <EyeOff className="h-3.5 w-3.5 shrink-0 text-ink-soft/50" />
+              )}
+              <span className="truncate font-semibold text-ink">{draggingLayer.name}</span>
+              <span className="ml-auto shrink-0 text-[10px] font-medium text-ink-soft tabular-nums">
+                {stitchCounts.get(draggingLayer.id) ?? 0}
+              </span>
+            </div>
+          ) : null}
+        </DragOverlay>
       </DndContext>
 
       {layers.length > 1 && (

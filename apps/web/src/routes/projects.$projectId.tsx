@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
+import { useGesture } from '@use-gesture/react';
+import { toast as sonnerToast } from 'sonner';
 import {
   ArrowLeft,
   Check,
@@ -27,7 +29,7 @@ import { api, garmentRenderUrl, projectInstructionsUrl, projectRenderUrl, type G
 import { formatFinishedSize } from '@/lib/gauge';
 import { projectShortcutGroups } from '@/lib/shortcuts';
 import { cn, relativeTime } from '@/lib/utils';
-import { clampProjectZoom, wheelZoomFactor } from '@/lib/zoom';
+import { clampProjectZoom } from '@/lib/zoom';
 
 export const Route = createFileRoute('/projects/$projectId')({
   component: ProjectWorkspacePage,
@@ -244,34 +246,41 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
 
-  // Trackpad pinch / Ctrl(⌘)+scroll zoom, anchored at the pointer.
-  useEffect(() => {
-    const stage = stageRef.current;
-    if (!stage) return;
-    const onWheel = (e: WheelEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
-      e.preventDefault();
-      const canvas = canvasRef.current;
-      const rect = canvas?.getBoundingClientRect();
-      const fx = rect && rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
-      const fy = rect && rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
-      const current = zoomRef.current;
-      const next = clampProjectZoom(current * wheelZoomFactor(e.deltaY, e.deltaMode));
-      if (next === current) return;
-      zoomRef.current = next;
-      setZoom(next);
-      if (!canvas || !rect) return;
-      requestAnimationFrame(() => {
-        const updated = canvasRef.current;
-        if (!updated) return;
-        const nextRect = updated.getBoundingClientRect();
-        stage.scrollLeft += nextRect.left + fx * nextRect.width - e.clientX;
-        stage.scrollTop += nextRect.top + fy * nextRect.height - e.clientY;
-      });
-    };
-    stage.addEventListener('wheel', onWheel, { passive: false });
-    return () => stage.removeEventListener('wheel', onWheel);
-  }, [hasParts]);
+  // Trackpad pinch / Ctrl(⌘)+scroll and two-finger touch pinch zoom, anchored at the pointer.
+  useGesture(
+    {
+      onPinch: ({ offset: [scale], origin, event }) => {
+        event?.preventDefault?.();
+        const stage = stageRef.current;
+        const canvas = canvasRef.current;
+        const next = clampProjectZoom(scale);
+        if (next === zoomRef.current) return;
+        const rect = canvas?.getBoundingClientRect();
+        const fx = rect && rect.width > 0 ? (origin[0] - rect.left) / rect.width : 0.5;
+        const fy = rect && rect.height > 0 ? (origin[1] - rect.top) / rect.height : 0.5;
+        zoomRef.current = next;
+        setZoom(next);
+        if (!stage || !canvas || !rect) return;
+        requestAnimationFrame(() => {
+          const updated = canvasRef.current;
+          if (!updated) return;
+          const nextRect = updated.getBoundingClientRect();
+          stage.scrollLeft += nextRect.left + fx * nextRect.width - origin[0];
+          stage.scrollTop += nextRect.top + fy * nextRect.height - origin[1];
+        });
+      },
+    },
+    {
+      target: stageRef,
+      eventOptions: { passive: false },
+      pinch: {
+        from: () => [zoomRef.current, 0],
+        scaleBounds: { min: 0.25, max: 12 },
+        modifierKey: ['ctrlKey', 'metaKey'],
+        pinchOnWheel: true,
+      },
+    },
+  );
 
   const activePart = orderedParts.find((p) => p.chartId === activeChartId) ?? orderedParts[0] ?? null;
   const fitCanvasWidth =
@@ -338,7 +347,9 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
           queryClient.invalidateQueries({ queryKey: ['projects'] });
           queryClient.invalidateQueries({ queryKey: ['charts'] });
         } catch (err) {
-          setError(err instanceof Error ? err.message : 'Could not save the edit.');
+          const msg = err instanceof Error ? err.message : 'Could not save the edit.';
+          setError(msg);
+          sonnerToast.error(msg);
           queryClient.invalidateQueries({ queryKey: ['project', project.id] });
         } finally {
           setSaving(false);
@@ -803,8 +814,11 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
       versionRef.current = updated.version;
       setProjectCache(updated);
       queryClient.invalidateQueries({ queryKey: ['projects'] });
+      sonnerToast.success(`Renamed part to "${next}"`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not rename the part.');
+      const msg = err instanceof Error ? err.message : 'Could not rename the part.';
+      setError(msg);
+      sonnerToast.error(msg);
       setLabelDraft(activePart.label);
     }
   };
@@ -820,8 +834,11 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
       setChartToAttach('');
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
       void queryClient.invalidateQueries({ queryKey: ['charts'] });
+      sonnerToast.success('Chart attached to project');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not attach the chart.');
+      const msg = err instanceof Error ? err.message : 'Could not attach the chart.';
+      setError(msg);
+      sonnerToast.error(msg);
       void queryClient.invalidateQueries({ queryKey: ['project', project.id] });
     } finally {
       setLinkBusy(false);
@@ -842,8 +859,11 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
       }
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
       void queryClient.invalidateQueries({ queryKey: ['charts'] });
+      sonnerToast.success('Chart detached from project');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not detach the chart.');
+      const msg = err instanceof Error ? err.message : 'Could not detach the chart.';
+      setError(msg);
+      sonnerToast.error(msg);
       void queryClient.invalidateQueries({ queryKey: ['project', project.id] });
     } finally {
       setLinkBusy(false);
@@ -861,8 +881,11 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
       setGarmentToAttach('');
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
       void queryClient.invalidateQueries({ queryKey: ['garments'] });
+      sonnerToast.success('Garment linked to project');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not attach the garment.');
+      const msg = err instanceof Error ? err.message : 'Could not attach the garment.';
+      setError(msg);
+      sonnerToast.error(msg);
       void queryClient.invalidateQueries({ queryKey: ['project', project.id] });
     } finally {
       setLinkBusy(false);
@@ -879,8 +902,11 @@ function ProjectWorkspace({ project }: { project: ProjectView }) {
       setProjectCache(updated);
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
       void queryClient.invalidateQueries({ queryKey: ['garments'] });
+      sonnerToast.success('Garment detached from project');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not detach the garment.');
+      const msg = err instanceof Error ? err.message : 'Could not detach the garment.';
+      setError(msg);
+      sonnerToast.error(msg);
       void queryClient.invalidateQueries({ queryKey: ['project', project.id] });
     } finally {
       setLinkBusy(false);

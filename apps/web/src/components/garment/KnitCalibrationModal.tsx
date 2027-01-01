@@ -18,6 +18,8 @@ import {
   type KnitSampleRecord,
   type KnitShaderParams,
 } from '@stitchgrid/core';
+import { AnimatedDialog } from '@/components/AnimatedDialog';
+import { SmoothCollapse } from '@/components/SmoothCollapse';
 import { api } from '@/lib/api';
 import {
   renderStockinetteGridCanvas,
@@ -210,19 +212,16 @@ export function KnitCalibrationModal({ open, onClose }: KnitCalibrationModalProp
     return Math.round(active.reduce((sum, s) => sum + s.metrics.qualityScore, 0) / active.length);
   }, [samples]);
 
-  if (!open) return null;
-
   const isCalibrated = profile?.mode === 'calibrated';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-[#161e24]/45 backdrop-blur-[2px]" onClick={onClose} />
-      <div
-        className="animate-pop relative flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#e4e7ec] bg-white shadow-[0_24px_64px_rgba(16,24,40,0.22)]"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Stockinette stitch calibration"
-      >
+    <AnimatedDialog
+      open={open}
+      onClose={onClose}
+      backdropClassName="bg-[#161e24]/45 backdrop-blur-[2px]"
+      panelClassName="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#e4e7ec] bg-white shadow-[0_24px_64px_rgba(16,24,40,0.22)]"
+      aria-label="Stockinette stitch calibration"
+    >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-[#e4e7ec] px-5 py-4">
           <div className="min-w-0">
@@ -453,7 +452,7 @@ export function KnitCalibrationModal({ open, onClose }: KnitCalibrationModalProp
               </span>
               {showSliders ? <ChevronUp className="h-4 w-4 text-[#667085]" /> : <ChevronDown className="h-4 w-4 text-[#667085]" />}
             </button>
-            {showSliders && (
+            <SmoothCollapse open={showSliders}>
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
                 {PARAM_LABELS.map(({ key, label, step, hint }) => {
                   const { min, max } = KNIT_PARAM_BOUNDS[key];
@@ -483,7 +482,7 @@ export function KnitCalibrationModal({ open, onClose }: KnitCalibrationModalProp
                   );
                 })}
               </div>
-            )}
+            </SmoothCollapse>
           </div>
 
           {/* API batch ingest hint */}
@@ -497,7 +496,7 @@ export function KnitCalibrationModal({ open, onClose }: KnitCalibrationModalProp
               <span>Batch upload via backend API</span>
               {showApiHint ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
             </button>
-            {showApiHint && (
+            <SmoothCollapse open={showApiHint}>
               <div className="mt-2 space-y-1 rounded-lg border border-[#e4e7ec] bg-[#fafbfc] p-3 text-[11px] text-[#475467]">
                 <p>
                   Send photos directly to <code className="rounded bg-[#eef0f3] px-1 py-0.5 font-mono text-[10.5px]">POST /api/knit-calibration/samples</code> using multipart field <code className="font-mono text-[10.5px]">file</code> or JSON <code className="font-mono text-[10.5px]">&#123; image, label &#125;</code>.
@@ -506,7 +505,7 @@ export function KnitCalibrationModal({ open, onClose }: KnitCalibrationModalProp
                   Reads are served from <code className="font-mono text-[10.5px]">GET /api/knit-calibration</code> and apply globally across the app.
                 </p>
               </div>
-            )}
+            </SmoothCollapse>
           </div>
         </div>
 
@@ -543,7 +542,6 @@ export function KnitCalibrationModal({ open, onClose }: KnitCalibrationModalProp
             )}
           </div>
         </div>
-      </div>
-    </div>
+    </AnimatedDialog>
   );
 }

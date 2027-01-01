@@ -2,12 +2,14 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import {
   DndContext,
+  DragOverlay,
   KeyboardSensor,
   PointerSensor,
   closestCenter,
   useSensor,
   useSensors,
   type DragEndEvent,
+  type DragStartEvent,
 } from '@dnd-kit/core';
 import {
   SortableContext,
@@ -267,7 +269,13 @@ export function PaletteRail({
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
   const paletteIds = useMemo(() => doc.palette.map((c) => c.id), [doc.palette]);
+  const [draggingColorId, setDraggingColorId] = useState<string | null>(null);
+  const draggingColor = draggingColorId ? doc.palette.find((c) => c.id === draggingColorId) ?? null : null;
+  const handlePaletteDragStart = (event: DragStartEvent) => {
+    setDraggingColorId(String(event.active.id));
+  };
   const handlePaletteDragEnd = (event: DragEndEvent) => {
+    setDraggingColorId(null);
     const { active, over } = event;
     if (!over || active.id === over.id) return;
     const from = doc.palette.findIndex((c) => c.id === active.id);
@@ -1083,7 +1091,13 @@ export function PaletteRail({
     return (
       <>
         <div className="flex items-center gap-1.5 px-1 py-1">
-          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handlePaletteDragEnd}>
+          <DndContext
+            sensors={sensors}
+            collisionDetection={closestCenter}
+            onDragStart={handlePaletteDragStart}
+            onDragCancel={() => setDraggingColorId(null)}
+            onDragEnd={handlePaletteDragEnd}
+          >
             <SortableContext items={paletteIds} strategy={horizontalListSortingStrategy}>
               <div className="thin-scroll flex min-w-0 flex-1 items-center gap-2 overflow-x-auto px-1 py-0.5 [-webkit-overflow-scrolling:touch]">
                 {doc.palette.map((c) => {
@@ -1129,6 +1143,16 @@ export function PaletteRail({
                 })}
               </div>
             </SortableContext>
+            <DragOverlay dropAnimation={null}>
+              {draggingColor ? (
+                <div
+                  className="flex h-9 w-9 items-center justify-center rounded-xl border-2 border-ink text-[10px] font-bold shadow-pop"
+                  style={{ background: draggingColor.hex, color: contrastText(draggingColor.hex) }}
+                >
+                  {draggingColor.symbol}
+                </div>
+              ) : null}
+            </DragOverlay>
           </DndContext>
           <div className="flex shrink-0 items-center gap-1.5 border-l border-line pl-1.5">
             {activeColor && (
@@ -1176,7 +1200,13 @@ export function PaletteRail({
   return (
     <>
       <aside className="hidden w-[62px] shrink-0 flex-col overflow-x-hidden border-r border-line bg-cream/90 sm:flex md:w-[68px] lg:w-[64px]">
-        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handlePaletteDragEnd}>
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragStart={handlePaletteDragStart}
+          onDragCancel={() => setDraggingColorId(null)}
+          onDragEnd={handlePaletteDragEnd}
+        >
           <SortableContext items={paletteIds} strategy={verticalListSortingStrategy}>
         <div className="thin-scroll flex min-h-0 flex-1 flex-col items-center gap-2 overflow-x-hidden overflow-y-auto px-1.5 py-2.5 [-webkit-overflow-scrolling:touch]">
           {doc.palette.map((c) => {
@@ -1261,6 +1291,16 @@ export function PaletteRail({
           })}
         </div>
           </SortableContext>
+          <DragOverlay dropAnimation={null}>
+            {draggingColor ? (
+              <div
+                className="flex h-9 w-9 items-center justify-center rounded-xl border-2 border-ink text-[10.5px] font-bold shadow-pop lg:h-8 lg:w-8 lg:rounded-lg"
+                style={{ background: draggingColor.hex, color: contrastText(draggingColor.hex) }}
+              >
+                {draggingColor.symbol}
+              </div>
+            ) : null}
+          </DragOverlay>
         </DndContext>
 
         {/* Sticky palette actions footer */}

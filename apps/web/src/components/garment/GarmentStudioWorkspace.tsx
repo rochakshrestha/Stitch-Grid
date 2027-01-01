@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast as sonnerToast } from 'sonner';
 import {
   AlertTriangle,
   ChevronLeft,
@@ -270,6 +271,11 @@ export function GarmentStudioWorkspace({
   const [createdProject, setCreatedProject] = useState<GarmentRecord | null>(null);
   const [createError, setCreateError] = useState<string | null>(null);
   const [editingMotifId, setEditingMotifId] = useState<string | null>(null);
+  const lastQuickEditRef = useRef<{
+    motif: GarmentMotifItem;
+    source: ChartRecord;
+    sharedCount: number;
+  } | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [aiPreviewLayout, setAiPreviewLayout] = useState<GarmentLayoutState | null>(null);
   const [pendingOversizedChart, setPendingOversizedChart] = useState<ChartRecord | null>(null);
@@ -464,8 +470,10 @@ export function GarmentStudioWorkspace({
       setSaveStatus('saved');
     },
     onError: (err) => {
+      const msg = err instanceof Error ? err.message : 'Could not save layout';
       setSaveStatus('error');
-      setSaveError(err instanceof Error ? err.message : 'Could not save layout');
+      setSaveError(msg);
+      sonnerToast.error(msg);
     },
   });
 
@@ -1091,7 +1099,9 @@ export function GarmentStudioWorkspace({
         const rec = await api.getChart(id);
         addMotifFromChart(rec);
       } catch (err) {
-        setCreateError(err instanceof Error ? err.message : 'Could not load chart motif.');
+        const msg = err instanceof Error ? err.message : 'Could not load chart motif.';
+        setCreateError(msg);
+        sonnerToast.error(msg);
       } finally {
         setLoadingMotifChartId(null);
       }
@@ -1162,6 +1172,7 @@ export function GarmentStudioWorkspace({
       queryClient.setQueryData(['chart', updated.id], updated);
       void queryClient.invalidateQueries({ queryKey: ['charts'] });
       setEditingMotifId(null);
+      sonnerToast.success(`Updated motif "${updated.title}"`);
     },
     [queryClient],
   );
@@ -1179,6 +1190,7 @@ export function GarmentStudioWorkspace({
         ),
       });
       setEditingMotifId(null);
+      sonnerToast.success(`Saved motif copy "${created.title}"`);
     },
     [queryClient, commitLayout],
   );
@@ -1194,10 +1206,13 @@ export function GarmentStudioWorkspace({
       setSaveStatus('saving');
       await onRenameTitle(trimmed);
       setSaveStatus('saved');
+      sonnerToast.success(`Renamed to "${trimmed}"`);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not rename';
       setTitleDraft(title);
       setSaveStatus('error');
-      setSaveError(err instanceof Error ? err.message : 'Could not rename');
+      setSaveError(msg);
+      sonnerToast.error(msg);
     }
   };
 
@@ -2074,23 +2089,32 @@ export function GarmentStudioWorkspace({
 
       {/* Quick-Edit Motif Pixel Modal */}
       {(() => {
-        if (!editingMotifId) return null;
-        const editingMotif = layout.motifs.find((m) => m.id === editingMotifId);
-        if (!editingMotif) return null;
-        const editingSource =
-          sourcesById[editingMotif.sourceChartId] ??
-          (editingMotif.sourceChartId === primaryDoc.id ? primaryDoc : null);
-        if (!editingSource) return null;
-        const sharedCount = layout.motifs.filter((m) => m.sourceChartId === editingSource.id).length;
+        const editingMotif = editingMotifId ? layout.motifs.find((m) => m.id === editingMotifId) ?? null : null;
+        const editingSource = editingMotif
+          ? sourcesById[editingMotif.sourceChartId] ??
+            (editingMotif.sourceChartId === primaryDoc.id ? primaryDoc : null)
+          : null;
+        const activeTarget =
+          editingMotif && editingSource
+            ? {
+                motif: editingMotif,
+                source: editingSource,
+                sharedCount: layout.motifs.filter((m) => m.sourceChartId === editingSource.id).length,
+              }
+            : null;
+        if (activeTarget) lastQuickEditRef.current = activeTarget;
+        const displayTarget = activeTarget ?? lastQuickEditRef.current;
+        if (!displayTarget) return null;
         return (
           <QuickEditMotifModal
-            motif={editingMotif}
-            source={editingSource}
-            sharedCount={sharedCount}
+            open={Boolean(activeTarget)}
+            motif={displayTarget.motif}
+            source={displayTarget.source}
+            sharedCount={displayTarget.sharedCount}
             onClose={() => setEditingMotifId(null)}
             onSavedSource={handleSavedSource}
             onSavedCopy={handleSavedCopy}
-            onOpenFullEditor={() => handleOpenMotifInChart(editingMotif.id)}
+            onOpenFullEditor={() => handleOpenMotifInChart(displayTarget.motif.id)}
           />
         );
       })()}

@@ -1,5 +1,6 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import { useGesture } from '@use-gesture/react';
 import { useNavigate } from '@tanstack/react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -31,7 +32,6 @@ import {
 } from 'lucide-react';
 import {
   analyzeImage,
-  convertGenericImage,
   cropRgba,
   detectGrid,
   finishedSizeForGrid,
@@ -49,6 +49,53 @@ import {
 } from '@stitchgrid/core';
 import { GaugeForm } from '@/components/GaugeForm';
 import { api } from '@/lib/api';
+
+function ProjectSourcePinchBinder({
+  targetRef,
+  canvasRef,
+  zoomRef,
+  onZoom,
+}: {
+  targetRef: RefObject<HTMLDivElement | null>;
+  canvasRef: RefObject<HTMLCanvasElement | null>;
+  zoomRef: RefObject<number>;
+  onZoom: (nextZoom: number) => void;
+}) {
+  useGesture(
+    {
+      onPinch: ({ offset: [scale], origin, event }) => {
+        event?.preventDefault?.();
+        const vp = targetRef.current;
+        const canvas = canvasRef.current;
+        const next = Math.max(1, Math.min(6, Math.round(scale * 10) / 10));
+        if (next === zoomRef.current) return;
+        const rect = canvas?.getBoundingClientRect();
+        const fx = rect && rect.width > 0 ? (origin[0] - rect.left) / rect.width : 0.5;
+        const fy = rect && rect.height > 0 ? (origin[1] - rect.top) / rect.height : 0.5;
+        onZoom(next);
+        if (!vp || !canvas || !rect) return;
+        requestAnimationFrame(() => {
+          const updated = canvasRef.current;
+          if (!updated) return;
+          const nextRect = updated.getBoundingClientRect();
+          vp.scrollLeft += nextRect.left + fx * nextRect.width - origin[0];
+          vp.scrollTop += nextRect.top + fy * nextRect.height - origin[1];
+        });
+      },
+    },
+    {
+      target: targetRef,
+      eventOptions: { passive: false },
+      pinch: {
+        from: () => [zoomRef.current, 0],
+        scaleBounds: { min: 1, max: 6 },
+        modifierKey: ['ctrlKey', 'metaKey'],
+        pinchOnWheel: true,
+      },
+    },
+  );
+  return null;
+}
 import {
   formatFinishedSize,
   gaugeDraftError,
@@ -64,17 +111,14 @@ import {
   type CropHandle,
 } from '@/lib/crop-interaction';
 import {
-  cleanIsolatedCells,
   computeCellConfidenceMap,
   detectGraphGrid,
-  detectRepeatingTile,
   detectShiftedBands,
-  reconstructRepeatingPattern,
   refineGridFromSampleBox,
-  sampleBandAwareCellRaster,
-  sampleCleanCellRaster,
   type GraphGridDetection,
 } from '@/lib/graph-grid-detect';
+import { analyzeProjectPartsAsync } from '@/lib/heavy-worker';
+import type { ProjectPartRawResult } from '@/lib/import-analysis';
 import {
   applyPaletteEdits,
   contrastTextForHex,
@@ -825,23 +869,8 @@ export function ProjectImportStudio({
     return () => observer.disconnect();
   }, [source]);
 
-  // Ctrl/Cmd + Wheel zooms the mockup without zooming the entire page.
-  useEffect(() => {
-    const el = sourceViewportRef.current;
-    if (!el || !source) return;
-    const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
-      e.preventDefault();
-      const delta = e.deltaY < 0 ? 0.5 : -0.5;
-      setSourceZoom((z) => {
-        const next = clamp(Math.round((z + delta) * 10) / 10, 1, 6);
-        if (next <= 1) setPanMode(false);
-        return next;
-      });
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [source]);
+  const sourceZoomRef = useRef(sourceZoom);
+  sourceZoomRef.current = sourceZoom;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1210,109 +1239,48 @@ export function ProjectImportStudio({
   const backgroundSwatch =
     backgroundMode === 'custom' ? bgColor : backgroundMode === 'auto' && autoBg !== 'none' && autoBg !== 'auto' ? autoBg : null;
 
-  const analyzed: Array<AnalyzedPart | ErroredPart> = useMemo(() => {
-    if (!source) return [];
-    return parts.map((part) => {
-      try {
-        const cropped = cropRgba(source, part.crop);
-        const grid: GridSpec = {
-          offsetX: part.offsetX,
-          offsetY: part.offsetY,
-          cellWidth: Math.max(0.25, part.cellWidth),
-          cellHeight: Math.max(0.25, part.cellHeight),
-          cols: part.cols,
-          rows: part.rows,
-        };
+  const [rawAnalyzed, setRawAnalyzed] = useState<ProjectPartRawResult[]>([]);
+  const partsAnalysisSeqRef = useRef(0);
 
-        let shiftedBandCount = 0;
-        let baseAnalysis: ImportAnalysis;
-        if (part.mode === 'generic') {
-          baseAnalysis = convertGenericImage(cropped, {
-            targetWidth: clamp(Math.round(part.targetWidth), 1, 200),
-            targetHeight: part.lockAspect ? undefined : clamp(Math.round(part.targetHeight), 1, 200),
-            maxColors,
-            clarity: deferredClarity,
-            background: backgroundOption,
-            backgroundTolerance: deferredBgTolerance,
-            dither: part.ditherMode,
-          });
-        } else if (part.excludeGridLines) {
-          const bands = bandAware ? detectShiftedBands(cropped, grid) : [];
-          shiftedBandCount = bands.filter((b) => b.isShifted).length;
-          const cellRaster =
-            bandAware && shiftedBandCount > 0
-              ? sampleBandAwareCellRaster(cropped, grid, bands)
-              : sampleCleanCellRaster(cropped, grid);
-          const options: AnalyzeImageOptions = {
-            grid: { offsetX: 0, offsetY: 0, cellWidth: 1, cellHeight: 1, cols: cellRaster.width, rows: cellRaster.height },
-            sample: 'center',
-            maxColors,
-            clarity: deferredClarity,
-            background: backgroundOption,
-            backgroundTolerance: deferredBgTolerance,
-          };
-          const raw = analyzeImage(cellRaster, options);
-          baseAnalysis = { ...raw, grid };
-        } else {
-          baseAnalysis = analyzeImage(cropped, {
-            grid,
-            sample,
-            maxColors,
-            clarity: deferredClarity,
-            background: backgroundOption,
-            backgroundTolerance: deferredBgTolerance,
-          });
-        }
-
-        let tileInfo: PartTileInfo | null = null;
-        if (snapToTile) {
-          const recon = reconstructRepeatingPattern(baseAnalysis.cells);
-          if (recon.applied) baseAnalysis = recomputeAnalysisStats(baseAnalysis, recon.cells);
-          if (recon.periodX > 0 && recon.periodY > 0) {
-            tileInfo = {
-              periodX: recon.periodX,
-              periodY: recon.periodY,
-              confidence: recon.confidence,
-              applied: recon.applied,
-              changedCells: recon.changedCells,
-            };
-          }
-        } else {
-          const detected = detectRepeatingTile(baseAnalysis.cells);
-          if (detected) {
-            tileInfo = {
-              periodX: detected.periodX,
-              periodY: detected.periodY,
-              confidence: detected.confidence,
-              applied: false,
-              changedCells: 0,
-            };
-          }
-        }
-
-        let cleanedCells = 0;
-        if (cleanSpecks) {
-          const cleaned = cleanIsolatedCells(baseAnalysis.cells);
-          if (cleaned.cleaned > 0) {
-            baseAnalysis = recomputeAnalysisStats(baseAnalysis, cleaned.cells);
-            cleanedCells = cleaned.cleaned;
-          }
-        }
-
-        const edited = applyPaletteEdits(baseAnalysis, colorMerges, deletedColors);
-        return {
-          ok: true,
-          analysis: edited,
-          rawAnalysis: baseAnalysis,
-          grid,
-          shiftedBandCount,
-          cleanedCells,
-          tileInfo,
-        };
-      } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : 'Invalid grid.' };
-      }
+  useEffect(() => {
+    const seq = ++partsAnalysisSeqRef.current;
+    if (!source || parts.length === 0) {
+      setRawAnalyzed([]);
+      return;
+    }
+    let cancelled = false;
+    void analyzeProjectPartsAsync({
+      source,
+      parts: parts.map((p) => ({
+        crop: p.crop,
+        offsetX: p.offsetX,
+        offsetY: p.offsetY,
+        cellWidth: p.cellWidth,
+        cellHeight: p.cellHeight,
+        cols: p.cols,
+        rows: p.rows,
+        mode: p.mode,
+        targetWidth: p.targetWidth,
+        targetHeight: p.targetHeight,
+        lockAspect: p.lockAspect,
+        ditherMode: p.ditherMode,
+        excludeGridLines: p.excludeGridLines,
+      })),
+      sample,
+      maxColors,
+      clarity: deferredClarity,
+      backgroundOption,
+      backgroundTolerance: deferredBgTolerance,
+      bandAware,
+      snapToTile,
+      cleanSpecks,
+    }).then((results) => {
+      if (cancelled || seq !== partsAnalysisSeqRef.current) return;
+      setRawAnalyzed(results);
     });
+    return () => {
+      cancelled = true;
+    };
   }, [
     source,
     parts,
@@ -1324,9 +1292,20 @@ export function ProjectImportStudio({
     bandAware,
     snapToTile,
     cleanSpecks,
-    colorMerges,
-    deletedColors,
   ]);
+
+  const analyzed: Array<AnalyzedPart | ErroredPart> = useMemo(
+    () =>
+      rawAnalyzed.map((res) =>
+        res.ok
+          ? {
+              ...res,
+              analysis: applyPaletteEdits(res.rawAnalysis, colorMerges, deletedColors),
+            }
+          : res,
+      ),
+    [rawAnalyzed, colorMerges, deletedColors],
+  );
 
   const selectedConfidence = useMemo(() => {
     if (!source || !selectedPart || selectedPart.mode === 'generic') return null;
@@ -2622,6 +2601,15 @@ export function ProjectImportStudio({
                 ref={sourceViewportRef}
                 className={cn('thin-scroll flex-1 rounded-xl', sourceZoom === 1 ? 'flex items-center justify-center overflow-hidden' : 'overflow-auto')}
               >
+                <ProjectSourcePinchBinder
+                  targetRef={sourceViewportRef}
+                  canvasRef={overlayCanvasRef}
+                  zoomRef={sourceZoomRef}
+                  onZoom={(next) => {
+                    setSourceZoom(next);
+                    if (next <= 1) setPanMode(false);
+                  }}
+                />
                 <canvas
                   ref={overlayCanvasRef}
                   onPointerDown={onOverlayPointerDown}

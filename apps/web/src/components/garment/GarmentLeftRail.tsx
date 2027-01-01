@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { createPortal } from 'react-dom';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -92,6 +91,7 @@ import {
   getWrapPresetShifts,
   normalizeBorShift,
 } from '@/components/garment/WrapTubeDiagram';
+import { AnimatedDialog } from '@/components/AnimatedDialog';
 import { SmoothCollapse } from '@/components/SmoothCollapse';
 import { api, renderUrl, type GaugePresetRecord } from '@/lib/api';
 import {
@@ -460,6 +460,20 @@ export function GarmentLeftRail({
   const [addingPreset, setAddingPreset] = useState(false);
   const [editingPresetId, setEditingPresetId] = useState<string | null>(null);
   const [importingLocal, setImportingLocal] = useState(false);
+  const addPresetInputRef = useRef<HTMLInputElement | null>(null);
+  const editPresetInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!addingPreset) return;
+    const raf = window.requestAnimationFrame(() => addPresetInputRef.current?.focus());
+    return () => window.cancelAnimationFrame(raf);
+  }, [addingPreset]);
+
+  useEffect(() => {
+    if (!editingPresetId) return;
+    const raf = window.requestAnimationFrame(() => editPresetInputRef.current?.focus());
+    return () => window.cancelAnimationFrame(raf);
+  }, [editingPresetId]);
   const [draft, setDraft] = useState<PresetDraft>({
     name: '',
     swatchWidthCm: layout.gauge.swatchWidthCm,
@@ -1153,9 +1167,10 @@ export function GarmentLeftRail({
 
                   {presetsQuery.isPending && <p className="text-[10.5px] text-[#667085]">Loading saved presets…</p>}
 
-                  {addingPreset && (
+                  <SmoothCollapse open={addingPreset}>
                     <div className="space-y-2 rounded-lg border border-[#22736c]/35 bg-white p-2.5">
                       <input
+                        ref={addPresetInputRef}
                         type="text"
                         value={draft.name}
                         onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
@@ -1165,7 +1180,6 @@ export function GarmentLeftRail({
                         }}
                         placeholder="Nickname (e.g. Malabrigo Rios)"
                         maxLength={40}
-                        autoFocus
                         className={INPUT_CLASS}
                       />
                       <div className="flex items-center justify-between gap-2 text-[10.5px] text-[#667085] tabular-nums">
@@ -1182,7 +1196,7 @@ export function GarmentLeftRail({
                         </button>
                       </div>
                     </div>
-                  )}
+                  </SmoothCollapse>
 
                   {gaugePresets.length > 0 && (
                     <div className="stagger-preset-cards space-y-1.5">
@@ -1191,10 +1205,67 @@ export function GarmentLeftRail({
                         const isEditing = editingPresetId === preset.id;
 
                         return (
-                          <div key={preset.id}>
-                            {isEditing ? (
-                              <div className="space-y-2 rounded-xl border border-[#22736c]/35 bg-white p-2.5 shadow-[0_4px_12px_-6px_rgba(22,30,36,0.12)]">
+                          <div
+                            key={preset.id}
+                            className={cn(
+                              'rounded-xl border transition-[transform,box-shadow,border-color,background-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)]',
+                              isEditing
+                                ? 'border-[#22736c]/45 bg-white shadow-[0_6px_16px_-6px_rgba(34,115,108,0.22)]'
+                                : isActive
+                                  ? 'border-[#22736c]/45 bg-[#f0f7f6] shadow-[0_6px_14px_-6px_rgba(34,115,108,0.28)] hover:shadow-[0_10px_18px_-6px_rgba(34,115,108,0.34)] motion-safe:hover:-translate-y-0.5'
+                                  : 'border-[#e4e7ec] bg-white shadow-[0_1px_2px_rgba(16,24,40,0.04)] hover:border-[#cfd5df] hover:bg-[#fcfcfd] hover:shadow-[0_8px_16px_-8px_rgba(16,24,40,0.18)] motion-safe:hover:-translate-y-0.5',
+                            )}
+                          >
+                            <div className="flex items-center gap-1.5 px-2.5 py-2">
+                              <button
+                                type="button"
+                                onClick={() => applyPreset(preset)}
+                                className="min-w-0 flex-1 text-left focus-visible:outline-none"
+                                title={`Apply ${preset.name}`}
+                              >
+                                <div
+                                  className={cn(
+                                    'truncate text-[11.5px] font-semibold',
+                                    isActive || isEditing ? 'text-[#1b5c56]' : 'text-[#161e24]',
+                                  )}
+                                >
+                                  {preset.name}
+                                </div>
+                                <div className="text-[10px] text-[#667085] tabular-nums">
+                                  {preset.stitches}×{preset.rows} / {preset.swatchWidthCm}×{preset.swatchHeightCm} cm
+                                </div>
+                              </button>
+                              <div className="flex shrink-0 items-center">
+                                <button
+                                  type="button"
+                                  onClick={() => (isEditing ? setEditingPresetId(null) : startEditPreset(preset))}
+                                  className={cn(
+                                    ICON_BTN_CLASS,
+                                    'h-6 w-6',
+                                    isEditing && 'bg-[#e6f2f0] text-[#143733]',
+                                  )}
+                                  title={isEditing ? 'Close preset editor' : 'Edit preset'}
+                                  aria-label={isEditing ? `Close editor for ${preset.name}` : `Edit ${preset.name}`}
+                                  aria-expanded={isEditing}
+                                >
+                                  {isEditing ? <X className="h-3 w-3" /> : <Pencil className="h-3 w-3" />}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => deletePresetMut.mutate(preset.id)}
+                                  className={cn(ICON_BTN_CLASS, 'h-6 w-6 hover:bg-[#fef3f0] hover:text-[#b43d22]')}
+                                  title="Delete preset"
+                                  aria-label={`Delete ${preset.name}`}
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </div>
+
+                            <SmoothCollapse open={isEditing}>
+                              <div className="space-y-2 border-t border-[#e4e7ec] px-2.5 pb-2.5 pt-2">
                                 <input
+                                  ref={isEditing ? editPresetInputRef : undefined}
                                   type="text"
                                   value={draft.name}
                                   onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
@@ -1204,7 +1275,6 @@ export function GarmentLeftRail({
                                   }}
                                   placeholder="Preset nickname"
                                   maxLength={40}
-                                  autoFocus
                                   className={INPUT_CLASS}
                                 />
                                 <div className="grid grid-cols-2 gap-1.5">
@@ -1261,55 +1331,7 @@ export function GarmentLeftRail({
                                   </button>
                                 </div>
                               </div>
-                            ) : (
-                              <div
-                                className={cn(
-                                  'flex items-center gap-1.5 rounded-xl border px-2.5 py-2 transition-[transform,box-shadow,border-color,background-color] duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] motion-safe:hover:-translate-y-0.5',
-                                  isActive
-                                    ? 'border-[#22736c]/45 bg-[#f0f7f6] shadow-[0_6px_14px_-6px_rgba(34,115,108,0.28)] hover:shadow-[0_10px_18px_-6px_rgba(34,115,108,0.34)]'
-                                    : 'border-[#e4e7ec] bg-white shadow-[0_1px_2px_rgba(16,24,40,0.04)] hover:border-[#cfd5df] hover:bg-[#fcfcfd] hover:shadow-[0_8px_16px_-8px_rgba(16,24,40,0.18)]',
-                                )}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => applyPreset(preset)}
-                                  className="min-w-0 flex-1 text-left focus-visible:outline-none"
-                                  title={`Apply ${preset.name}`}
-                                >
-                                  <div
-                                    className={cn(
-                                      'truncate text-[11.5px] font-semibold',
-                                      isActive ? 'text-[#1b5c56]' : 'text-[#161e24]',
-                                    )}
-                                  >
-                                    {preset.name}
-                                  </div>
-                                  <div className="text-[10px] text-[#667085] tabular-nums">
-                                    {preset.stitches}×{preset.rows} / {preset.swatchWidthCm}×{preset.swatchHeightCm} cm
-                                  </div>
-                                </button>
-                                <div className="flex shrink-0 items-center">
-                                  <button
-                                    type="button"
-                                    onClick={() => startEditPreset(preset)}
-                                    className={cn(ICON_BTN_CLASS, 'h-6 w-6')}
-                                    title="Edit preset"
-                                    aria-label={`Edit ${preset.name}`}
-                                  >
-                                    <Pencil className="h-3 w-3" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => deletePresetMut.mutate(preset.id)}
-                                    className={cn(ICON_BTN_CLASS, 'h-6 w-6 hover:bg-[#fef3f0] hover:text-[#b43d22]')}
-                                    title="Delete preset"
-                                    aria-label={`Delete ${preset.name}`}
-                                  >
-                                    <Trash2 className="h-3 w-3" />
-                                  </button>
-                                </div>
-                              </div>
-                            )}
+                            </SmoothCollapse>
                           </div>
                         );
                       })}
@@ -3717,16 +3739,13 @@ export function GarmentLeftRail({
       </section>
 
       {/* Library chart picker modal */}
-      {pickerOpen &&
-        typeof document !== 'undefined' &&
-        createPortal(
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-[#161e24]/40 backdrop-blur-[2px]" onClick={() => setPickerOpen(false)} />
-          <div
-            className="animate-pop relative flex max-h-[80vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-[#e4e7ec] bg-white shadow-[0_24px_60px_rgba(16,24,40,0.18)]"
-            role="dialog"
-            aria-label="Add motif from chart library"
-          >
+      <AnimatedDialog
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        backdropClassName="bg-[#161e24]/40 backdrop-blur-[2px]"
+        panelClassName="flex max-h-[80vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-[#e4e7ec] bg-white shadow-[0_24px_60px_rgba(16,24,40,0.18)]"
+        aria-label="Add motif from chart library"
+      >
             <div className="flex items-center justify-between border-b border-[#e4e7ec] px-5 py-3.5">
               <h3 className="text-[15px] font-semibold text-[#161e24]">Add motif from library</h3>
               <button
@@ -3785,10 +3804,7 @@ export function GarmentLeftRail({
                 </div>
               )}
             </div>
-          </div>
-        </div>,
-        document.body,
-      )}
+      </AnimatedDialog>
     </aside>
   );
 }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
+import { useGesture } from '@use-gesture/react';
 import { Copy, ExternalLink, FlipHorizontal2, FlipVertical2, Lock, Move, Pencil, Trash2, Unlock } from 'lucide-react';
 import {
   garmentDisplayName,
@@ -287,6 +288,8 @@ export function GarmentGridCanvas({
   } | null>(null);
 
   const [cellW, setCellW] = useState<number>(12);
+  const cellWRef = useRef(cellW);
+  cellWRef.current = cellW;
   const [hasAutoFit, setHasAutoFit] = useState(false);
   const [internalShowGuides, setInternalShowGuides] = useState(true);
   const [internalShowSymbols, setInternalShowSymbols] = useState(false);
@@ -430,6 +433,42 @@ export function GarmentGridCanvas({
     zoomActionRef.current = (delta: number) =>
       setCellW((w) => Math.max(MIN_CELL_W, Math.min(MAX_CELL_W, w + delta)));
   }, [zoomActionRef]);
+
+  // Trackpad pinch / Ctrl(⌘)+wheel and two-finger touch pinch anchored at pointer.
+  useGesture(
+    {
+      onPinch: ({ offset: [nextW], origin, event }) => {
+        event?.preventDefault?.();
+        const vp = viewportRef.current;
+        const canvas = canvasRef.current;
+        const clamped = clamp(Math.round(nextW * 10) / 10, MIN_CELL_W, MAX_CELL_W);
+        if (clamped === cellWRef.current) return;
+        const rect = canvas?.getBoundingClientRect();
+        const fx = rect && rect.width > 0 ? (origin[0] - rect.left) / rect.width : 0.5;
+        const fy = rect && rect.height > 0 ? (origin[1] - rect.top) / rect.height : 0.5;
+        cellWRef.current = clamped;
+        setCellW(clamped);
+        if (!vp || !canvas || !rect) return;
+        requestAnimationFrame(() => {
+          const updated = canvasRef.current;
+          if (!updated) return;
+          const nextRect = updated.getBoundingClientRect();
+          vp.scrollLeft += nextRect.left + fx * nextRect.width - origin[0];
+          vp.scrollTop += nextRect.top + fy * nextRect.height - origin[1];
+        });
+      },
+    },
+    {
+      target: viewportRef,
+      eventOptions: { passive: false },
+      pinch: {
+        from: () => [cellWRef.current, 0],
+        scaleBounds: { min: MIN_CELL_W, max: MAX_CELL_W },
+        modifierKey: ['ctrlKey', 'metaKey'],
+        pinchOnWheel: true,
+      },
+    },
+  );
 
   useEffect(() => {
     if (!onStatusChange) return;

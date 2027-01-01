@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import type { PaletteColor } from '@stitchgrid/core';
-import { Knit3DPreview } from '@/components/three/Knit3DPreview';
+
+const Knit3DPreview = lazy(() => import('@/components/three/Knit3DPreview'));
 
 export interface CylinderHighlight {
   col: number;
@@ -45,18 +46,26 @@ export function CylinderView({
   }, [centerFraction]);
 
   return (
-    <Knit3DPreview
-      cells={cells}
-      palette={palette}
-      baseColorHex={baseColorHex}
-      shape="beanie"
-      crownRows={crownRows}
-      brimRows={brimRows}
-      highlight={highlight}
-      rotationDeg={rotationDeg}
-      onRotationChange={setRotationDeg}
-      className={className}
-      label={label ?? 'Interactive 3D beanie preview — drag to rotate'}
-    />
+    <Suspense
+      fallback={
+        <div className="flex h-[300px] w-full max-w-[440px] items-center justify-center rounded-2xl border border-line bg-cream/70 text-xs font-medium text-ink-soft">
+          Loading 3D beanie preview…
+        </div>
+      }
+    >
+      <Knit3DPreview
+        cells={cells}
+        palette={palette}
+        baseColorHex={baseColorHex}
+        shape="beanie"
+        crownRows={crownRows}
+        brimRows={brimRows}
+        highlight={highlight}
+        rotationDeg={rotationDeg}
+        onRotationChange={setRotationDeg}
+        className={className}
+        label={label ?? 'Interactive 3D beanie preview — drag to rotate'}
+      />
+    </Suspense>
   );
 }

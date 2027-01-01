@@ -148,6 +148,7 @@ import {
   cellsOfColorIds,
   clampMoveOffset,
   combineSelectionKeys,
+  emptyCellsSelection,
   fillSelectionHoles,
   findConnectedCells,
   findDuplicateOffset,
@@ -166,6 +167,7 @@ import {
   removeLineOps,
   scaleSelectionRect,
   selectionBounds,
+  selectionOutlineCells,
   selectionToCellKeys,
   shiftSelectionForInsert,
   shrinkSelectionCells,
@@ -2881,6 +2883,36 @@ function EditorPage() {
     );
   }, [notify]);
 
+  const outlineSelection = useCallback(() => {
+    const cur = docRef.current;
+    const sel = selectionRef.current;
+    if (!cur || !sel) return;
+    const next = selectionOutlineCells(sel, cur.width, cur.height);
+    if (!next) return;
+    const nextCount = selectionToCellKeys(next).length;
+    setSelection(next);
+    notify(`Selection outline — ${nextCount} boundary ${nextCount === 1 ? 'stitch' : 'stitches'} kept.`);
+  }, [notify]);
+
+  const selectEmptyInSelection = useCallback(() => {
+    const cur = docRef.current;
+    const sel = selectionRef.current;
+    if (!cur) return;
+    const cells = activeCellsOf(cur, activeLayerIdRef.current);
+    const next = emptyCellsSelection(cells, cur.width, cur.height, sel);
+    if (!next) {
+      notify(sel ? 'No empty cells inside that selection.' : 'Every stitch on the active layer is filled.', 'info');
+      return;
+    }
+    setTool('select');
+    setSelection(next);
+    notify(
+      sel
+        ? `Kept ${next.cells.length} empty ${next.cells.length === 1 ? 'cell' : 'cells'} inside selection.`
+        : `Selected all ${next.cells.length} empty cells on the active layer.`,
+    );
+  }, [notify]);
+
   const selectionToBox = useCallback(() => {
     const sel = selectionRef.current;
     if (!sel || !isCellsSelection(sel)) return;
@@ -3889,6 +3921,7 @@ function EditorPage() {
       <SelectionAction icon={Contrast} label="Invert" hint="⌘⇧I · flip selected & unselected" showLabel={selectionBarLabels} onClick={invertSelection} />
       <SelectionAction icon={Maximize2} label="Grow" hint="expand selection by 1 stitch" showLabel={selectionBarLabels} onClick={growSelection} />
       <SelectionAction icon={Minimize2} label="Shrink" hint="shrink selection by 1 stitch" showLabel={selectionBarLabels} onClick={shrinkSelection} />
+      <SelectionAction icon={Frame} label="Outline" hint="keep only the 1-stitch boundary of the selection" showLabel={selectionBarLabels} onClick={outlineSelection} />
       <SelectionAction icon={Sparkles} label="Trim empty" hint="keep only colored stitches" showLabel={selectionBarLabels} onClick={trimEmptyFromSelection} />
       <ToolbarSep vertical={selectionBarVertical} />
       <SelectionAction icon={X} label="Deselect" hint="Esc" showLabel={selectionBarLabels} onClick={clearSelection} />
@@ -3972,6 +4005,7 @@ function EditorPage() {
       <SelectionAction icon={Contrast} label="Invert" hint="⌘⇧I · flip selected & unselected" showLabel={selectionBarLabels} onClick={invertSelection} />
       <SelectionAction icon={Maximize2} label="Grow" hint="expand selection by 1 stitch" showLabel={selectionBarLabels} onClick={growSelection} />
       <SelectionAction icon={Minimize2} label="Shrink" hint="shrink selection by 1 stitch" showLabel={selectionBarLabels} onClick={shrinkSelection} />
+      <SelectionAction icon={Frame} label="Outline" hint="keep only the 1-stitch boundary of the selection" showLabel={selectionBarLabels} onClick={outlineSelection} />
       <SelectionAction icon={Square} label="Fill holes" hint="include enclosed gaps inside this selection" showLabel={selectionBarLabels} onClick={fillHolesInSelection} />
       <SelectionAction icon={Sparkles} label="Trim empty" hint="keep only colored stitches" showLabel={selectionBarLabels} onClick={trimEmptyFromSelection} />
       <SelectionAction icon={BoxSelect} label="To box" hint="expand to rectangular bounding box" showLabel={selectionBarLabels} onClick={selectionToBox} />
@@ -4034,7 +4068,9 @@ function EditorPage() {
         { kind: 'item', id: 'invert', label: 'Invert selection', icon: Contrast, shortcut: '⌘⇧I', onSelect: invertSelection },
         { kind: 'item', id: 'grow', label: 'Grow selection (+1 stitch)', icon: Maximize2, onSelect: growSelection },
         { kind: 'item', id: 'shrink', label: 'Shrink selection (−1 stitch)', icon: Minimize2, onSelect: shrinkSelection },
+        { kind: 'item', id: 'outline-sel', label: 'Keep selection outline', icon: Frame, onSelect: outlineSelection },
         { kind: 'item', id: 'trim-empty', label: 'Trim empty cells', icon: Sparkles, onSelect: trimEmptyFromSelection },
+        { kind: 'item', id: 'empty-only', label: 'Keep empty cells only', icon: Eraser, onSelect: selectEmptyInSelection },
         { kind: 'separator', id: 'sep-end' },
         { kind: 'item', id: 'delete', label: isRowSelection ? 'Delete row(s)' : isColumnSelection ? 'Delete column(s)' : 'Delete selection', icon: Trash2, shortcut: '⌫', danger: true, onSelect: deleteSelection },
         { kind: 'item', id: 'deselect', label: 'Deselect', icon: X, shortcut: 'Esc', onSelect: clearSelection },
@@ -4079,8 +4115,10 @@ function EditorPage() {
         { kind: 'item', id: 'invert', label: 'Invert selection', icon: Contrast, shortcut: '⌘⇧I', onSelect: invertSelection },
         { kind: 'item', id: 'grow', label: 'Grow selection (+1 stitch)', icon: Maximize2, onSelect: growSelection },
         { kind: 'item', id: 'shrink', label: 'Shrink selection (−1 stitch)', icon: Minimize2, onSelect: shrinkSelection },
+        { kind: 'item', id: 'outline-sel', label: 'Keep selection outline', icon: Frame, onSelect: outlineSelection },
         { kind: 'item', id: 'fill-holes', label: 'Fill enclosed holes', icon: Square, onSelect: fillHolesInSelection },
         { kind: 'item', id: 'trim-empty', label: 'Trim empty cells', icon: Sparkles, onSelect: trimEmptyFromSelection },
+        { kind: 'item', id: 'empty-only', label: 'Keep empty cells only', icon: Eraser, onSelect: selectEmptyInSelection },
         { kind: 'item', id: 'to-box', label: 'Convert to bounding box', icon: BoxSelect, onSelect: selectionToBox },
         { kind: 'separator', id: 'sep-end' },
         { kind: 'item', id: 'delete', label: 'Delete selected cells', icon: Trash2, shortcut: '⌫', danger: true, onSelect: deleteCellsSelection },
@@ -6439,6 +6477,99 @@ function EditorPage() {
               active: showPanel,
               onSelect: () => setShowPanel((v) => !v),
             },
+            // Selection refine & color selection
+            {
+              id: 'sel-all-stitches',
+              group: 'Selection',
+              label: selection ? 'Trim empty cells from selection' : 'Select all filled stitches',
+              description: 'Keep only colored stitches on the active layer',
+              icon: Sparkles,
+              keywords: 'select stitches filled non empty trim',
+              onSelect: trimEmptyFromSelection,
+            },
+            {
+              id: 'sel-empty-cells',
+              group: 'Selection',
+              label: selection ? 'Keep empty cells in selection' : 'Select all empty cells',
+              description: 'Keep only unpainted cells on the active layer',
+              icon: Eraser,
+              keywords: 'select empty blank unpainted background cells',
+              onSelect: selectEmptyInSelection,
+            },
+            {
+              id: 'sel-current-color',
+              group: 'Selection',
+              label: `Select all ${currentColor.name} stitches`,
+              description: 'Select every stitch matching the active yarn/palette color',
+              icon: Wand2,
+              keywords: 'wand color select matching palette',
+              onSelect: () => handlePaletteSelectColor(currentColor.id),
+            },
+            ...(selection
+              ? ([
+                  {
+                    id: 'sel-invert',
+                    group: 'Selection',
+                    label: 'Invert selection',
+                    icon: Contrast,
+                    shortcut: formatShortcutChord('Mod+Shift+I'),
+                    keywords: 'invert flip mask',
+                    onSelect: invertSelection,
+                  },
+                  {
+                    id: 'sel-grow',
+                    group: 'Selection',
+                    label: 'Grow selection (+1 stitch)',
+                    icon: Maximize2,
+                    keywords: 'expand grow dilate selection',
+                    onSelect: growSelection,
+                  },
+                  {
+                    id: 'sel-shrink',
+                    group: 'Selection',
+                    label: 'Shrink selection (−1 stitch)',
+                    icon: Minimize2,
+                    keywords: 'contract shrink erode selection',
+                    onSelect: shrinkSelection,
+                  },
+                  {
+                    id: 'sel-outline',
+                    group: 'Selection',
+                    label: 'Keep selection outline (1-stitch edge)',
+                    icon: Frame,
+                    keywords: 'outline perimeter border boundary mask',
+                    onSelect: outlineSelection,
+                  },
+                  ...(cellsSel
+                    ? [
+                        {
+                          id: 'sel-fill-holes',
+                          group: 'Selection',
+                          label: 'Fill enclosed holes in selection',
+                          icon: Square,
+                          keywords: 'fill holes enclosed gap mask',
+                          onSelect: fillHolesInSelection,
+                        },
+                        {
+                          id: 'sel-to-box',
+                          group: 'Selection',
+                          label: 'Convert selection to bounding box',
+                          icon: BoxSelect,
+                          keywords: 'bounding box rect rectangle',
+                          onSelect: selectionToBox,
+                        },
+                      ]
+                    : []),
+                  {
+                    id: 'sel-clear',
+                    group: 'Selection',
+                    label: 'Deselect',
+                    icon: X,
+                    shortcut: 'Esc',
+                    onSelect: clearSelection,
+                  },
+                ] satisfies CommandItem[])
+              : []),
             // Arrange & layers
             {
               id: 'arrange-flip-h',

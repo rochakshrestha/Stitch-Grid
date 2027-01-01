@@ -1,5 +1,6 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import { useGesture } from '@use-gesture/react';
 import {
   ArrowRight,
   Check,
@@ -26,8 +27,6 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import {
-  analyzeImage,
-  convertGenericImage,
   cropRgba,
   detectGrid,
   fitTargetDimensions,
@@ -52,18 +51,15 @@ import {
   type CropHandle,
 } from '@/lib/crop-interaction';
 import {
-  cleanIsolatedCells,
   computeCellConfidenceMap,
   detectGraphGrid,
-  detectRepeatingTile,
   detectShiftedBands,
-  reconstructRepeatingPattern,
   refineGridFromSampleBox,
-  sampleBandAwareCellRaster,
-  sampleCleanCellRaster,
   suggestSafeBackgroundMode,
   type GraphGridDetection,
 } from '@/lib/graph-grid-detect';
+import { analyzeSingleChartAsync } from '@/lib/heavy-worker';
+import type { SingleChartAnalysisResult } from '@/lib/import-analysis';
 import { readImageDimensions } from '@/lib/imageDimensions';
 import {
   assessMultiPartFit,
@@ -71,6 +67,53 @@ import {
   type MultiPartTransferPayload,
 } from '@/lib/multi-part-detect';
 import { cn } from '@/lib/utils';
+
+function ImportSourcePinchBinder({
+  targetRef,
+  canvasRef,
+  zoomRef,
+  onZoom,
+}: {
+  targetRef: RefObject<HTMLDivElement | null>;
+  canvasRef: RefObject<HTMLCanvasElement | null>;
+  zoomRef: RefObject<number>;
+  onZoom: (nextZoom: number) => void;
+}) {
+  useGesture(
+    {
+      onPinch: ({ offset: [scale], origin, event }) => {
+        event?.preventDefault?.();
+        const vp = targetRef.current;
+        const canvas = canvasRef.current;
+        const next = clamp(Math.round(scale * 10) / 10, 1, 6);
+        if (next === zoomRef.current) return;
+        const rect = canvas?.getBoundingClientRect();
+        const fx = rect && rect.width > 0 ? (origin[0] - rect.left) / rect.width : 0.5;
+        const fy = rect && rect.height > 0 ? (origin[1] - rect.top) / rect.height : 0.5;
+        onZoom(next);
+        if (!vp || !canvas || !rect) return;
+        requestAnimationFrame(() => {
+          const updated = canvasRef.current;
+          if (!updated) return;
+          const nextRect = updated.getBoundingClientRect();
+          vp.scrollLeft += nextRect.left + fx * nextRect.width - origin[0];
+          vp.scrollTop += nextRect.top + fy * nextRect.height - origin[1];
+        });
+      },
+    },
+    {
+      target: targetRef,
+      eventOptions: { passive: false },
+      pinch: {
+        from: () => [zoomRef.current, 0],
+        scaleBounds: { min: 1, max: 6 },
+        modifierKey: ['ctrlKey', 'metaKey'],
+        pinchOnWheel: true,
+      },
+    },
+  );
+  return null;
+}
 
 export interface ImportedImagePayload {
   width: number;
@@ -821,104 +864,53 @@ export function ImageImportStudio({
     return { map, lowCount };
   }, [cropped, isGenericMode, showConfidence, graphGridMatch, excludeGridLines, grid]);
 
-  const analysisState = useMemo(():
-    | {
-        ok: true;
-        analysis: ImportAnalysis;
-        tileInfo: { periodX: number; periodY: number; confidence: number; applied: boolean; changedCells: number } | null;
-        cleanedCells: number;
-      }
-    | { ok: false; error: string }
-    | null => {
-    if (!cropped) return null;
-    try {
-      const targetPalette =
-        effectivePaletteMode === 'existing' && existingPalette
-          ? existingPalette.map((c) => ({ id: c.id, name: c.name, hex: c.hex, symbol: c.symbol }))
-          : undefined;
-      const background = backgroundMode === 'auto' ? 'auto' : backgroundMode === 'keep' ? 'none' : bgColor;
+  const [analysisState, setAnalysisState] = useState<SingleChartAnalysisResult | null>(null);
+  const [analyzing, setAnalyzing] = useState(false);
+  const analysisSeqRef = useRef(0);
 
-      let baseAnalysis: ImportAnalysis;
-      if (isGenericMode) {
-        baseAnalysis = convertGenericImage(cropped, {
-          targetWidth,
-          targetHeight: lockAspect ? undefined : targetHeight,
-          maxColors,
-          clarity: deferredClarity,
-          background,
-          backgroundTolerance: deferredBgTolerance,
-          dither: ditherMode,
-          ...(targetPalette ? { palette: targetPalette } : {}),
-        });
-      } else if (excludeGridLines) {
-        // Sample each cell's clean inset interior color (and align shifted bands when detected).
-        const cellRaster =
-          bandAware && shiftedBandCount > 0
-            ? sampleBandAwareCellRaster(cropped, grid, detectedBands)
-            : sampleCleanCellRaster(cropped, grid);
-        const options: AnalyzeImageOptions = {
-          grid: { offsetX: 0, offsetY: 0, cellWidth: 1, cellHeight: 1, cols: cellRaster.width, rows: cellRaster.height },
-          sample: 'center',
-          maxColors,
-          clarity: deferredClarity,
-          background,
-          backgroundTolerance: deferredBgTolerance,
-          ...(targetPalette ? { palette: targetPalette } : {}),
-        };
-        const raw = analyzeImage(cellRaster, options);
-        baseAnalysis = { ...raw, grid };
-      } else {
-        const options: AnalyzeImageOptions = {
-          grid,
-          sample,
-          maxColors,
-          clarity: deferredClarity,
-          background,
-          backgroundTolerance: deferredBgTolerance,
-          ...(targetPalette ? { palette: targetPalette } : {}),
-        };
-        baseAnalysis = analyzeImage(cropped, options);
-      }
-
-      let tileInfo: { periodX: number; periodY: number; confidence: number; applied: boolean; changedCells: number } | null = null;
-      if (snapToTile) {
-        const recon = reconstructRepeatingPattern(baseAnalysis.cells);
-        if (recon.applied) baseAnalysis = recomputeStats(baseAnalysis, recon.cells);
-        if (recon.periodX > 0 && recon.periodY > 0) {
-          tileInfo = {
-            periodX: recon.periodX,
-            periodY: recon.periodY,
-            confidence: recon.confidence,
-            applied: recon.applied,
-            changedCells: recon.changedCells,
-          };
-        }
-      } else {
-        const detected = detectRepeatingTile(baseAnalysis.cells);
-        if (detected) {
-          tileInfo = {
-            periodX: detected.periodX,
-            periodY: detected.periodY,
-            confidence: detected.confidence,
-            applied: false,
-            changedCells: 0,
-          };
-        }
-      }
-
-      let cleanedCells = 0;
-      if (cleanSpecks) {
-        const cleaned = cleanIsolatedCells(baseAnalysis.cells);
-        if (cleaned.cleaned > 0) {
-          baseAnalysis = recomputeStats(baseAnalysis, cleaned.cells);
-          cleanedCells = cleaned.cleaned;
-        }
-      }
-
-      return { ok: true, analysis: baseAnalysis, tileInfo, cleanedCells };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : 'Could not analyze the image with these settings.' };
+  useEffect(() => {
+    const seq = ++analysisSeqRef.current;
+    if (!cropped) {
+      setAnalysisState(null);
+      setAnalyzing(false);
+      return;
     }
+    let cancelled = false;
+    setAnalyzing(true);
+    const targetPalette =
+      effectivePaletteMode === 'existing' && existingPalette
+        ? existingPalette.map((c) => ({ id: c.id, name: c.name, hex: c.hex, symbol: c.symbol }))
+        : undefined;
+    const background = backgroundMode === 'auto' ? 'auto' : backgroundMode === 'keep' ? 'none' : bgColor;
+
+    void analyzeSingleChartAsync({
+      cropped,
+      isGenericMode,
+      targetWidth,
+      targetHeight: lockAspect ? undefined : targetHeight,
+      maxColors,
+      clarity: deferredClarity,
+      background,
+      backgroundTolerance: deferredBgTolerance,
+      ditherMode,
+      targetPalette,
+      excludeGridLines,
+      bandAware,
+      shiftedBandCount,
+      detectedBands,
+      grid,
+      sample,
+      snapToTile,
+      cleanSpecks,
+    }).then((result) => {
+      if (cancelled || seq !== analysisSeqRef.current) return;
+      setAnalysisState(result);
+      setAnalyzing(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [
     cropped,
     isGenericMode,
@@ -983,19 +975,8 @@ export function ImageImportStudio({
     return () => observer.disconnect();
   }, [source, soloView, showFields]);
 
-  // Ctrl/Cmd + Wheel zooms the source image without zooming the entire page.
-  useEffect(() => {
-    const el = sourceViewportRef.current;
-    if (!el || !source) return;
-    const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey && !e.metaKey) return;
-      e.preventDefault();
-      const delta = e.deltaY < 0 ? 0.5 : -0.5;
-      setSourceZoom((z) => clamp(Math.round((z + delta) * 10) / 10, 1, 6));
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [source]);
+  const sourceZoomRef = useRef(sourceZoom);
+  sourceZoomRef.current = sourceZoom;
 
   // Paste image from clipboard (screenshots / copied images) directly into the studio.
   useEffect(() => {
@@ -2393,6 +2374,12 @@ export function ImageImportStudio({
                     ref={sourceViewportRef}
                     className={cn('thin-scroll flex-1 rounded-xl', sourceZoom === 1 ? 'flex items-center justify-center overflow-hidden' : 'overflow-auto')}
                   >
+                    <ImportSourcePinchBinder
+                      targetRef={sourceViewportRef}
+                      canvasRef={sourceCanvasRef}
+                      zoomRef={sourceZoomRef}
+                      onZoom={setSourceZoom}
+                    />
                     <canvas
                       ref={sourceCanvasRef}
                       onPointerDown={onSourcePointerDown}
@@ -2427,6 +2414,7 @@ export function ImageImportStudio({
                   <div className="label mb-0 flex items-center gap-2">
                     <Sparkles className="h-3.5 w-3.5 text-coral" />
                     Quantized preview
+                    {analyzing && <Loader2 className="h-3.5 w-3.5 animate-spin text-teal" aria-label="Updating quantized preview" />}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {resultHoverCell ? (

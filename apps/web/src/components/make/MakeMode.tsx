@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useQuery } from '@tanstack/react-query';
 import { useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
+import { useGesture } from '@use-gesture/react';
+import { toast as sonnerToast } from 'sonner';
 import {
   ArrowLeft,
   BookOpen,
@@ -38,7 +40,6 @@ import { MakeCanvas } from '@/components/make/MakeCanvas';
 import { ShortcutsHelpDialog } from '@/components/ShortcutsHelpDialog';
 import { makeShortcutGroups } from '@/lib/shortcuts';
 import { CRAFT_META, cn, contrastText } from '@/lib/utils';
-import { wheelZoomFactor } from '@/lib/zoom';
 
 interface MakeModeProps {
   chartId: string;
@@ -104,6 +105,7 @@ export function MakeMode({ chartId }: MakeModeProps) {
   cellSizeRef.current = cellSize;
   const saveTimer = useRef<number | null>(null);
   const loadedChartRef = useRef<string | null>(null);
+  const warnedLocalRef = useRef(false);
 
   // Hydrate progress from the API (or local fallback) once per chart.
   useEffect(() => {
@@ -138,9 +140,14 @@ export function MakeMode({ chartId }: MakeModeProps) {
     saveTimer.current = window.setTimeout(async () => {
       try {
         await api.saveProgress(chartId, progress);
+        warnedLocalRef.current = false;
         setSaveState('saved');
       } catch {
         setSaveState('local');
+        if (!warnedLocalRef.current) {
+          warnedLocalRef.current = true;
+          sonnerToast.info('Progress saved on this device (offline)');
+        }
       }
     }, 550);
     return () => {
@@ -343,34 +350,42 @@ export function MakeMode({ chartId }: MakeModeProps) {
     { enabled: loaded && !helpOpen, ignoreInputs: false, conflictBehavior: 'allow' },
   );
 
-  // Trackpad pinch / Ctrl(⌘)+scroll zoom, anchored at the pointer.
-  useEffect(() => {
-    const vp = scrollRef.current;
-    if (!vp) return;
-    const onWheel = (e: WheelEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
-      e.preventDefault();
-      const canvas = vp.querySelector<HTMLCanvasElement>('[data-make-canvas]');
-      const rect = canvas?.getBoundingClientRect();
-      const fx = rect && rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
-      const fy = rect && rect.height > 0 ? (e.clientY - rect.top) / rect.height : 0.5;
-      const current = cellSizeRef.current;
-      const next = Math.max(4, Math.min(72, Math.round(current * wheelZoomFactor(e.deltaY, e.deltaMode) * 100) / 100));
-      if (next === current) return;
-      cellSizeRef.current = next;
-      setCellSize(next);
-      if (!canvas || !rect) return;
-      requestAnimationFrame(() => {
-        const updated = vp.querySelector<HTMLCanvasElement>('[data-make-canvas]');
-        if (!updated) return;
-        const nextRect = updated.getBoundingClientRect();
-        vp.scrollLeft += nextRect.left + fx * nextRect.width - e.clientX;
-        vp.scrollTop += nextRect.top + fy * nextRect.height - e.clientY;
-      });
-    };
-    vp.addEventListener('wheel', onWheel, { passive: false });
-    return () => vp.removeEventListener('wheel', onWheel);
-  }, [loaded]);
+  // Trackpad pinch / Ctrl(⌘)+scroll and two-finger touch pinch zoom, anchored at the pointer.
+  useGesture(
+    {
+      onPinch: ({ offset: [scale], origin, event }) => {
+        event?.preventDefault?.();
+        const vp = scrollRef.current;
+        if (!vp) return;
+        const canvas = vp.querySelector<HTMLCanvasElement>('[data-make-canvas]');
+        const next = Math.max(4, Math.min(72, Math.round(scale * 100) / 100));
+        if (next === cellSizeRef.current) return;
+        const rect = canvas?.getBoundingClientRect();
+        const fx = rect && rect.width > 0 ? (origin[0] - rect.left) / rect.width : 0.5;
+        const fy = rect && rect.height > 0 ? (origin[1] - rect.top) / rect.height : 0.5;
+        cellSizeRef.current = next;
+        setCellSize(next);
+        if (!canvas || !rect) return;
+        requestAnimationFrame(() => {
+          const updated = vp.querySelector<HTMLCanvasElement>('[data-make-canvas]');
+          if (!updated) return;
+          const nextRect = updated.getBoundingClientRect();
+          vp.scrollLeft += nextRect.left + fx * nextRect.width - origin[0];
+          vp.scrollTop += nextRect.top + fy * nextRect.height - origin[1];
+        });
+      },
+    },
+    {
+      target: scrollRef,
+      eventOptions: { passive: false },
+      pinch: {
+        from: () => [cellSizeRef.current, 0],
+        scaleBounds: { min: 4, max: 72 },
+        modifierKey: ['ctrlKey', 'metaKey'],
+        pinchOnWheel: true,
+      },
+    },
+  );
 
   if (chartQuery.isLoading || (!doc && !chartQuery.isError)) {
     return (

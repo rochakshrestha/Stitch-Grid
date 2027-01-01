@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { createPortal } from 'react-dom';
 import {
   Copy,
   Eraser,
@@ -17,12 +16,14 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { LIMITS, computeFillCells, type ChartRecord, type GarmentMotifItem, type PaletteColor } from '@stitchgrid/core';
+import { AnimatedDialog } from '@/components/AnimatedDialog';
 import { api } from '@/lib/api';
 import { cn, contrastText } from '@/lib/utils';
 
 type QuickTool = 'paint' | 'erase' | 'fill' | 'eyedropper';
 
 interface QuickEditMotifModalProps {
+  open?: boolean;
   motif: GarmentMotifItem;
   source: ChartRecord;
   sharedCount: number;
@@ -65,6 +66,7 @@ function floodFill(cells: number[][], startR: number, startC: number, nextVal: n
 }
 
 export function QuickEditMotifModal({
+  open = true,
   motif,
   source,
   sharedCount,
@@ -112,8 +114,21 @@ export function QuickEditMotifModal({
   }, [width, height]);
 
   useEffect(() => {
-    fitZoom();
-  }, [fitZoom]);
+    if (!open) return;
+    setCells(cloneCells(source.cells));
+    setPalette(source.palette.map((p) => ({ ...p })));
+    setActiveColor(source.palette.length > 0 ? 0 : -1);
+    setTool('paint');
+    setDirty(false);
+    setSavingMode(null);
+    setError(null);
+    setHoverCell(null);
+    pastRef.current = [];
+    futureRef.current = [];
+    setHistoryTick((t) => t + 1);
+    const raf = window.requestAnimationFrame(() => fitZoom());
+    return () => window.cancelAnimationFrame(raf);
+  }, [open, motif.id, source.id, source.version, source.cells, source.palette, fitZoom]);
 
   const pushHistory = useCallback((snapshot: number[][]) => {
     pastRef.current.push(cloneCells(snapshot));
@@ -142,6 +157,7 @@ export function QuickEditMotifModal({
 
   // Keyboard shortcuts (Esc close, Undo/Redo, Tools B/E/G/I, Zoom + / - / 0, Cycle colors [ / ])
   useEffect(() => {
+    if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName ?? '';
@@ -181,7 +197,7 @@ export function QuickEditMotifModal({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo, onClose, savingMode, fitZoom, palette.length]);
+  }, [open, handleUndo, handleRedo, onClose, savingMode, fitZoom, palette.length]);
 
   // Draw crisp pixel canvas with checkerboard background for empty cells
   useEffect(() => {
@@ -400,23 +416,17 @@ export function QuickEditMotifModal({
     [],
   );
 
-  if (typeof document === 'undefined') return null;
-
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6">
-      <div
-        className="absolute inset-0 bg-ink/45 backdrop-blur-sm"
-        onClick={() => {
-          if (!savingMode) onClose();
-        }}
-      />
-
-      <div
-        className="animate-pop relative flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-line-strong bg-cream shadow-pop"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Quick edit ${motif.label}`}
-      >
+  return (
+    <AnimatedDialog
+      open={open}
+      onClose={onClose}
+      canClose={!savingMode}
+      closeOnEscape={false}
+      containerClassName="p-3 sm:p-6"
+      backdropClassName="bg-ink/45 backdrop-blur-sm"
+      panelClassName="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-line-strong bg-cream shadow-pop"
+      aria-label={`Quick edit ${motif.label}`}
+    >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-3.5">
           <div className="min-w-0">
@@ -703,8 +713,6 @@ export function QuickEditMotifModal({
             </button>
           </div>
         </div>
-      </div>
-    </div>,
-    document.body,
+    </AnimatedDialog>
   );
 }

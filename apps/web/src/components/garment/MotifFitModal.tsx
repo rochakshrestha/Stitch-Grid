@@ -1,6 +1,7 @@
-import { useEffect } from 'react';
+import { useRef } from 'react';
 import { AlertTriangle, Expand, Layers, Minimize2, X } from 'lucide-react';
 import { garmentDisplayName, type ChartRecord, type GarmentLayoutState } from '@stitchgrid/core';
+import { AnimatedDialog } from '@/components/AnimatedDialog';
 import {
   computeExpandedGridForMotif,
   computeScaledToFit,
@@ -33,43 +34,34 @@ export function MotifFitModal({
   onExpandGridAndPlace,
   onScaleAndPlace,
 }: MotifFitModalProps) {
-  useEffect(() => {
-    if (!chart) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onCancel();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [chart, onCancel]);
+  const lastChartRef = useRef<ChartRecord | null>(null);
+  if (chart) lastChartRef.current = chart;
+  const activeChart = chart ?? lastChartRef.current;
 
-  if (!chart) return null;
+  if (!activeChart) return null;
 
   const usableRows = Math.max(1, grid.rows - Math.max(0, layout.rib.rows));
-  const excessW = Math.max(0, chart.width - grid.cols);
-  const excessH = Math.max(0, chart.height - usableRows);
+  const excessW = Math.max(0, activeChart.width - grid.cols);
+  const excessH = Math.max(0, activeChart.height - usableRows);
   const isPresetGarment = garmentMode !== 'free';
   const garmentLabel = garmentDisplayName(layout);
   const rowWord = garmentMode === 'beanie' || garmentMode === 'mittens' ? 'rnds' : 'rows';
 
-  const expanded = computeExpandedGridForMotif(layout, grid, chart.width, chart.height);
-  const scaled = computeScaledToFit(chart.width, chart.height, grid.cols, usableRows, grid.cellAspect);
+  const expanded = computeExpandedGridForMotif(layout, grid, activeChart.width, activeChart.height);
+  const scaled = computeScaledToFit(activeChart.width, activeChart.height, grid.cols, usableRows, grid.cellAspect);
 
   const excessParts: string[] = [];
   if (excessW > 0) excessParts.push(`${excessW} st wider`);
   if (excessH > 0) excessParts.push(`${excessH} ${rowWord} taller`);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div
-        className="absolute inset-0 bg-[#161e24]/50 backdrop-blur-[2px]"
-        onClick={onCancel}
-      />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Motif is larger than garment size"
-        className="animate-pop relative flex w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#e4e7ec] bg-white shadow-[0_24px_64px_rgba(16,24,40,0.24)]"
-      >
+    <AnimatedDialog
+      open={Boolean(chart)}
+      onClose={onCancel}
+      backdropClassName="bg-[#161e24]/50 backdrop-blur-[2px]"
+      panelClassName="flex w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[#e4e7ec] bg-white shadow-[0_24px_64px_rgba(16,24,40,0.24)]"
+      aria-label="Motif is larger than garment size"
+    >
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-[#e4e7ec] px-5 py-4">
           <div className="flex items-start gap-3">
@@ -81,7 +73,7 @@ export function MotifFitModal({
                 Motif doesn’t fit this {garmentLabel.toLowerCase()}
               </h2>
               <p className="mt-0.5 text-[12px] leading-relaxed text-[#667085]">
-                <strong className="font-semibold text-[#161e24]">“{chart.title}”</strong> is{' '}
+                <strong className="font-semibold text-[#161e24]">“{activeChart.title}”</strong> is{' '}
                 <span className="font-semibold text-[#b43d22]">{excessParts.join(' and ')}</span> than your current grid. Your motif has not been changed.
               </p>
             </div>
@@ -101,7 +93,7 @@ export function MotifFitModal({
           <div className="rounded-lg border border-[#e4e7ec] bg-white px-3 py-2">
             <div className="text-[10.5px] font-medium text-[#667085]">Motif (original 1:1)</div>
             <div className="mt-0.5 font-semibold text-[#161e24]">
-              {chart.width} st × {chart.height} {rowWord}
+              {activeChart.width} st × {activeChart.height} {rowWord}
             </div>
           </div>
           <div className="rounded-lg border border-[#e4e7ec] bg-white px-3 py-2">
@@ -130,7 +122,7 @@ export function MotifFitModal({
           {/* Option 1: Place at full 1:1 size with translucent excess */}
           <button
             type="button"
-            onClick={() => onPlaceFullSize(chart)}
+            onClick={() => onPlaceFullSize(activeChart)}
             className="flex w-full items-start gap-3 rounded-xl border border-[#dce1e8] bg-white px-3.5 py-3 text-left transition hover:border-[#22736c] hover:bg-[#f6fbfa]"
           >
             <Layers className="mt-0.5 h-4 w-4 shrink-0 text-[#22736c]" />
@@ -139,7 +131,7 @@ export function MotifFitModal({
                 Keep full motif size &amp; show excess
               </div>
               <p className="mt-0.5 text-[11px] leading-relaxed text-[#667085]">
-                Places “{chart.title}” at {chart.width}×{chart.height} untouched. Any excess stitches appear lightly transparent outside the garment boundary.
+                Places “{activeChart.title}” at {activeChart.width}×{activeChart.height} untouched. Any excess stitches appear lightly transparent outside the garment boundary.
               </p>
             </div>
           </button>
@@ -147,7 +139,7 @@ export function MotifFitModal({
           {/* Option 2: Expand grid */}
           <button
             type="button"
-            onClick={() => onExpandGridAndPlace(chart, expanded.cols, expanded.rows)}
+            onClick={() => onExpandGridAndPlace(activeChart, expanded.cols, expanded.rows)}
             className="flex w-full items-start gap-3 rounded-xl border border-[#dce1e8] bg-white px-3.5 py-3 text-left transition hover:border-[#22736c] hover:bg-[#f6fbfa]"
           >
             <Expand className="mt-0.5 h-4 w-4 shrink-0 text-[#22736c]" />
@@ -167,7 +159,7 @@ export function MotifFitModal({
           {/* Option 3: Explicitly scale motif down */}
           <button
             type="button"
-            onClick={() => onScaleAndPlace(chart, scaled.widthStitches, scaled.heightRounds)}
+            onClick={() => onScaleAndPlace(activeChart, scaled.widthStitches, scaled.heightRounds)}
             className="flex w-full items-start gap-3 rounded-xl border border-[#dce1e8] bg-white px-3.5 py-3 text-left transition hover:border-[#b45309]/50 hover:bg-[#fffcf5]"
           >
             <Minimize2 className="mt-0.5 h-4 w-4 shrink-0 text-[#b45309]" />
@@ -192,7 +184,6 @@ export function MotifFitModal({
             Cancel
           </button>
         </div>
-      </div>
-    </div>
+    </AnimatedDialog>
   );
 }

@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Download, Ruler, Shirt, Sparkles, X } from 'lucide-react';
 import {
   garmentDisplayName,
@@ -10,8 +9,10 @@ import {
   type ChartRecord,
   type GarmentLayoutState,
 } from '@stitchgrid/core';
+import { AnimatedDialog } from '@/components/AnimatedDialog';
 import { KnitwearStage } from '@/components/editor/KnitwearStage';
-import { Knit3DPreview } from '@/components/three/Knit3DPreview';
+
+const Knit3DPreview = lazy(() => import('@/components/three/Knit3DPreview'));
 import { SWEATER_CONSTRUCTION_OPTIONS, type ComposedGarmentResult } from '@/lib/garmentStudio';
 import {
   BEANIE_CONSTRUCTION_OPTIONS,
@@ -62,15 +63,6 @@ export function GarmentLivePreviewModal({
   const [view3D, setView3D] = useState(false);
 
   useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
-
-  useEffect(() => {
     if (open) {
       setStageZoom(1);
       setStageKey((k) => k + 1);
@@ -78,8 +70,6 @@ export function GarmentLivePreviewModal({
       setView3D(false);
     }
   }, [open]);
-
-  if (!open || typeof document === 'undefined') return null;
 
   const doc: ChartRecord = displayComposed.doc;
   const measurements = resolveGarmentMeasurements(layout);
@@ -123,18 +113,15 @@ export function GarmentLivePreviewModal({
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5">
-      <div
-        className="absolute inset-0 bg-[#161e24]/55 backdrop-blur-[2px]"
-        onClick={onClose}
-      />
-      <div
-        className="animate-pop relative flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-[#e4e7ec] bg-white shadow-[0_28px_80px_rgba(16,24,40,0.28)]"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Expanded live knit preview"
-      >
+  return (
+    <AnimatedDialog
+      open={open}
+      onClose={onClose}
+      containerClassName="p-3 sm:p-5"
+      backdropClassName="bg-[#161e24]/55 backdrop-blur-[2px]"
+      panelClassName="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-[#e4e7ec] bg-white shadow-[0_28px_80px_rgba(16,24,40,0.28)]"
+      aria-label="Expanded live knit preview"
+    >
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#e4e7ec] px-5 py-3.5">
           <div className="min-w-0">
@@ -252,15 +239,30 @@ export function GarmentLivePreviewModal({
         <div className="thin-scroll flex-1 overflow-y-auto bg-[#eef0f3] p-3 sm:p-5">
           <div className="relative mx-auto w-full max-w-[920px]">
             {view3D ? (
-              <Knit3DPreview
-                cells={doc.cells}
-                palette={doc.palette}
-                baseColorHex={layout.baseYarnHex}
-                shape={garmentMode === 'beanie' ? 'beanie' : 'garment'}
-                className="mx-auto h-[540px] max-w-[640px]"
-                label={`${garmentLabel} — interactive 3D preview`}
-                autoRotate
-              />
+              <Suspense
+                fallback={
+                  <div className="mx-auto flex h-[540px] max-w-[640px] items-center justify-center rounded-2xl border border-[#e4e7ec] bg-white/75 text-xs font-medium text-[#667085]">
+                    Loading 3D knit preview…
+                  </div>
+                }
+              >
+                <Knit3DPreview
+                  cells={doc.cells}
+                  palette={doc.palette}
+                  baseColorHex={layout.baseYarnHex}
+                  shape={garmentMode === 'beanie' ? 'beanie' : garmentMode === 'mittens' ? 'mittens' : 'garment'}
+                  frontStyle={layout.sweater.frontStyle}
+                  neckline={layout.sweater.neckline}
+                  sleeveStyle={layout.sleeveStyle}
+                  buttonCount={cardiganButtons ?? undefined}
+                  showPom={Boolean(beaniePom)}
+                  brimColorHex={brimColor}
+                  ribColorHex={layout.partColors?.rib ?? null}
+                  className="mx-auto h-[540px] max-w-[640px]"
+                  label={`${garmentLabel} — interactive 3D preview`}
+                  autoRotate
+                />
+              </Suspense>
             ) : (
             <KnitwearStage
               key={stageKey}
@@ -352,8 +354,6 @@ export function GarmentLivePreviewModal({
             </button>
           </div>
         </div>
-      </div>
-    </div>,
-    document.body,
+    </AnimatedDialog>
   );
 }

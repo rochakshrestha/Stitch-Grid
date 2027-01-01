@@ -1,6 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Command } from 'cmdk';
+import { Command, useCommandState } from 'cmdk';
 import { CornerDownLeft, Search, X } from 'lucide-react';
+
+function FilteredActionCount({ total }: { total: number }) {
+  const count = useCommandState((state) => state.filtered.count);
+  return (
+    <span className="tabular-nums">
+      {count === total ? `${total} actions` : `${count} of ${total} matching`}
+    </span>
+  );
+}
 
 export interface CommandItem {
   id: string;
@@ -151,7 +160,7 @@ export function CommandPalette({
           <span>·</span>
           <span>↵ run</span>
         </span>
-        <span className="tabular-nums">{items.length} actions</span>
+        <FilteredActionCount total={items.length} />
       </div>
     </Command.Dialog>
   );

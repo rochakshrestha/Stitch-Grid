@@ -401,58 +401,120 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-function withJson(method: string, body?: unknown): RequestInit {
-  return {
-    method,
-    headers: body === undefined ? undefined : { 'content-type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  };
+async function unwrapEden<T>(
+  call: Promise<{ data: unknown; error: { status: unknown; value: unknown } | null; status: number }>,
+  opts?: { isAuth?: boolean },
+): Promise<T> {
+  let res: { data: unknown; error: { status: unknown; value: unknown } | null; status: number };
+  try {
+    res = await call;
+  } catch {
+    throw new Error('Cannot reach the StitchGrid API. Is the API server running on port 3001?');
+  }
+  if (res.error || res.data === null || res.data === undefined) {
+    const status = Number(res.error?.status ?? res.status) || 500;
+    const payload = res.error?.value ?? null;
+    if (status === 401 && !opts?.isAuth && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('stitchgrid:unauthorized'));
+    }
+    const msg =
+      payload && typeof payload === 'object' && 'error' in payload && typeof (payload as { error?: unknown }).error === 'string'
+        ? (payload as { error: string }).error
+        : `Request failed (${status})`;
+    throw new ApiError(msg, status, payload);
+  }
+  if (
+    typeof res.data === 'object' &&
+    res.data !== null &&
+    'error' in res.data &&
+    typeof (res.data as { error?: unknown }).error === 'string' &&
+    res.status >= 400
+  ) {
+    if (res.status === 401 && !opts?.isAuth && typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('stitchgrid:unauthorized'));
+    }
+    throw new ApiError((res.data as { error: string }).error, res.status, res.data);
+  }
+  return res.data as T;
 }
 
 export const api = {
-  me: () => request<AuthMe>('/auth/me'),
+  me: () => unwrapEden<AuthMe>(getEdenClient().api.auth.me.get(), { isAuth: true }),
   login: (input: { email: string; password: string }) =>
-    request<{ user: AuthUser; expiresAt: string }>('/auth/login', withJson('POST', input)),
+    unwrapEden<{ user: AuthUser; expiresAt: string }>(getEdenClient().api.auth.login.post(input), { isAuth: true }),
   register: (input: { email: string; password: string; name?: string; inviteCode?: string }) =>
-    request<{ ok: true; message: string }>('/auth/register', withJson('POST', input)),
-  logout: () => request<{ ok: true }>('/auth/logout', { method: 'POST' }),
+    unwrapEden<{ ok: true; message: string }>(getEdenClient().api.auth.register.post(input), { isAuth: true }),
+  logout: () => unwrapEden<{ ok: true }>(getEdenClient().api.auth.logout.post(), { isAuth: true }),
   updateProfile: (input: { name?: string | null }) =>
-    request<{ user: AuthUser }>('/auth/me', withJson('PATCH', input)),
+    unwrapEden<{ user: AuthUser }>(getEdenClient().api.auth.me.patch(input), { isAuth: true }),
   changePassword: (input: { currentPassword: string; newPassword: string }) =>
-    request<{ ok: true; user: AuthUser }>('/auth/change-password', withJson('POST', input)),
+    unwrapEden<{ ok: true; user: AuthUser }>(
+      getEdenClient().api.auth['change-password'].post(input),
+      { isAuth: true },
+    ),
   forgotPassword: (email: string) =>
-    request<{ ok: true; mode: 'email' | 'manual'; message: string }>('/auth/forgot-password', withJson('POST', { email })),
+    unwrapEden<{ ok: true; mode: 'email' | 'manual'; message: string }>(
+      getEdenClient().api.auth['forgot-password'].post({ email }),
+      { isAuth: true },
+    ),
   resetPassword: (input: { token: string; password: string }) =>
-    request<{ ok: true; user: AuthUser; expiresAt: string }>('/auth/reset-password', withJson('POST', input)),
-  listApiKeys: () => request<{ apiKeys: ApiKeySummary[] }>('/auth/api-keys'),
+    unwrapEden<{ ok: true; user: AuthUser; expiresAt: string }>(
+      getEdenClient().api.auth['reset-password'].post(input),
+      { isAuth: true },
+    ),
+  listApiKeys: () =>
+    unwrapEden<{ apiKeys: ApiKeySummary[] }>(getEdenClient().api.auth['api-keys'].get(), { isAuth: true }),
   createApiKey: (
     input?: string | { name?: string; scopes?: string[]; chartIds?: string[] | null; expiresInDays?: number | null },
   ) => {
     const body = typeof input === 'string' ? { name: input } : (input ?? {});
-    return request<{ key: string; apiKey: ApiKeySummary }>('/auth/api-keys', withJson('POST', body));
+    return unwrapEden<{ key: string; apiKey: ApiKeySummary }>(
+      getEdenClient().api.auth['api-keys'].post(body),
+      { isAuth: true },
+    );
   },
   rotateApiKey: (id: string, expiresInDays?: number | null) =>
-    request<{ key: string; apiKey: ApiKeySummary }>(`/auth/api-keys/${id}/rotate`, withJson('POST', expiresInDays === undefined ? {} : { expiresInDays })),
-  revokeApiKey: (id: string) => request<{ ok: true; id: string }>(`/auth/api-keys/${id}`, { method: 'DELETE' }),
-  revokeAllApiKeys: () => request<{ ok: true; revoked: number }>('/auth/api-keys/revoke-all', { method: 'POST' }),
-  apiKeyActivity: (id: string) => request<{ activities: ApiKeyActivity[] }>(`/auth/api-keys/${id}/activity`),
-  listConnectedClients: () => request<{ clients: ConnectedClient[] }>('/auth/clients'),
-  revokeConnectedClient: (id: string) => request<{ ok: true; id: string }>(`/auth/clients/${id}`, { method: 'DELETE' }),
-  revokeAllConnectedClients: () => request<{ ok: true; revoked: number }>('/auth/clients/revoke-all', { method: 'POST' }),
-  lookupDeviceCode: (code: string) => request<DeviceLookup>(`/auth/device/lookup?code=${encodeURIComponent(code)}`),
+    unwrapEden<{ key: string; apiKey: ApiKeySummary }>(
+      getEdenClient().api.auth['api-keys']({ id }).rotate.post(expiresInDays === undefined ? {} : { expiresInDays }),
+      { isAuth: true },
+    ),
+  revokeApiKey: (id: string) =>
+    unwrapEden<{ ok: true; id: string }>(getEdenClient().api.auth['api-keys']({ id }).delete(), { isAuth: true }),
+  revokeAllApiKeys: () =>
+    unwrapEden<{ ok: true; revoked: number }>(
+      getEdenClient().api.auth['api-keys']['revoke-all'].post(),
+      { isAuth: true },
+    ),
+  apiKeyActivity: (id: string) =>
+    unwrapEden<{ activities: ApiKeyActivity[] }>(
+      getEdenClient().api.auth['api-keys']({ id }).activity.get({ query: {} }),
+      { isAuth: true },
+    ),
+  listConnectedClients: () =>
+    unwrapEden<{ clients: ConnectedClient[] }>(getEdenClient().api.auth.clients.get(), { isAuth: true }),
+  revokeConnectedClient: (id: string) =>
+    unwrapEden<{ ok: true; id: string }>(getEdenClient().api.auth.clients({ id }).delete(), { isAuth: true }),
+  revokeAllConnectedClients: () =>
+    unwrapEden<{ ok: true; revoked: number }>(
+      getEdenClient().api.auth.clients['revoke-all'].post(),
+      { isAuth: true },
+    ),
+  lookupDeviceCode: (code: string) =>
+    unwrapEden<DeviceLookup>(getEdenClient().api.auth.device.lookup.get({ query: { code } }), { isAuth: true }),
   approveDeviceCode: (userCode: string, opts?: { scopes?: string[]; chartIds?: string[] | null }) =>
-    request<DeviceLookup>('/auth/device/approve', withJson('POST', { userCode, ...(opts ?? {}) })),
-  denyDeviceCode: (userCode: string) => request<{ ok: true }>('/auth/device/deny', withJson('POST', { userCode })),
+    unwrapEden<DeviceLookup>(
+      getEdenClient().api.auth.device.approve.post({ userCode, ...(opts ?? {}) }),
+      { isAuth: true },
+    ),
+  denyDeviceCode: (userCode: string) =>
+    unwrapEden<{ ok: true }>(getEdenClient().api.auth.device.deny.post({ userCode }), { isAuth: true }),
 
-  listCrafts: async () => {
-    const { data, error, status } = await getEdenClient().api.crafts.get();
-    if (!data || !('crafts' in data)) {
-      throw new ApiError(`Could not load crafts (${status}).`, status, error);
-    }
-    return data;
-  },
-  listCharts: () => request<{ charts: ChartSummary[] }>('/charts'),
-  createChart: (input: CreateChartRequest) => request<ChartRecord>('/charts', withJson('POST', input)),
+  listCrafts: () =>
+    unwrapEden<{ crafts: CraftDef[] }>(getEdenClient().api.crafts.get()),
+  listCharts: () =>
+    unwrapEden<{ charts: ChartSummary[] }>(getEdenClient().api.charts.get()),
+  createChart: (input: CreateChartRequest) =>
+    unwrapEden<ChartRecord>(getEdenClient().api.charts.post(input)),
   createQrChart: (input: {
     title?: string;
     text: string;
@@ -466,20 +528,25 @@ export const api = {
     lightHex?: string;
     note?: string;
   }) =>
-    request<ChartRecord & { qr: { content: string; version: number; modules: number; moduleSize: number; quietZone: number; errorCorrection: string } }>(
-      '/charts/qr',
-      withJson('POST', input),
+    unwrapEden<ChartRecord & { qr: { content: string; version: number; modules: number; moduleSize: number; quietZone: number; errorCorrection: string } }>(
+      getEdenClient().api.charts.qr.post(input),
     ),
-  getChart: (id: string) => request<ChartRecord>(`/charts/${id}`),
+  getChart: (id: string) =>
+    unwrapEden<ChartRecord>(getEdenClient().api.charts({ id }).get({ query: {} })),
   patchChart: (
     id: string,
     patch: { title?: string; gauge?: GaugeSpec | null; pattern?: PatternSettings | null; activeLayerId?: string },
     expectedVersion: number,
-  ) => request<ChartRecord>(`/charts/${id}`, withJson('PATCH', { ...patch, expectedVersion })),
+  ) =>
+    unwrapEden<ChartRecord>(getEdenClient().api.charts({ id }).patch({ ...patch, expectedVersion })),
   deleteChart: (id: string, expectedVersion: number) =>
-    request<{ ok: true; id: string; trashed?: boolean }>(`/charts/${id}?expectedVersion=${expectedVersion}`, { method: 'DELETE' }),
+    unwrapEden<{ ok: true; id: string; trashed?: boolean }>(
+      getEdenClient().api.charts({ id }).delete(undefined, { query: { expectedVersion: String(expectedVersion) } }),
+    ),
   ops: (id: string, ops: ChartOp[], note: string | undefined, expectedVersion: number) =>
-    request<{ chart: ChartRecord; applied: number }>(`/charts/${id}/ops`, withJson('POST', { ops, note, expectedVersion })),
+    unwrapEden<{ chart: ChartRecord; applied: number }>(
+      getEdenClient().api.charts({ id }).ops.post({ ops, note, expectedVersion }),
+    ),
   replaceState: (
     id: string,
     state: {
@@ -493,27 +560,44 @@ export const api = {
       gauge?: GaugeSpec | null;
     },
     expectedVersion: number,
-  ) => request<ChartRecord>(`/charts/${id}/state`, withJson('PUT', { ...state, expectedVersion })),
-  instructions: (id: string) => request<Instructions>(`/charts/${id}/instructions?format=json`),
-  checkPattern: (id: string) => request<PatternCheckResult>(`/charts/${id}/check`),
+  ) =>
+    unwrapEden<ChartRecord>(getEdenClient().api.charts({ id }).state.put({ ...state, expectedVersion })),
+  instructions: (id: string) =>
+    unwrapEden<Instructions>(getEdenClient().api.charts({ id }).instructions.get({ query: { format: 'json' } })),
+  checkPattern: (id: string) =>
+    unwrapEden<PatternCheckResult>(getEdenClient().api.charts({ id }).check.get()),
   getProgress: (id: string) =>
-    request<{ chartId: string; state: ChartProgress; updatedAt: string | null }>(`/charts/${id}/progress`),
+    unwrapEden<{ chartId: string; state: ChartProgress; updatedAt: string | null }>(
+      getEdenClient().api.charts({ id }).progress.get(),
+    ),
   saveProgress: (id: string, state: ChartProgress) =>
-    request<{ chartId: string; state: ChartProgress; updatedAt: string }>(`/charts/${id}/progress`, withJson('PUT', state)),
+    unwrapEden<{ chartId: string; state: ChartProgress; updatedAt: string }>(
+      getEdenClient().api.charts({ id }).progress.put(state),
+    ),
   getGarmentLayout: (id: string) =>
-    request<{ chartId: string; state: GarmentLayoutState | null; updatedAt: string | null }>(`/charts/${id}/garment`),
+    unwrapEden<{ chartId: string; state: GarmentLayoutState | null; updatedAt: string | null }>(
+      getEdenClient().api.charts({ id }).garment.get(),
+    ),
   saveGarmentLayout: (id: string, state: GarmentLayoutState) =>
-    request<{ chartId: string; state: GarmentLayoutState; updatedAt: string }>(`/charts/${id}/garment`, withJson('PUT', state)),
-  listGarments: () => request<{ garments: Array<GarmentSummary & { version: number }> }>('/garments'),
-  getGarment: (id: string) => request<GarmentRecord & { version: number }>(`/garments/${id}`),
+    unwrapEden<{ chartId: string; state: GarmentLayoutState; updatedAt: string }>(
+      getEdenClient().api.charts({ id }).garment.put(state),
+    ),
+  listGarments: () =>
+    unwrapEden<{ garments: Array<GarmentSummary & { version: number }> }>(getEdenClient().api.garments.get()),
+  getGarment: (id: string) =>
+    unwrapEden<GarmentRecord & { version: number }>(getEdenClient().api.garments({ id }).get()),
   createGarment: (input: { title?: string; garment?: GarmentType | 'cardigan'; state?: GarmentLayoutState; fromChartId?: string }) =>
-    request<GarmentRecord & { version: number }>('/garments', withJson('POST', input)),
+    unwrapEden<GarmentRecord & { version: number }>(getEdenClient().api.garments.post(input)),
   updateGarment: (id: string, patch: { title?: string; state?: GarmentLayoutState }, expectedVersion: number) =>
-    request<GarmentRecord & { version: number }>(`/garments/${id}`, withJson('PATCH', { ...patch, expectedVersion })),
+    unwrapEden<GarmentRecord & { version: number }>(
+      getEdenClient().api.garments({ id }).patch({ ...patch, expectedVersion }),
+    ),
   duplicateGarment: (id: string) =>
-    request<GarmentRecord & { version: number }>(`/garments/${id}/duplicate`, { method: 'POST' }),
+    unwrapEden<GarmentRecord & { version: number }>(getEdenClient().api.garments({ id }).duplicate.post()),
   deleteGarment: (id: string, expectedVersion: number) =>
-    request<{ ok: true; id: string }>(`/garments/${id}?expectedVersion=${expectedVersion}`, { method: 'DELETE' }),
+    unwrapEden<{ ok: true; id: string }>(
+      getEdenClient().api.garments({ id }).delete(undefined, { query: { expectedVersion: String(expectedVersion) } }),
+    ),
   garmentAiFit: (input: {
     prompt: string;
     layout: GarmentLayoutState;
@@ -559,21 +643,23 @@ export const api = {
       }>;
     };
   }) =>
-    request<{
+    unwrapEden<{
       summary: string;
       changes: string[];
       layout: GarmentLayoutState;
       skippedLockedIds: string[];
-    }>('/garment-studio/ai-fit', withJson('POST', input)),
+    }>(getEdenClient().api['garment-studio']['ai-fit'].post(input)),
   chartAiEdit: (id: string, input: { prompt: string; activeColorId?: string }) =>
-    request<{
+    unwrapEden<{
       summary: string;
       changes: string[];
       ops: ChartOp[];
       baseVersion?: number;
-    }>(`/charts/${id}/ai-edit`, withJson('POST', input)),
+    }>(getEdenClient().api.charts({ id })['ai-edit'].post(input)),
   getKnitCalibration: () =>
-    request<{ profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>('/knit-calibration'),
+    unwrapEden<{ profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>(
+      getEdenClient().api['knit-calibration'].get(),
+    ),
   uploadKnitSample: (file: File, label?: string) => {
     const form = new FormData();
     form.append('file', file);
@@ -584,99 +670,143 @@ export const api = {
     );
   },
   updateKnitSample: (id: string, patch: { label?: string; enabled?: boolean }) =>
-    request<{ sample: KnitSampleRecord; profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>(
-      `/knit-calibration/samples/${id}`,
-      withJson('PATCH', patch),
+    unwrapEden<{ sample: KnitSampleRecord; profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>(
+      getEdenClient().api['knit-calibration'].samples({ id }).patch(patch),
     ),
   deleteKnitSample: (id: string) =>
-    request<{ ok: true; id: string; profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>(
-      `/knit-calibration/samples/${id}`,
-      { method: 'DELETE' },
+    unwrapEden<{ ok: true; id: string; profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>(
+      getEdenClient().api['knit-calibration'].samples({ id }).delete(),
     ),
   updateKnitCalibration: (input: { mode?: 'default' | 'calibrated'; params?: Partial<KnitShaderParams>; retrain?: boolean }) =>
-    request<{ profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>(
-      '/knit-calibration',
-      withJson('PUT', input),
+    unwrapEden<{ profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>(
+      getEdenClient().api['knit-calibration'].put(input),
     ),
   resetKnitCalibration: () =>
-    request<{ profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>(
-      '/knit-calibration/reset',
-      { method: 'POST' },
+    unwrapEden<{ profile: KnitCalibrationProfile; samples: KnitSampleRecord[] }>(
+      getEdenClient().api['knit-calibration'].reset.post(),
     ),
-  systemStatus: () => request<SystemStatus>('/system/status'),
-  listGaugePresets: () => request<{ presets: GaugePresetRecord[] }>('/gauge-presets'),
+  systemStatus: () =>
+    unwrapEden<SystemStatus>(getEdenClient().api.system.status.get()),
+  listGaugePresets: () =>
+    unwrapEden<{ presets: GaugePresetRecord[] }>(getEdenClient().api['gauge-presets'].get()),
   createGaugePreset: (input: { name: string; swatchWidthCm: number; swatchHeightCm: number; stitches: number; rows: number }) =>
-    request<GaugePresetRecord>('/gauge-presets', withJson('POST', input)),
+    unwrapEden<GaugePresetRecord>(getEdenClient().api['gauge-presets'].post(input)),
   updateGaugePreset: (
     id: string,
     patch: { name?: string; swatchWidthCm?: number; swatchHeightCm?: number; stitches?: number; rows?: number },
-  ) => request<GaugePresetRecord>(`/gauge-presets/${id}`, withJson('PATCH', patch)),
-  deleteGaugePreset: (id: string) => request<{ ok: true; id: string }>(`/gauge-presets/${id}`, { method: 'DELETE' }),
-  versions: (id: string) => request<{ versions: VersionSummary[] }>(`/charts/${id}/versions`),
+  ) => unwrapEden<GaugePresetRecord>(getEdenClient().api['gauge-presets']({ id }).patch(patch)),
+  deleteGaugePreset: (id: string) =>
+    unwrapEden<{ ok: true; id: string }>(getEdenClient().api['gauge-presets']({ id }).delete()),
+  versions: (id: string) =>
+    unwrapEden<{ versions: VersionSummary[] }>(getEdenClient().api.charts({ id }).versions.get()),
   restore: (id: string, version: number, expectedVersion: number) =>
-    request<ChartRecord>(`/charts/${id}/restore/${version}?expectedVersion=${expectedVersion}`, { method: 'POST' }),
+    unwrapEden<ChartRecord>(
+      getEdenClient().api.charts({ id }).restore({ version: String(version) }).post(
+        undefined,
+        { query: { expectedVersion: String(expectedVersion) } },
+      ),
+    ),
 
-  listProjects: () => request<{ projects: ProjectSummary[] }>('/projects'),
-  getProject: (id: string) => request<ProjectView>(`/projects/${id}`),
-  createProject: (input: CreateProjectRequest) => request<ProjectView>('/projects', withJson('POST', input)),
+  listProjects: () =>
+    unwrapEden<{ projects: ProjectSummary[] }>(getEdenClient().api.projects.get()),
+  getProject: (id: string) =>
+    unwrapEden<ProjectView>(getEdenClient().api.projects({ id }).get()),
+  createProject: (input: CreateProjectRequest) =>
+    unwrapEden<ProjectView>(getEdenClient().api.projects.post(input)),
   patchProject: (id: string, patch: { title?: string; gauge?: GaugeSpec | null }, expectedVersion: number) =>
-    request<ProjectView>(`/projects/${id}`, withJson('PATCH', { ...patch, expectedVersion })),
-  deleteProject: (id: string, opts: { keepCharts?: boolean } | undefined, expectedVersion: number) => {
-    const params = new URLSearchParams();
-    if (opts?.keepCharts) params.set('keepCharts', '1');
-    params.set('expectedVersion', String(expectedVersion));
-    return request<{ ok: true; id: string; deletedCharts: string[]; trashed?: boolean }>(`/projects/${id}?${params}`, { method: 'DELETE' });
-  },
+    unwrapEden<ProjectView>(getEdenClient().api.projects({ id }).patch({ ...patch, expectedVersion })),
+  deleteProject: (id: string, opts: { keepCharts?: boolean } | undefined, expectedVersion: number) =>
+    unwrapEden<{ ok: true; id: string; deletedCharts: string[]; trashed?: boolean }>(
+      getEdenClient().api.projects({ id }).delete(undefined, {
+        query: {
+          ...(opts?.keepCharts ? { keepCharts: '1' } : {}),
+          expectedVersion: String(expectedVersion),
+        },
+      }),
+    ),
   projectOps: (id: string, ops: ProjectOp[], note: string | undefined, expectedVersion: number) =>
-    request<ProjectOpResult>(`/projects/${id}/ops`, withJson('POST', { ops, note, expectedVersion })),
+    unwrapEden<ProjectOpResult>(
+      getEdenClient().api.projects({ id }).ops.post({ ops, note, expectedVersion }),
+    ),
   addProjectPart: (
     projectId: string,
     input: ProjectPartInput,
     expectedVersion: number,
-  ) => request<ProjectView>(`/projects/${projectId}/parts`, withJson('POST', { ...input, expectedVersion })),
+  ) =>
+    unwrapEden<ProjectView>(
+      getEdenClient().api.projects({ id: projectId }).parts.post({ ...input, expectedVersion }),
+    ),
   patchProjectPart: (
     projectId: string,
     chartId: string,
     patch: { label?: string; placement?: Partial<ProjectPartPlacement> },
     expectedVersion: number,
-  ) => request<ProjectView>(`/projects/${projectId}/parts/${chartId}`, withJson('PATCH', { ...patch, expectedVersion })),
-  removeProjectPart: (projectId: string, chartId: string, opts: { deleteChart?: boolean } | undefined, expectedVersion: number) => {
-    const params = new URLSearchParams();
-    if (opts?.deleteChart) params.set('deleteChart', '1');
-    params.set('expectedVersion', String(expectedVersion));
-    return request<ProjectView>(`/projects/${projectId}/parts/${chartId}?${params}`, { method: 'DELETE' });
-  },
+  ) =>
+    unwrapEden<ProjectView>(
+      getEdenClient().api.projects({ id: projectId }).parts({ chartId }).patch({ ...patch, expectedVersion }),
+    ),
+  removeProjectPart: (projectId: string, chartId: string, opts: { deleteChart?: boolean } | undefined, expectedVersion: number) =>
+    unwrapEden<ProjectView>(
+      getEdenClient().api.projects({ id: projectId }).parts({ chartId }).delete(undefined, {
+        query: {
+          ...(opts?.deleteChart ? { deleteChart: '1' } : {}),
+          expectedVersion: String(expectedVersion),
+        },
+      }),
+    ),
   addProjectGarment: (projectId: string, garmentId: string, expectedVersion: number) =>
-    request<ProjectView>(`/projects/${projectId}/garments`, withJson('POST', { garmentId, expectedVersion })),
+    unwrapEden<ProjectView>(
+      getEdenClient().api.projects({ id: projectId }).garments.post({ garmentId, expectedVersion }),
+    ),
   removeProjectGarment: (projectId: string, garmentId: string, expectedVersion: number) =>
-    request<ProjectView>(
-      `/projects/${projectId}/garments/${encodeURIComponent(garmentId)}?expectedVersion=${expectedVersion}`,
-      { method: 'DELETE' },
+    unwrapEden<ProjectView>(
+      getEdenClient().api.projects({ id: projectId }).garments({ garmentId }).delete(undefined, {
+        query: { expectedVersion: String(expectedVersion) },
+      }),
     ),
   listDrafts: (chartId: string, includeClosed = false) =>
-    request<{ drafts: DraftSummary[] }>(`/charts/${chartId}/drafts${includeClosed ? '?includeClosed=1' : ''}`),
+    unwrapEden<{ drafts: DraftSummary[] }>(
+      getEdenClient().api.charts({ id: chartId }).drafts.get(
+        includeClosed ? { query: { includeClosed: '1' } } : { query: {} },
+      ),
+    ),
   createDraft: (chartId: string, input?: { name?: string; fromVersion?: number }) =>
-    request<DraftDetail>(`/charts/${chartId}/drafts`, withJson('POST', input ?? {})),
-  getDraft: (id: string) => request<DraftDetail>(`/drafts/${id}`),
+    unwrapEden<DraftDetail>(getEdenClient().api.charts({ id: chartId }).drafts.post(input ?? {})),
+  getDraft: (id: string) =>
+    unwrapEden<DraftDetail>(getEdenClient().api.drafts({ id }).get()),
   getDraftDiff: (id: string, against: 'current' | 'base' = 'current') =>
-    request<{
+    unwrapEden<{
       chartId: string;
       baseVersion: number;
       draftVersion: number;
       currentChartVersion: number;
       against: 'current' | 'base';
       diff: ChartDiff;
-    }>(`/drafts/${id}/diff${against === 'base' ? '?against=base' : ''}`),
+    }>(
+      getEdenClient().api.drafts({ id }).diff.get(
+        against === 'base' ? { query: { against: 'base' } } : { query: {} },
+      ),
+    ),
   draftOps: (id: string, ops: ChartOp[], note: string | undefined, expectedVersion: number) =>
-    request<{ draft: DraftDetail; applied: number }>(`/drafts/${id}/ops`, withJson('POST', { ops, note, expectedVersion })),
+    unwrapEden<{ draft: DraftDetail; applied: number }>(
+      getEdenClient().api.drafts({ id }).ops.post({ ops, note, expectedVersion }),
+    ),
   mergeDraft: (id: string, input: { draftVersion: number; chartVersion: number; note?: string }) =>
-    request<{ ok: true; chart: ChartRecord; draft: DraftDetail }>(`/drafts/${id}/merge`, withJson('POST', input)),
-  discardDraft: (id: string) => request<{ ok: true; id: string }>(`/drafts/${id}`, { method: 'DELETE' }),
-  listTrash: () => request<{ charts: TrashChart[]; projects: TrashProject[] }>('/trash'),
-  restoreTrashChart: (id: string) => request<ChartRecord>(`/trash/charts/${id}/restore`, { method: 'POST' }),
-  purgeTrashChart: (id: string) => request<{ ok: true; id: string }>(`/trash/charts/${id}`, { method: 'DELETE' }),
-  restoreTrashProject: (id: string) => request<ProjectView>(`/trash/projects/${id}/restore`, { method: 'POST' }),
-  purgeTrashProject: (id: string) => request<{ ok: true; id: string }>(`/trash/projects/${id}`, { method: 'DELETE' }),
+    unwrapEden<{ ok: true; chart: ChartRecord; draft: DraftDetail }>(
+      getEdenClient().api.drafts({ id }).merge.post(input),
+    ),
+  discardDraft: (id: string) =>
+    unwrapEden<{ ok: true; id: string }>(getEdenClient().api.drafts({ id }).delete()),
+  listTrash: () =>
+    unwrapEden<{ charts: TrashChart[]; projects: TrashProject[] }>(getEdenClient().api.trash.get()),
+  restoreTrashChart: (id: string) =>
+    unwrapEden<ChartRecord>(getEdenClient().api.trash.charts({ id }).restore.post()),
+  purgeTrashChart: (id: string) =>
+    unwrapEden<{ ok: true; id: string }>(getEdenClient().api.trash.charts({ id }).delete()),
+  restoreTrashProject: (id: string) =>
+    unwrapEden<ProjectView>(getEdenClient().api.trash.projects({ id }).restore.post()),
+  purgeTrashProject: (id: string) =>
+    unwrapEden<{ ok: true; id: string }>(getEdenClient().api.trash.projects({ id }).delete()),
 };
 
 export function renderUrl(id: string, opts: RenderUrlOptions = {}): string {

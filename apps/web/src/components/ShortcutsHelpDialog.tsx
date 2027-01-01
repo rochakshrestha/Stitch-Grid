@@ -30,6 +30,30 @@ export function ShortcutsHelpDialog({
   const searchRef = useRef<HTMLInputElement | null>(null);
   const [query, setQuery] = useState('');
   const [activeGroup, setActiveGroup] = useState<string>('all');
+  const [mounted, setMounted] = useState(open);
+  const [shown, setShown] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      let raf2 = 0;
+      const raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          setShown(true);
+        });
+      });
+      return () => {
+        window.cancelAnimationFrame(raf1);
+        window.cancelAnimationFrame(raf2);
+      };
+    }
+
+    setShown(false);
+    const timer = window.setTimeout(() => {
+      setMounted(false);
+    }, 190);
+    return () => window.clearTimeout(timer);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -81,9 +105,17 @@ export function ShortcutsHelpDialog({
         if (!next) onClose();
       }}
     >
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[70] bg-ink/45 backdrop-blur-sm" />
+      {mounted && (
+      <Dialog.Portal forceMount>
+        <Dialog.Overlay
+          forceMount
+          className={cn(
+            'fixed inset-0 z-[70] bg-ink/45 backdrop-blur-sm transition-opacity motion-reduce:transition-none',
+            shown ? 'opacity-100 duration-200 ease-out' : 'pointer-events-none opacity-0 duration-160 ease-in',
+          )}
+        />
         <Dialog.Content
+          forceMount
           aria-describedby={undefined}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
@@ -96,7 +128,19 @@ export function ShortcutsHelpDialog({
               searchRef.current?.focus();
             }
           }}
-          className="animate-pop fixed top-1/2 left-1/2 z-[71] flex max-h-[94dvh] w-[calc(100%-1.5rem)] max-w-[min(1320px,96vw)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-3xl border border-line bg-cream shadow-pop outline-none sm:w-[96vw]"
+          className={cn(
+            'fixed top-1/2 left-1/2 z-[71] flex max-h-[94dvh] w-[calc(100%-1.5rem)] max-w-[min(1320px,96vw)] -translate-x-1/2 -translate-y-1/2 flex-col outline-none sm:w-[96vw]',
+            !shown && 'pointer-events-none',
+          )}
+        >
+        <div
+          data-state={shown ? 'open' : 'closed'}
+          className={cn(
+            'flex max-h-[94dvh] w-full flex-col overflow-hidden rounded-3xl border border-line bg-cream shadow-pop will-change-[transform,opacity] transition-[transform,opacity] motion-reduce:transition-none',
+            shown
+              ? 'translate-y-0 scale-100 opacity-100 duration-[260ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
+              : 'pointer-events-none translate-y-2 scale-[0.96] opacity-0 duration-[170ms] ease-[cubic-bezier(0.4,0,1,1)]',
+          )}
         >
         <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
           <div className="flex items-start gap-3">
@@ -260,8 +304,10 @@ export function ShortcutsHelpDialog({
             </Dialog.Close>
           </div>
         </div>
+        </div>
         </Dialog.Content>
       </Dialog.Portal>
+      )}
     </Dialog.Root>
   );
 }

@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast as sonnerToast } from 'sonner';
 import {
   Activity,
   AlertCircle,
@@ -150,7 +151,11 @@ function ProfilePage() {
     mutationFn: (id: string) => api.restoreTrashChart(id),
     onSuccess: () => {
       setTrashMsg('Chart restored to your studio.');
+      sonnerToast.success('Chart restored to your studio.');
       invalidateTrash();
+    },
+    onError: (err) => {
+      sonnerToast.error((err as Error)?.message || 'Could not restore chart.');
     },
   });
   const purgeChartMut = useMutation({
@@ -158,14 +163,22 @@ function ProfilePage() {
     onSuccess: () => {
       setConfirmPurge(null);
       setTrashMsg('Chart permanently deleted.');
+      sonnerToast.success('Chart permanently deleted.');
       invalidateTrash();
+    },
+    onError: (err) => {
+      sonnerToast.error((err as Error)?.message || 'Could not delete chart.');
     },
   });
   const restoreProjectMut = useMutation({
     mutationFn: (id: string) => api.restoreTrashProject(id),
     onSuccess: () => {
       setTrashMsg('Project restored to your studio.');
+      sonnerToast.success('Project restored to your studio.');
       invalidateTrash();
+    },
+    onError: (err) => {
+      sonnerToast.error((err as Error)?.message || 'Could not restore project.');
     },
   });
   const purgeProjectMut = useMutation({
@@ -173,7 +186,11 @@ function ProfilePage() {
     onSuccess: () => {
       setConfirmPurge(null);
       setTrashMsg('Project permanently deleted.');
+      sonnerToast.success('Project permanently deleted.');
       invalidateTrash();
+    },
+    onError: (err) => {
+      sonnerToast.error((err as Error)?.message || 'Could not delete project.');
     },
   });
 
@@ -188,10 +205,13 @@ function ProfilePage() {
       }));
       setProfileErr(null);
       setProfileMsg('Display name updated.');
+      sonnerToast.success('Display name updated.');
     },
     onError: (err) => {
       setProfileMsg(null);
-      setProfileErr((err as Error)?.message || 'Could not update profile.');
+      const msg = (err as Error)?.message || 'Could not update profile.';
+      setProfileErr(msg);
+      sonnerToast.error(msg);
     },
   });
 
@@ -203,11 +223,14 @@ function ProfilePage() {
       setConfirmPassword('');
       setPwErr(null);
       setPwMsg('Password updated. Other devices have been signed out and existing API keys revoked.');
+      sonnerToast.success('Password updated.');
       void queryClient.invalidateQueries({ queryKey: ['auth', 'api-keys'] });
     },
     onError: (err) => {
       setPwMsg(null);
-      setPwErr((err as Error)?.message || 'Could not change password.');
+      const msg = (err as Error)?.message || 'Could not change password.';
+      setPwErr(msg);
+      sonnerToast.error(msg);
     },
   });
 
@@ -226,9 +249,14 @@ function ProfilePage() {
       setCopiedKey(false);
       setKeyErr(null);
       setKeyMsg('API key created — copy it now; it will not be shown again.');
+      sonnerToast.success('API key created — copy it now.');
       void queryClient.invalidateQueries({ queryKey: ['auth', 'api-keys'] });
     },
-    onError: (err) => setKeyErr((err as Error)?.message || 'Could not create API key.'),
+    onError: (err) => {
+      const msg = (err as Error)?.message || 'Could not create API key.';
+      setKeyErr(msg);
+      sonnerToast.error(msg);
+    },
   });
 
   const revokeKeyMut = useMutation({
@@ -236,9 +264,14 @@ function ProfilePage() {
     onSuccess: () => {
       setKeyErr(null);
       setKeyMsg('API key revoked.');
+      sonnerToast.success('API key revoked.');
       void queryClient.invalidateQueries({ queryKey: ['auth', 'api-keys'] });
     },
-    onError: (err) => setKeyErr((err as Error)?.message || 'Could not revoke API key.'),
+    onError: (err) => {
+      const msg = (err as Error)?.message || 'Could not revoke API key.';
+      setKeyErr(msg);
+      sonnerToast.error(msg);
+    },
   });
 
   const rotateKeyMut = useMutation({
@@ -248,9 +281,14 @@ function ProfilePage() {
       setCopiedKey(false);
       setKeyErr(null);
       setKeyMsg('Key rotated — the previous secret no longer works. Copy the new key now.');
+      sonnerToast.success('API key rotated — copy the new secret now.');
       void queryClient.invalidateQueries({ queryKey: ['auth', 'api-keys'] });
     },
-    onError: (err) => setKeyErr((err as Error)?.message || 'Could not rotate API key.'),
+    onError: (err) => {
+      const msg = (err as Error)?.message || 'Could not rotate API key.';
+      setKeyErr(msg);
+      sonnerToast.error(msg);
+    },
   });
 
   const revokeAllMut = useMutation({
@@ -258,19 +296,30 @@ function ProfilePage() {
     onSuccess: (res) => {
       setConfirmRevokeAll(false);
       setKeyErr(null);
-      setKeyMsg(`Revoked ${res.revoked} API key${res.revoked === 1 ? '' : 's'}.`);
+      const msg = `Revoked ${res.revoked} API key${res.revoked === 1 ? '' : 's'}.`;
+      setKeyMsg(msg);
+      sonnerToast.success(msg);
       void queryClient.invalidateQueries({ queryKey: ['auth', 'api-keys'] });
     },
-    onError: (err) => setKeyErr((err as Error)?.message || 'Could not revoke API keys.'),
+    onError: (err) => {
+      const msg = (err as Error)?.message || 'Could not revoke API keys.';
+      setKeyErr(msg);
+      sonnerToast.error(msg);
+    },
   });
 
   const revokeClientMut = useMutation({
     mutationFn: (id: string) => api.revokeConnectedClient(id),
     onSuccess: () => {
       setKeyErr(null);
+      sonnerToast.success('Client disconnected.');
       void queryClient.invalidateQueries({ queryKey: ['auth', 'clients'] });
     },
-    onError: (err) => setKeyErr((err as Error)?.message || 'Could not disconnect client.'),
+    onError: (err) => {
+      const msg = (err as Error)?.message || 'Could not disconnect client.';
+      setKeyErr(msg);
+      sonnerToast.error(msg);
+    },
   });
 
   const revokeAllClientsMut = useMutation({
@@ -278,9 +327,14 @@ function ProfilePage() {
     onSuccess: () => {
       setConfirmRevokeAllClients(false);
       setKeyErr(null);
+      sonnerToast.success('All paired clients disconnected.');
       void queryClient.invalidateQueries({ queryKey: ['auth', 'clients'] });
     },
-    onError: (err) => setKeyErr((err as Error)?.message || 'Could not disconnect clients.'),
+    onError: (err) => {
+      const msg = (err as Error)?.message || 'Could not disconnect clients.';
+      setKeyErr(msg);
+      sonnerToast.error(msg);
+    },
   });
 
   const toggleKeyActivity = async (id: string) => {
@@ -293,7 +347,9 @@ function ProfilePage() {
       const res = await api.apiKeyActivity(id);
       setKeyActivity((prev) => ({ ...prev, [id]: res.activities }));
     } catch (err) {
-      setKeyErr((err as Error)?.message || 'Could not load key activity.');
+      const msg = (err as Error)?.message || 'Could not load key activity.';
+      setKeyErr(msg);
+      sonnerToast.error(msg);
     }
   };
 
@@ -339,7 +395,9 @@ function ProfilePage() {
       await logout();
       void navigate({ to: '/' }).catch(() => {});
     } catch (err) {
-      setProfileErr((err as Error)?.message || 'Sign out failed.');
+      const msg = (err as Error)?.message || 'Sign out failed.';
+      setProfileErr(msg);
+      sonnerToast.error(msg);
       setSigningOut(false);
     }
   };
